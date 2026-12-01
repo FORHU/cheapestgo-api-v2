@@ -336,6 +336,20 @@ jobs:
           # Unset is unenforced. See lib/stripeAccount.ts.
           STRIPE_EXPECTED_ACCOUNT: ${{ secrets.STRIPE_EXPECTED_ACCOUNT || vars.STRIPE_EXPECTED_ACCOUNT }}
           SUPPORT_ATTACHMENTS_BUCKET: ${{ secrets.SUPPORT_ATTACHMENTS_BUCKET || vars.SUPPORT_ATTACHMENTS_BUCKET }}
+          # The hotel search tunables. Numbers, not credentials — set them as environment
+          # *variables*; the `secrets` half is only there to match every other line in this block.
+          #
+          # Listed so they can be turned without a deploy. Until now the only way to change one
+          # was to edit the env file on the box by hand, and the next deploy regenerates that
+          # file and silently reverts it — which is what happened to both experiments run on
+          # 2026-12-01. Unset is the normal case: each then takes the default in `search.ts`,
+          # where the measurement behind it is written down.
+          #
+          # TGX_SEARCH_CONCURRENCY is here to be *read*, not raised. See its comment: at 20,
+          # OTV returned empty answers at the budget and the search found no hotels at all.
+          TGX_SEARCH_CACHE_TTL_SECONDS: ${{ secrets.TGX_SEARCH_CACHE_TTL_SECONDS || vars.TGX_SEARCH_CACHE_TTL_SECONDS }}
+          TGX_SEARCH_CHUNK: ${{ secrets.TGX_SEARCH_CHUNK || vars.TGX_SEARCH_CHUNK }}
+          TGX_SEARCH_CONCURRENCY: ${{ secrets.TGX_SEARCH_CONCURRENCY || vars.TGX_SEARCH_CONCURRENCY }}
           TRANSLATION_BASE_URL: ${{ secrets.TRANSLATION_BASE_URL || vars.TRANSLATION_BASE_URL }}
           # TravelgateX has no sandbox for hotels, so dev necessarily uses the LIVE
           # credentials. Search is read-only and safe to exercise here. Prebook and
@@ -443,6 +457,9 @@ jobs:
           add STRIPE_SECRET_KEY                "${STRIPE_SECRET_KEY:-}"
           add STRIPE_WEBHOOK_SECRET            "${STRIPE_WEBHOOK_SECRET:-}"
           add SUPPORT_ATTACHMENTS_BUCKET       "${SUPPORT_ATTACHMENTS_BUCKET:-}"
+          add TGX_SEARCH_CACHE_TTL_SECONDS     "${TGX_SEARCH_CACHE_TTL_SECONDS:-}"
+          add TGX_SEARCH_CHUNK                 "${TGX_SEARCH_CHUNK:-}"
+          add TGX_SEARCH_CONCURRENCY           "${TGX_SEARCH_CONCURRENCY:-}"
           add TRANSLATION_BASE_URL             "${TRANSLATION_BASE_URL:-}"
           add TRAVELGATEX_API_KEY              "${TRAVELGATEX_API_KEY:-}"
           add TRAVELGATEX_CODE                 "${TRAVELGATEX_CODE:-}"
@@ -524,6 +541,19 @@ jobs:
             # No volume: everything stored here expires within a day, so persisting it across a
             # recreate buys one warm search in exchange for another resource to keep track of.
             "docker exec ${{ env.REDIS_CONTAINER }} redis-cli config get maxmemory 2>/dev/null | grep -qx ${{ env.REDIS_MAXMEMORY }} || { docker rm -f ${{ env.REDIS_CONTAINER }} 2>/dev/null || true; docker run -d --name ${{ env.REDIS_CONTAINER }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} redis:7-alpine redis-server --maxmemory ${{ env.REDIS_MAXMEMORY }} --maxmemory-policy volatile-lru; } || echo '[redis] ensure failed - the API will run with caching disabled'"
+            # Keep the log of the container this is about to destroy.
+            #
+            # `docker rm -f` deletes the json-file along with the container, and nothing ships
+            # these anywhere — there is no CloudWatch group for this project — so every deploy
+            # erased the API's entire history. Measured 2026-12-01: the live container held
+            # 14 KB going back to that morning's deploy, and `PRICE_CHANGED` — the one event
+            # that says how often a traveller meets a moved price at checkout — had therefore
+            # never been counted and could not be.
+            #
+            # One file per container lifetime, named for when it was retired, pruned after
+            # thirty days. Beside the env file, so dev and production each keep their own.
+            # Never fatal: a deploy must not fail because an old log could not be copied.
+            "LOGDIR=\$(dirname ${{ steps.cfg.outputs.merged_env }})/logs; mkdir -p \$LOGDIR; docker inspect ${{ steps.cfg.outputs.container }} >/dev/null 2>&1 && docker logs ${{ steps.cfg.outputs.container }} > \$LOGDIR/${{ steps.cfg.outputs.container }}-\$(date -u +%Y%m%dT%H%M%SZ).log 2>&1; find \$LOGDIR -name '*.log' -mtime +30 -delete 2>/dev/null; true"
             "docker rm -f ${{ steps.cfg.outputs.container }} 2>/dev/null || true"
             "docker run -d --name ${{ steps.cfg.outputs.container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -p 127.0.0.1:${{ steps.cfg.outputs.host_port }}:${{ env.APP_PORT }} ${IMAGE}"
           )
@@ -541,6 +571,9 @@ jobs:
           if [ "${{ steps.cfg.outputs.start_cron }}" = "true" ]; then
             COMMANDS+=(
               "docker pull --platform ${{ steps.cfg.outputs.platform }} ${CRON_IMAGE}"
+              # Same reasoning as the API's, above. The scheduler's log is the only record
+              # that a job ran at all, so losing it on deploy loses the evidence too.
+              "LOGDIR=\$(dirname ${{ steps.cfg.outputs.merged_env }})/logs; mkdir -p \$LOGDIR; docker inspect ${{ steps.cfg.outputs.cron_container }} >/dev/null 2>&1 && docker logs ${{ steps.cfg.outputs.cron_container }} > \$LOGDIR/${{ steps.cfg.outputs.cron_container }}-\$(date -u +%Y%m%dT%H%M%SZ).log 2>&1; true"
               "docker rm -f ${{ steps.cfg.outputs.cron_container }} 2>/dev/null || true"
               # APP_URL is set here rather than taken from the env file: the jobs call the API
               # over the Docker network by container name, never back out through the public

@@ -1641,16 +1641,31 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
 /**
  * How long an answer from OTV may be reused — the **Freshness Window** in CONTEXT.md.
  *
- * Five minutes covers a traveller opening two or three properties and coming back, and the
- * several people searching one city within a few minutes of each other. It is a statement
- * about prices rather than about speed: longer saves more supplier calls and sends more
- * travellers to a price that has moved.
+ * Fifteen minutes, because that is about as long as OTV reuses its own.
+ *
+ * It was five, chosen as a statement about prices: a longer window saves supplier calls and
+ * sends more travellers to a price that has moved. Measured on production 2026-12-01, that was
+ * not the trade being made. A Manila search re-run fourteen minutes later — long past this
+ * window, a genuine miss, logged `LIVE` — came back in 2.6s against 14.2s cold, with **88 of
+ * 88 prices byte-identical** and freshly minted booking tokens. OTV replays its own cached
+ * prices for somewhere between fourteen and thirty minutes.
+ *
+ * So below that, asking again buys no freshness whatsoever. It spends a ten-request fan-out
+ * and fourteen seconds of a traveller's time to be told the same numbers — out of a supplier
+ * quota OTV rations, and which is why they do not permit prewarming. Five minutes did not make
+ * prices fresher than fifteen; it only made more people wait to discover that.
  *
  * Nobody is charged a stale figure. Prebook re-quotes against the supplier and answers
  * `PRICE_CHANGED` when it has moved, and a booking is charged from the saved prebook quote,
- * never from what a search displayed.
+ * never from what a search displayed — `capAtDisplayedTotal` refuses anything above +0.3% and
+ * absorbs the rest. That re-quote is exactly what v1 lacked in the incident recorded on
+ * `buildSearchKey`, where a replayed rate ran all the way to the charge.
+ *
+ * Raising it further is not free: past OTV's own window this starts serving prices they would
+ * have re-fetched, and the first measure of that going wrong is the `PRICE_CHANGED` rate at
+ * checkout — which is logged but not yet counted anywhere. See #147.
  */
-const SEARCH_CACHE_TTL_SECONDS = Number(process.env.TGX_SEARCH_CACHE_TTL_SECONDS ?? 300);
+const SEARCH_CACHE_TTL_SECONDS = Number(process.env.TGX_SEARCH_CACHE_TTL_SECONDS ?? 900);
 
 /** Namespaced so a flush of search results cannot take the POI or OAuth entries with it. */
 const searchCacheKey = (key: string) => `tgx:search:v1:${key}`;
