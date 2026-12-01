@@ -1088,6 +1088,26 @@ function persistFailedDestCode(destCode: string, cityName = ''): void {
 const SUPPLIER_SEARCH_TIMEOUT_MS = Number(process.env.TGX_SEARCH_TIMEOUT_MS ?? 12_000);
 
 /**
+ * How many hotel-code requests are allowed in the air at once.
+ *
+ * OTV caps a search at 200 hotel codes, so a city is sent as several requests — Manila is
+ * 1,952 codes, which is twenty of them. This is how many of those twenty go out together, and
+ * because each batch is awaited before the next is sent, it is really the number of *rounds*:
+ * twenty requests at four at a time is five rounds, and a round costs whatever its slowest
+ * member costs. Measured on production 2026-12-01: five rounds of 3.5s, 5.8s, 3.8s, 1.9s and
+ * 5.8s — 21.0s of a 21.2s search, with our own work accounting for about 250ms of it. None of
+ * the requests came close to the 12s budget and none failed, so the seconds are spent queueing,
+ * not waiting on a slow supplier.
+ *
+ * Four was the original value, arrived at before any of this was measured and never revisited.
+ * It stays the default here: raising it sends OTV the same work in less time, which is the
+ * point, but also more of it at once, and what they do under that is not documented anywhere
+ * we hold. Tune it on the box with `TGX_SEARCH_CONCURRENCY` and read `waves-total` back —
+ * `unanswered` is the count that matters, and the reason for each failure is logged beside it.
+ */
+const SEARCH_CHUNK_CONCURRENCY = Number(process.env.TGX_SEARCH_CONCURRENCY ?? 4);
+
+/**
  * HTTP aborts. Larger than the supplier budget because they also cover the response transfer.
  *
  * Both get the same headroom over `SUPPLIER_SEARCH_TIMEOUT_MS`. The hotel abort used to be
@@ -1355,7 +1375,7 @@ async function runCityFallback(
         console.log(`[tgx-search] Searching TGX with ${otvCodes.length} OTV hotel codes for "${cityName}"`);
 
         const CHUNK       = 100;
-        const CONCURRENCY = 4;
+        const CONCURRENCY = SEARCH_CHUNK_CONCURRENCY;
         const chunks: string[][] = [];
         for (let i = 0; i < otvCodes.length; i += CHUNK) chunks.push(otvCodes.slice(i, i + CHUNK));
 
@@ -1391,8 +1411,19 @@ async function runCityFallback(
                     };
                 }));
                 for (const s of settled) {
-                    if (s.status === 'fulfilled') results.push(s.value);
-                    else unansweredChunks++;
+                    if (s.status === 'fulfilled') {
+                        results.push(s.value);
+                        continue;
+                    }
+                    unansweredChunks++;
+                    // Why it failed, not just that it did. A refused request and an abandoned
+                    // one both land here, and counting them together is what would make a rate
+                    // limit read as "the supplier is slow" — the opposite diagnosis. The HTTP
+                    // status is in the message `tgxGraphQL` throws, so a 429 says so outright.
+                    console.warn(
+                        `[tgx-search] wave ${wave}/${waves} chunk failed:`,
+                        String(s.reason?.message ?? s.reason).slice(0, 200),
+                    );
                 }
                 console.log(
                     `[tgx-search][TIMING] wave ${wave}/${waves} chunks=${batch.length} ${Date.now() - waveT0}ms`,
