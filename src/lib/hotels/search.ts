@@ -1102,6 +1102,27 @@ const SUPPLIER_SEARCH_TIMEOUT_MS = Number(process.env.TGX_SEARCH_TIMEOUT_MS ?? 1
 const ABORT_CITY_MS  = 22_000;
 const ABORT_HOTEL_MS = 22_000;
 
+/**
+ * Where a search's seconds went.
+ *
+ * A cold search measured against production took 20.5s, 21.4s and 32.6s, and until now there
+ * was no way to say which part of that was OTV and which was us: the only timing in this file
+ * was the destination-code round trip. Everything after it — the hotel-code waves, the
+ * content and review lookups, the ranking — was unmeasured, so "the supplier is slow" was an
+ * assumption rather than a finding.
+ *
+ * Logged rather than returned. These lines are for reading in the box's logs next to the
+ * LIVE/HIT line for the same key, not for the response body.
+ */
+async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    const t0 = Date.now();
+    try {
+        return await fn();
+    } finally {
+        console.log(`[tgx-search][TIMING] ${label} ${Date.now() - t0}ms`);
+    }
+}
+
 // ─── In-flight dedup ──────────────────────────────────────────────────────────
 
 // When two identical searches arrive while the first is still running, the second waits
@@ -1346,7 +1367,16 @@ async function runCityFallback(
         const runChunks = async (chunkList: string[][]): Promise<{ options: TgxOption[]; errors: any[]; warnings: any[] }[]> => {
             unansweredChunks = 0;
             const results: { options: TgxOption[]; errors: any[]; warnings: any[] }[] = [];
+            // Four chunks go out together, but the *waves* are sequential, so this path costs
+            // ceil(chunks / CONCURRENCY) × however long a wave takes — not one supplier budget.
+            // 600 codes is six chunks, two waves, and up to 12s of OTV in each. That is the
+            // shape to check against the live numbers before anyone raises a timeout: a bigger
+            // budget makes each wave longer without making them fewer.
+            const waves = Math.ceil(chunkList.length / CONCURRENCY);
+            const wavesT0 = Date.now();
             for (let i = 0; i < chunkList.length; i += CONCURRENCY) {
+                const wave = Math.floor(i / CONCURRENCY) + 1;
+                const waveT0 = Date.now();
                 const batch = chunkList.slice(i, i + CONCURRENCY);
                 const settled = await Promise.allSettled(batch.map(async chunk => {
                     const r = await tgxGraphQL(CITY_SEARCH_QUERY, {
@@ -1364,7 +1394,14 @@ async function runCityFallback(
                     if (s.status === 'fulfilled') results.push(s.value);
                     else unansweredChunks++;
                 }
+                console.log(
+                    `[tgx-search][TIMING] wave ${wave}/${waves} chunks=${batch.length} ${Date.now() - waveT0}ms`,
+                );
             }
+            console.log(
+                `[tgx-search][TIMING] waves-total codes=${otvCodes.length} chunks=${chunkList.length}` +
+                ` waves=${waves} unanswered=${unansweredChunks} ${Date.now() - wavesT0}ms`,
+            );
             return results;
         };
 
@@ -1502,7 +1539,7 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
     // Asked before the supplier is. OTV requires us to allow 12s for a search and uses it, so
     // the same question asked twice in a few minutes costs a traveller twenty seconds for an
     // answer we already had. See ADR-0005.
-    const cached = await readCachedSearch(key);
+    const cached = await timed('cache-read', () => readCachedSearch(key));
     if (cached) {
         console.log(`[tgx-search] HIT ${key}`);
         return boundToSubArea(cached, params);
@@ -1511,7 +1548,9 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
     // One line per supplier search, so volume is visible now that every search is one.
     console.log(`[tgx-search] LIVE ${key}`);
 
-    const promise = _runTgxSearch(params).finally(() => {
+    // The number the traveller actually waits for, against which every stage below it is a
+    // fraction. Without it the stage timings have no denominator.
+    const promise = timed('live-total', () => _runTgxSearch(params)).finally(() => {
         // Only if it is still ours: a later search for the same key must not be dropped.
         if (_inflight.get(key) === promise) _inflight.delete(key);
     });
@@ -1784,10 +1823,10 @@ async function buildCityResults(
         .slice(0, 300)
         .map(([code]) => code);
 
-    const [rankedContent, reviewMap] = await Promise.all([
+    const [rankedContent, reviewMap] = await timed(`db-enrich codes=${rankedCodes.length}`, () => Promise.all([
         fetchHotelContent(rankedCodes, true).catch(() => new Map<string, any>()),  // search cards — see fetchHotelContent
         fetchHotelReviews(rankedCodes).catch(() => new Map<string, any>()),
-    ]);
+    ]));
 
     // A TGX destination code for one city sometimes answers with another's hotels — the
     // code for Paris also returns Paris, Texas. A hotel is dropped only where its stored
