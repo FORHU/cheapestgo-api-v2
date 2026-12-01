@@ -1148,6 +1148,53 @@ const SEARCH_CHUNK_CONCURRENCY = Number(process.env.TGX_SEARCH_CONCURRENCY ?? 4)
 const SEARCH_CHUNK_SIZE = Math.min(Number(process.env.TGX_SEARCH_CHUNK ?? 200), 200);
 
 /**
+ * Answer after the first wave and finish the rest behind the response.
+ *
+ * The whole cost of a city search is `ceil(chunks / CONCURRENCY)` sequential rounds — Manila
+ * is three — and the traveller currently waits for all of them. The first round is about a
+ * third of the wait and about a third of the hotels. This hands them that third in ~5s, keeps
+ * the other rounds running after the response, and overwrites the cached entry with the whole
+ * answer when they land. Whoever asks next, including the same traveller a moment later, gets
+ * everything from cache in ~0.2s.
+ *
+ * Why this and not a smaller candidate set: choosing *which* hotels to ask about needs a signal
+ * that predicts whether a hotel has rooms, and the only one available — popularity — is worse
+ * than random. Measured 2026-12-01: ranking by reviews and images keeps 30% of the hotels that
+ * actually answered when capped to one wave. Answering early needs no such choice. See #147.
+ *
+ * **Off by default.** It changes the contract: the first answer carries `partial` and the
+ * caller has to come back for the rest. Until app-v2 and the mobile app do that, a visitor
+ * would simply see a third of the hotels and never learn there were more. Turn it on per
+ * environment with `TGX_SEARCH_PARTIAL_FIRST_WAVE=true` once both clients handle `partial`.
+ */
+const PARTIAL_FIRST_WAVE = String(process.env.TGX_SEARCH_PARTIAL_FIRST_WAVE ?? '').toLowerCase() === 'true';
+
+/** What a caller is told to wait before asking again. One wave, plus room for the write. */
+const PARTIAL_RETRY_AFTER_MS = 6_000;
+
+/**
+ * How long a first-wave answer may be reused.
+ *
+ * Far shorter than a whole one. The completion overwrites this entry within seconds, so this
+ * TTL only has to cover the gap — and it is what limits the damage if the completion never
+ * arrives: a partial answer that failed to finish disappears in two minutes rather than
+ * standing in for the full city for a quarter of an hour.
+ */
+const PARTIAL_CACHE_TTL_SECONDS = 120;
+
+/**
+ * How long this answer may be remembered.
+ *
+ * Its own function because it is the rule that keeps the feature from being worse than not
+ * having it: a first-wave answer stored under the full window would stand in for the whole
+ * city for fifteen minutes every time its completion failed, and nothing on any screen would
+ * look wrong — the same shape of fault as caching an empty answer.
+ */
+export function cacheTtlSecondsFor(result: HotelSearchResult): number {
+    return result.partial ? PARTIAL_CACHE_TTL_SECONDS : SEARCH_CACHE_TTL_SECONDS;
+}
+
+/**
  * HTTP aborts. Larger than the supplier budget because they also cover the response transfer.
  *
  * Both get the same headroom over `SUPPLIER_SEARCH_TIMEOUT_MS`. The hotel abort used to be
@@ -1477,8 +1524,17 @@ async function runCityFallback(
             return results;
         };
 
+        // The first round, and everything after it. With the flag off `later` is empty and
+        // this is exactly the previous behaviour: one call, every chunk, nothing deferred.
+        // Both have to agree: the feature is on, *and* this caller said it will come back.
+        // The streaming search never does — it reads `truncated` to decide whether to keep
+        // collecting, so a deliberately partial answer reads to it as a complete one.
+        const answerEarly = PARTIAL_FIRST_WAVE && searchParams.allowPartial === true;
+        const firstWave   = answerEarly ? chunks.slice(0, CONCURRENCY) : chunks;
+        const later       = answerEarly ? chunks.slice(CONCURRENCY)    : [];
+
         try {
-            let chunkResults    = await runChunks(chunks);
+            let chunkResults    = await runChunks(firstWave);
             let fallbackOptions: TgxOption[] = chunkResults.flatMap(r => r.options);
             const fallbackErrors: any[]      = chunkResults.flatMap(r => r.errors);
             const fallbackWarnings: any[]    = chunkResults.flatMap(r => r.warnings);
@@ -1496,7 +1552,7 @@ async function runCityFallback(
                 const waitMs = allProcessesFailed ? 3000 : 1000;
                 console.log(`[tgx-search] Hotel-code search timed out — retrying in ${waitMs}ms`);
                 await new Promise(r => setTimeout(r, waitMs));
-                chunkResults    = await runChunks(chunks);
+                chunkResults    = await runChunks(firstWave);
                 fallbackOptions = chunkResults.flatMap(r => r.options);
             }
 
@@ -1509,8 +1565,41 @@ async function runCityFallback(
                 o => o.paymentType === 'MERCHANT' && (o.status === 'AVAILABLE' || o.status === 'OK')
             );
             if (fallbackMerchant.length > 0) {
-                return buildCityResults(fallbackMerchant, cityName, countryCode, otvContentMap, supplierCutShort,
-                    nightsBetween(searchParams.checkin, searchParams.checkout));
+                const nights = nightsBetween(searchParams.checkin, searchParams.checkout);
+                const answer = await buildCityResults(fallbackMerchant, cityName, countryCode, otvContentMap,
+                    supplierCutShort, nights);
+
+                // Everything we did not wait for, finished behind the answer.
+                //
+                // Detached on purpose: nothing awaits this and the response has already gone.
+                // It writes the complete answer over the partial one under the same key, so the
+                // next ask — the caller coming back after `retryAfterMs`, or anyone else in the
+                // window — is served the whole city from cache. A failure here costs only the
+                // short TTL on the partial entry; it must never surface as a failed search,
+                // because the search already succeeded.
+                if (later.length > 0) {
+                    const seen = fallbackOptions;
+                    void (async () => {
+                        try {
+                            const rest  = await runChunks(later);
+                            const every = [...seen, ...rest.flatMap(r => r.options)].filter(
+                                o => o.paymentType === 'MERCHANT' && (o.status === 'AVAILABLE' || o.status === 'OK')
+                            );
+                            const full = await buildCityResults(every, cityName, countryCode, otvContentMap,
+                                supplierCutShort, nights);
+                            await writeCachedSearch(buildSearchKey(searchParams), full);
+                            console.log(
+                                `[tgx-search] completed in background: ${answer.data.length} -> ${full.data.length} hotels for "${cityName}"`,
+                            );
+                        } catch (e: any) {
+                            console.warn(`[tgx-search] background completion failed for "${cityName}":`, e?.message);
+                        }
+                    })();
+
+                    return { ...answer, partial: true, retryAfterMs: PARTIAL_RETRY_AFTER_MS };
+                }
+
+                return answer;
             }
         } catch (tgxErr: any) {
             console.warn(`[tgx-search] Hotel-code search threw for "${cityName}" — falling through to ETG: ${tgxErr.message}`);
@@ -1633,7 +1722,11 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
     // Written after it resolved, so a search that threw or was abandoned part-way is never
     // stored. A partial answer kept as a complete one would be served to everybody until it
     // expired, and nothing would look wrong.
-    void writeCachedSearch(key, result);
+    // A first-wave answer is kept only long enough to cover the gap before its own completion
+    // overwrites it. Stored under the full window it would stand in for the whole city for a
+    // quarter of an hour whenever the completion failed — the one way this feature could make
+    // things worse than not having it.
+    void writeCachedSearch(key, result, cacheTtlSecondsFor(result));
 
     return boundToSubArea(result, params);
 }
@@ -1723,7 +1816,11 @@ async function readCachedSearch(key: string): Promise<HotelSearchResult | null> 
  * look identical here, and five minutes of "no hotels" from one bad call is the more expensive
  * mistake — so emptiness is always re-asked.
  */
-async function writeCachedSearch(key: string, result: HotelSearchResult): Promise<void> {
+async function writeCachedSearch(
+    key: string,
+    result: HotelSearchResult,
+    ttlSeconds: number = SEARCH_CACHE_TTL_SECONDS,
+): Promise<void> {
     try {
         // Compressed, because this Redis also holds the OAuth state a sign-in depends on. A
         // Seoul search is 1.26 MB of JSON, which gzip takes to 107 KB — measured, not
@@ -1732,7 +1829,7 @@ async function writeCachedSearch(key: string, result: HotelSearchResult): Promis
         // would trace back to a hotel search.
         const packed = packSearchForCache(result);
         if (!packed) return;
-        await redis.setex(searchCacheKey(key), SEARCH_CACHE_TTL_SECONDS, packed);
+        await redis.setex(searchCacheKey(key), ttlSeconds, packed);
     } catch {
         // Not being able to remember costs a supplier call later; saying so costs a traveller
         // nothing, so it is left to the redis client's own connection logging.
