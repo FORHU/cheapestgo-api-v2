@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { gzipSync } from 'node:zlib';
-import { packSearchForCache, unpackSearchFromCache } from '@/lib/hotels/search';
+import { packSearchForCache, unpackSearchFromCache, cacheTtlSecondsFor } from '@/lib/hotels/search';
 
 /**
  * What may be remembered from a hotel search, and what must never be. See ADR-0005.
@@ -79,5 +79,40 @@ describe('an unreadable value means ask the supplier', () => {
 
     it('gzip of something that is not a search result', () => {
         expect(unpackSearchFromCache(gzipSync(Buffer.from('{"nope":1}')))).toBeNull();
+    });
+});
+
+/**
+ * A first-wave answer is not a whole one, and must not be remembered as if it were.
+ *
+ * Background completion (#147) answers after the first of three supplier rounds and finishes
+ * the rest behind the response, overwriting this entry when it lands. The overwrite is the
+ * part that can fail — a supplier wobble, a process restart — and when it does, whatever was
+ * stored is what every traveller gets until it expires. Under the full window that is a third
+ * of the city standing in for all of it for fifteen minutes, with nothing on screen to say so.
+ * Two minutes bounds the damage to roughly one completion's worth of time.
+ */
+describe('how long a partial answer may be remembered', () => {
+    it('a whole answer gets the full freshness window', () => {
+        expect(cacheTtlSecondsFor(answer())).toBe(900);
+    });
+
+    it('a first-wave answer gets a short one', () => {
+        const ttl = cacheTtlSecondsFor(answer({ partial: true }));
+        expect(ttl).toBe(120);
+        expect(ttl).toBeLessThan(cacheTtlSecondsFor(answer()));
+    });
+
+    /** The completion overwrites under the same key, so what it writes is whole again. */
+    it('the completed answer is remembered in full', () => {
+        expect(cacheTtlSecondsFor(answer({ partial: false }))).toBe(900);
+    });
+
+    /** It still has to survive the round trip, or the caller never learns to come back. */
+    it('carries partial and retryAfterMs through the cache', () => {
+        const packed = packSearchForCache(answer({ partial: true, retryAfterMs: 6000 }))!;
+        const back   = unpackSearchFromCache(packed)!;
+        expect(back.partial).toBe(true);
+        expect(back.retryAfterMs).toBe(6000);
     });
 });
