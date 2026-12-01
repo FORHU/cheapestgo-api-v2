@@ -5,6 +5,20 @@ export type DestinationRung = 'city' | 'district' | 'poi' | 'province' | 'countr
 export interface HotelSearchParams {
     checkin: string;
     checkout: string;
+
+    /**
+     * This caller will come back for the rest, so answer after the first supplier wave.
+     *
+     * Opt-in per call, not a global setting, because only one of the two search surfaces can
+     * use it. `/hotels/search/stream` already delivers progressively — it emits `done` on the
+     * first pass and keeps the connection open — and decides whether to keep collecting from
+     * `truncated`. Hand it a deliberately partial answer and it sees a complete one: it would
+     * close with a third of the city and the page would show that as the finished result.
+     *
+     * So the blocking `/hotels/search` sets this and the stream does not. See
+     * `PARTIAL_FIRST_WAVE` in `lib/hotels/search.ts`, which must also be on.
+     */
+    allowPartial?: boolean;
     adults?: number;
     children?: number;
     childrenAges?: number[];

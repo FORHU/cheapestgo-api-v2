@@ -1526,8 +1526,12 @@ async function runCityFallback(
 
         // The first round, and everything after it. With the flag off `later` is empty and
         // this is exactly the previous behaviour: one call, every chunk, nothing deferred.
-        const firstWave = PARTIAL_FIRST_WAVE ? chunks.slice(0, CONCURRENCY) : chunks;
-        const later     = PARTIAL_FIRST_WAVE ? chunks.slice(CONCURRENCY)    : [];
+        // Both have to agree: the feature is on, *and* this caller said it will come back.
+        // The streaming search never does — it reads `truncated` to decide whether to keep
+        // collecting, so a deliberately partial answer reads to it as a complete one.
+        const answerEarly = PARTIAL_FIRST_WAVE && searchParams.allowPartial === true;
+        const firstWave   = answerEarly ? chunks.slice(0, CONCURRENCY) : chunks;
+        const later       = answerEarly ? chunks.slice(CONCURRENCY)    : [];
 
         try {
             let chunkResults    = await runChunks(firstWave);
