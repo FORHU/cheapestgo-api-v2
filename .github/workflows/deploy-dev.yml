@@ -350,6 +350,7 @@ jobs:
           TGX_SEARCH_CACHE_TTL_SECONDS: ${{ secrets.TGX_SEARCH_CACHE_TTL_SECONDS || vars.TGX_SEARCH_CACHE_TTL_SECONDS }}
           TGX_SEARCH_CHUNK: ${{ secrets.TGX_SEARCH_CHUNK || vars.TGX_SEARCH_CHUNK }}
           TGX_SEARCH_CONCURRENCY: ${{ secrets.TGX_SEARCH_CONCURRENCY || vars.TGX_SEARCH_CONCURRENCY }}
+          TGX_SEARCH_PARTIAL_FIRST_WAVE: ${{ secrets.TGX_SEARCH_PARTIAL_FIRST_WAVE || vars.TGX_SEARCH_PARTIAL_FIRST_WAVE }}
           TRANSLATION_BASE_URL: ${{ secrets.TRANSLATION_BASE_URL || vars.TRANSLATION_BASE_URL }}
           # TravelgateX has no sandbox for hotels, so dev necessarily uses the LIVE
           # credentials. Search is read-only and safe to exercise here. Prebook and
@@ -460,6 +461,7 @@ jobs:
           add TGX_SEARCH_CACHE_TTL_SECONDS     "${TGX_SEARCH_CACHE_TTL_SECONDS:-}"
           add TGX_SEARCH_CHUNK                 "${TGX_SEARCH_CHUNK:-}"
           add TGX_SEARCH_CONCURRENCY           "${TGX_SEARCH_CONCURRENCY:-}"
+          add TGX_SEARCH_PARTIAL_FIRST_WAVE    "${TGX_SEARCH_PARTIAL_FIRST_WAVE:-}"
           add TRANSLATION_BASE_URL             "${TRANSLATION_BASE_URL:-}"
           add TRAVELGATEX_API_KEY              "${TRAVELGATEX_API_KEY:-}"
           add TRAVELGATEX_CODE                 "${TRAVELGATEX_CODE:-}"

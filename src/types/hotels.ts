@@ -46,6 +46,25 @@ export interface HotelSearchResult {
      * returns the same 264 for a second round of supplier requests.
      */
     truncated?: boolean;
+
+    /**
+     * This answer is the first wave only, and the rest is being collected right now.
+     *
+     * Deliberate, and the opposite of [truncated] in what it asks of the caller. `truncated`
+     * means the supplier failed us and asking again might do better. `partial` means we chose
+     * to answer early: a city of 1,952 hotel codes is ten supplier requests run four at a
+     * time, so the whole answer costs three sequential rounds and the first costs one. The
+     * remaining rounds continue after this response and overwrite the cached entry when they
+     * land.
+     *
+     * So the caller must **not** re-run the search against the supplier. It should ask the
+     * same question again after [retryAfterMs], which will be served from cache in about
+     * 0.2s — complete, and with `partial` absent.
+     */
+    partial?: boolean;
+
+    /** How long to wait before asking again, when [partial] is set. */
+    retryAfterMs?: number;
 }
 
 export interface HotelListing {
