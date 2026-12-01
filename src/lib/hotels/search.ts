@@ -1100,28 +1100,52 @@ const SUPPLIER_SEARCH_TIMEOUT_MS = Number(process.env.TGX_SEARCH_TIMEOUT_MS ?? 1
  * not waiting on a slow supplier.
  *
  * Four was the original value, arrived at before any of this was measured and never revisited.
- * It stays the default here: raising it sends OTV the same work in less time, which is the
- * point, but also more of it at once, and what they do under that is not documented anywhere
- * we hold. Tune it on the box with `TGX_SEARCH_CONCURRENCY` and read `waves-total` back —
- * `unanswered` is the count that matters, and the reason for each failure is logged beside it.
+ * It stays, because raising it was tried and is worse. **Do not raise this.**
+ *
+ * At 20 — the whole city in one round — OTV accepted every request and refused none: no 429,
+ * no HTTP error, `unanswered=0`. They queue them instead. All twenty came back at ~12.3s, the
+ * supplier budget exactly, where the same chunks four at a time had taken 1.9–5.8s. A request
+ * that reaches the budget returns *nothing*, so the search found no hotels at all, retried the
+ * whole city, and took 28.1s to answer with an empty list. The pacing is load-bearing: four is
+ * at or near the width OTV actually serves, and the five rounds are what real inventory costs.
+ *
+ * So this is not the lever. Fewer, larger requests are — see SEARCH_CHUNK_SIZE, which is the
+ * same work in three rounds instead of five. If more parallelism is ever wanted it has to come
+ * from OTV raising a per-account limit, which is a commercial question, not this constant.
+ *
+ * Left tunable because that is how the above was learned. Set `TGX_SEARCH_CONCURRENCY` on the
+ * box and read `waves-total` back — and note that `unanswered` stays 0 in the failure mode, so
+ * it is the wave *duration* sitting on the budget that gives it away, not an error count.
  */
 const SEARCH_CHUNK_CONCURRENCY = Number(process.env.TGX_SEARCH_CONCURRENCY ?? 4);
 
 /**
- * How many hotel codes go in one request. OTV documents 200 as the maximum.
+ * How many hotel codes go in one request. OTV documents 200 as the maximum, and we send it.
  *
- * At 100 a city of 1,952 codes is twenty requests, and at four in flight that is five rounds.
- * Doubling this halves the rounds without dropping a single hotel, which is the one lever here
- * that costs no inventory — candidate selection, by contrast, buys speed by not asking.
+ * It was 100, which made a city of 1,952 codes twenty requests and, at four in flight, five
+ * sequential rounds. OTV's cost turns out to be mostly *per request* rather than per hotel, so
+ * doubling this halves the rounds and very nearly halves the search.
  *
- * Whether it is free in *time* is the open question: if OTV's cost is mostly per request, a
- * 200-code request costs about what a 100-code one does and this is close to a straight win;
- * if it is mostly per hotel, the requests simply get twice as long and nothing is gained. The
- * concurrency experiment of 2026-12-01 is the warning — twenty requests at once were accepted,
- * not refused, and every one of them came back empty at the 12s budget. Raise this one step
- * and read `waves-total` back before trusting it.
+ * Measured on production 2026-12-01, Manila, 1,952 codes:
+ *
+ *                      waves   cold search                  hotels (same dates)
+ *     chunk=100          5     21.0 / 21.2 / 21.3 / 22.0s   243
+ *     chunk=200          3     11.5 / 17.6s                 245
+ *
+ * No chunk failed at either size. A wave carrying twice the hotels went from about 4.2s to
+ * about 4.8s, which is the whole argument: the request is the expensive part, not its contents.
+ *
+ * The inventory column is the one that needed care. The first 200-code run answered with 81
+ * hotels against a 243 baseline and read as a catastrophic trade until the *same dates* were
+ * re-run and gave 245 — the 81 was real availability for a different check-in, not a loss.
+ * Measure this against an identical search or not at all. (Manila's own availability swings
+ * hard by date: 245 for 2027-05-21, 82 for 06-11, 85 for 07-09. Unexplained, and nothing in
+ * the interface would show it.)
+ *
+ * 200 is OTV's ceiling, hence the clamp. Going the other way — more requests at once rather
+ * than bigger ones — does not work; see SEARCH_CHUNK_CONCURRENCY.
  */
-const SEARCH_CHUNK_SIZE = Math.min(Number(process.env.TGX_SEARCH_CHUNK ?? 100), 200);
+const SEARCH_CHUNK_SIZE = Math.min(Number(process.env.TGX_SEARCH_CHUNK ?? 200), 200);
 
 /**
  * HTTP aborts. Larger than the supplier budget because they also cover the response transfer.
