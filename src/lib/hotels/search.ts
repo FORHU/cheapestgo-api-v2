@@ -1108,6 +1108,22 @@ const SUPPLIER_SEARCH_TIMEOUT_MS = Number(process.env.TGX_SEARCH_TIMEOUT_MS ?? 1
 const SEARCH_CHUNK_CONCURRENCY = Number(process.env.TGX_SEARCH_CONCURRENCY ?? 4);
 
 /**
+ * How many hotel codes go in one request. OTV documents 200 as the maximum.
+ *
+ * At 100 a city of 1,952 codes is twenty requests, and at four in flight that is five rounds.
+ * Doubling this halves the rounds without dropping a single hotel, which is the one lever here
+ * that costs no inventory — candidate selection, by contrast, buys speed by not asking.
+ *
+ * Whether it is free in *time* is the open question: if OTV's cost is mostly per request, a
+ * 200-code request costs about what a 100-code one does and this is close to a straight win;
+ * if it is mostly per hotel, the requests simply get twice as long and nothing is gained. The
+ * concurrency experiment of 2026-12-01 is the warning — twenty requests at once were accepted,
+ * not refused, and every one of them came back empty at the 12s budget. Raise this one step
+ * and read `waves-total` back before trusting it.
+ */
+const SEARCH_CHUNK_SIZE = Math.min(Number(process.env.TGX_SEARCH_CHUNK ?? 100), 200);
+
+/**
  * HTTP aborts. Larger than the supplier budget because they also cover the response transfer.
  *
  * Both get the same headroom over `SUPPLIER_SEARCH_TIMEOUT_MS`. The hotel abort used to be
@@ -1374,7 +1390,7 @@ async function runCityFallback(
     if (otvCodes.length > 0) {
         console.log(`[tgx-search] Searching TGX with ${otvCodes.length} OTV hotel codes for "${cityName}"`);
 
-        const CHUNK       = 100;
+        const CHUNK       = SEARCH_CHUNK_SIZE;
         const CONCURRENCY = SEARCH_CHUNK_CONCURRENCY;
         const chunks: string[][] = [];
         for (let i = 0; i < otvCodes.length; i += CHUNK) chunks.push(otvCodes.slice(i, i + CHUNK));
@@ -1430,7 +1446,8 @@ async function runCityFallback(
                 );
             }
             console.log(
-                `[tgx-search][TIMING] waves-total codes=${otvCodes.length} chunks=${chunkList.length}` +
+                `[tgx-search][TIMING] waves-total codes=${otvCodes.length} chunk=${CHUNK}` +
+                ` chunks=${chunkList.length} concurrency=${CONCURRENCY}` +
                 ` waves=${waves} unanswered=${unansweredChunks} ${Date.now() - wavesT0}ms`,
             );
             return results;
