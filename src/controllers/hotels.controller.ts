@@ -13,6 +13,7 @@ import { resolveStayDates } from '@/lib/hotels/property';
 import { CITY_ALIASES } from '@/lib/cityAliases';
 import { DestinationsService } from '@/services/destinations.service';
 import { logger } from '@/lib/logger';
+import { redis } from '@/lib/redis';
 import { attachDistance } from '@/lib/hotels/searchDistance';
 
 /**
@@ -23,6 +24,36 @@ import { attachDistance } from '@/lib/hotels/searchDistance';
  * the wire without re-asking on every fast search.
  */
 const SECOND_PASS_THRESHOLD_MS = 10_000;
+
+/**
+ * How long a nearby answer is held. See the note where the key is built.
+ *
+ * A day, matching `poi-details`. Longer is permitted for some of what is in here — place ids
+ * indefinitely, coordinates to 30 days — but not for all of it, and the shortest rule governs
+ * a mixed payload.
+ */
+const NEARBY_TTL_SECONDS = 86_400;
+
+/** Null on any miss, and on a Redis that is unwell: the cost of that is one lookup. */
+async function readNearbyCache(key: string): Promise<unknown[] | null> {
+    try {
+        const raw = await redis.get(key);
+        if (!raw) return null;
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Fire and forget: a write that fails costs the next caller a lookup and nothing else. */
+async function writeNearbyCache(key: string, features: unknown[]): Promise<void> {
+    try {
+        await redis.setex(key, NEARBY_TTL_SECONDS, JSON.stringify(features));
+    } catch {
+        // deliberately silent
+    }
+}
 
 const svc = new HotelsService();
 const destinations = new DestinationsService();
@@ -206,6 +237,23 @@ export class HotelsController {
             };
             const types = TYPE_MAP[category] ?? TYPE_MAP['all'];
 
+            // Answered from Redis where we can. Every call here is `types.length` Google
+            // Nearby Searches — four for `all` — and nothing was cached, so each property page
+            // spent four, and each of the seven category chips spent more. The places around a
+            // hotel do not move between one visitor and the next.
+            //
+            // Keyed on coordinates rounded to ~110m rather than the hotel's exact point, so
+            // neighbouring properties share an answer. The radius is 3km, which makes a shift
+            // of that size immaterial to what comes back.
+            //
+            // A day, matching `poi-details`, which is this repository's existing precedent for
+            // holding Google content. Google caps cached coordinates at 30 consecutive days
+            // and exempts place ids entirely, so a day sits well inside both; the other fields
+            // defer to the Service Specific Terms, and 24h is the conservative reading.
+            const cacheKey = `nearby:v1|${lat.toFixed(3)}|${lng.toFixed(3)}|${category}|${radius}`;
+            const cached = await readNearbyCache(cacheKey);
+            if (cached) return res.json({ features: cached });
+
             let results: any[][];
             try {
                 results = await Promise.all(
@@ -232,6 +280,17 @@ export class HotelsController {
                                 userRatingsTotal: place.user_ratings_total,
                                 vicinity:        place.vicinity,
                                 photoReference:  place.photos?.[0]?.photo_reference ?? null,
+                                // Google requires the author to be credited wherever one of
+                                // its photos is shown, and the viewer to be able to reach the
+                                // original on Google Maps. Both were dropped here, so neither
+                                // client could credit anybody even if it wanted to — and both
+                                // were showing the photos regardless.
+                                photoAttributions: place.photos?.[0]?.html_attributions ?? [],
+                                // Built from the place id rather than taken from the response:
+                                // a nearby search does not carry `url`, only Place Details
+                                // does, and paying for a Details call per card to obtain a
+                                // link that is a documented function of the id would be silly.
+                                mapsUri:         `https://www.google.com/maps/place/?q=place_id:${place.place_id}`,
                                 source:          'google',
                             },
                         }));
@@ -255,6 +314,7 @@ export class HotelsController {
                 })
                 .slice(0, 25);
 
+            void writeNearbyCache(cacheKey, features);
             res.json({ features });
         } catch (err) { next(err); }
     };
