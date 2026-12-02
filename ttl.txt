@@ -1,0 +1,15 @@
+tgx:search:v1:hotel:13295057|2027-02-10|2027-02-11|1|0||1|USD|KR
+tgx:search:v1:hotel:13295057|2026-12-30|2026-12-31|2|0||1|USD|KR
+tgx:search:v1:hotel:13295057|2026-12-30|2026-12-31|3|0||1|USD|KR
+tgx:search:v1:hotel:13295057|2026-12-29|2026-12-30|1|0||1|USD|KR
+tgx:search:v1:hotel:13295057|2026-12-27|2026-12-28|1|0||1|USD|KR
+tgx:search:v1:hotel:13295057|2026-12-31|2027-01-01|1|0||1|USD|KR
+tgx:search:v1:hotel:13295057|2027-01-05|2027-01-06|1|0||1|USD|KR
+tgx:search:v1:hotel:13295057|2026-12-20|2026-12-21|1|0||1|USD|KR
+--- ttls ---
+tgx:search:v1:hotel:13295057|2027-02-10|2027-02-11|1|0||1|USD|KR -> ttl=494
+tgx:search:v1:hotel:13295057|2026-12-30|2026-12-31|2|0||1|USD|KR -> ttl=878
+tgx:search:v1:hotel:13295057|2026-12-30|2026-12-31|3|0||1|USD|KR -> ttl=880
+tgx:search:v1:hotel:13295057|2026-12-29|2026-12-30|1|0||1|USD|KR -> ttl=536
+tgx:search:v1:hotel:13295057|2026-12-27|2026-12-28|1|0||1|USD|KR -> ttl=526
+
