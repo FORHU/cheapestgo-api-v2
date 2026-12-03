@@ -120,6 +120,27 @@ describe('normaliseBooking', () => {
 
         expect(b.summary).toBe('Hotel Naru · 9 Sept – 11 Sept');
     });
+
+    it("names a hotel booking's customer from the holder's first and last name", () => {
+        const b = normaliseBooking({ ...hotelRow, holder_first_name: 'Juan', holder_last_name: 'Dela Cruz' }, 'hotel');
+        expect(b.customerName).toBe('Juan Dela Cruz');
+    });
+
+    it("names a flight booking's customer from the lead-passenger subquery column", () => {
+        const b = normaliseBooking({ ...flightRow, lead_passenger_name: 'Maria Santos' }, 'flight');
+        expect(b.customerName).toBe('Maria Santos');
+    });
+
+    it('leaves customerName undefined rather than blank when there is no name to give', () => {
+        expect(normaliseBooking(hotelRow, 'hotel').customerName).toBeUndefined();
+        expect(normaliseBooking(flightRow, 'flight').customerName).toBeUndefined();
+        expect(normaliseBooking({ ...hotelRow, holder_first_name: null, holder_last_name: null }, 'hotel').customerName).toBeUndefined();
+    });
+
+    it('treats a whitespace-only name as missing, not as a blank label', () => {
+        expect(normaliseBooking({ ...hotelRow, holder_first_name: '  ', holder_last_name: '' }, 'hotel').customerName).toBeUndefined();
+        expect(normaliseBooking({ ...flightRow, lead_passenger_name: '   ' }, 'flight').customerName).toBeUndefined();
+    });
 });
 
 describe('mergeAdminBookings', () => {

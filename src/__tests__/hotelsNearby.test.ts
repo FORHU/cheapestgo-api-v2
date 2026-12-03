@@ -11,10 +11,22 @@ vi.mock('@/lib/hotels/travelgatex', () => ({ resolveTgxDestinationCode: vi.fn() 
 vi.mock('@/lib/hotels/search', () => ({ getInstantHotelCatalog: vi.fn(), runTgxSearch: vi.fn() }));
 vi.mock('@/lib/google/places', () => ({ getPlaceDetails: vi.fn(), geocode: vi.fn() }));
 
+const store = vi.hoisted(() => ({ map: new Map<string, string>() }));
+vi.mock('@/lib/redis', () => ({
+    redis: {
+        get:   vi.fn(async (k: string) => store.map.get(k) ?? null),
+        setex: vi.fn(async (k: string, _ttl: number, v: string) => { store.map.set(k, v); }),
+    },
+}));
+
 import { HotelsController } from '@/controllers/hotels.controller';
 import { ZodError } from 'zod';
 import { AppError } from '@/middleware/error.middleware';
 import { logger } from '@/lib/logger';
+
+// The cache is real as far as these tests are concerned, so it has to be emptied between
+// them: a leftover answer short-circuits the Google call a failure test is trying to provoke.
+beforeEach(() => { store.map.clear(); });
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 const place = (id: string, rating = 4.5) => ({
@@ -113,5 +125,65 @@ describe('GET /hotels/nearby failure reporting', () => {
         expect(err.statusCode).toBe(503);
         expect(err.code).toBe('UPSTREAM_UNAVAILABLE');
         expect(logger.error).toHaveBeenCalled();
+    });
+});
+
+describe('GET /hotels/nearby cost and attribution', () => {
+    beforeEach(() => { cfg.GOOGLE_PLACES_API_KEY = 'test-key'; store.map.clear(); vi.clearAllMocks(); });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('asks Google once for an area, then answers the same question from cache', async () => {
+        // Each call is one Google Nearby Search per type, and nothing was cached: a property
+        // page spent four, and every category chip spent more. The places around a hotel do
+        // not move between one visitor and the next.
+        const fetchMock = vi.fn(async () => json({ status: 'OK', results: [place('a')] }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const first = await call({ lat: '1', lng: '2', category: 'cafe' });
+        const asked = fetchMock.mock.calls.length;
+        expect(asked).toBeGreaterThan(0);
+        expect(first.res.json).toHaveBeenCalled();
+
+        const second = await call({ lat: '1', lng: '2', category: 'cafe' });
+        expect(fetchMock.mock.calls.length).toBe(asked);
+        expect(second.res.json.mock.calls[0][0]).toEqual(first.res.json.mock.calls[0][0]);
+    });
+
+    it('shares one answer between hotels a few doors apart', async () => {
+        // Keyed on coordinates rounded to ~110m against a 3km radius, so neighbours do not
+        // each buy their own copy of the same four searches.
+        const fetchMock = vi.fn(async () => json({ status: 'OK', results: [place('a')] }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await call({ lat: '14.55090', lng: '121.05030', category: 'cafe' });
+        const asked = fetchMock.mock.calls.length;
+        await call({ lat: '14.55094', lng: '121.05032', category: 'cafe' });
+        expect(fetchMock.mock.calls.length).toBe(asked);
+    });
+
+    it('carries the photo credit and a way back to Google Maps', async () => {
+        // Google requires the author to be credited wherever one of its photos is shown, and
+        // the viewer to be able to reach the original. Both used to be dropped here, so no
+        // client could credit anyone — while both showed the photos anyway.
+        const credited = {
+            ...place('a'),
+            photos: [{ photo_reference: 'ref-1', html_attributions: ['<a href="https://maps.google.com/x">Ana</a>'] }],
+        };
+        vi.stubGlobal('fetch', vi.fn(async () => json({ status: 'OK', results: [credited] })));
+
+        const { res } = await call({ lat: '1', lng: '2', category: 'cafe' });
+        const props = (res.json.mock.calls[0][0] as any).features[0].properties;
+
+        expect(props.photoReference).toBe('ref-1');
+        expect(props.photoAttributions).toEqual(['<a href="https://maps.google.com/x">Ana</a>']);
+        expect(props.mapsUri).toBe('https://www.google.com/maps/place/?q=place_id:a');
+    });
+
+    it('leaves the credit an empty list when Google sent no photo', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => json({ status: 'OK', results: [place('a')] })));
+        const { res } = await call({ lat: '1', lng: '2', category: 'cafe' });
+        const props = (res.json.mock.calls[0][0] as any).features[0].properties;
+        expect(props.photoReference).toBeNull();
+        expect(props.photoAttributions).toEqual([]);
     });
 });
