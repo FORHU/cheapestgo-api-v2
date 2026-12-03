@@ -3,8 +3,11 @@ import { clampName } from '@/lib/users/names';
 import { fromNoReply } from '@/lib/brand';
 import { mailConfigured, sendMail } from '@/lib/email/mailer';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { AuthController } from '@/controllers/auth.controller';
+import { createHash, randomBytes } from 'node:crypto';
+import { AuthController, setChallenge } from '@/controllers/auth.controller';
+import { beginStaffMfa, countStaffAttempt } from '@/services/staffMfa.service';
+import { sessionTokens } from '@/lib/auth/staffSessions';
+import { isStaffRole } from '@/lib/auth/roles';
 import { authRateLimit } from '@/middleware/rate-limit.middleware';
 import { authenticate } from '@/middleware/auth.middleware';
 import { AppError } from '@/middleware/error.middleware';
@@ -43,6 +46,8 @@ const authRepository = new AuthRepository();
 
 router.post('/register', authRateLimit, controller.register);
 router.post('/login',    authRateLimit, controller.login);
+router.post('/mfa/enroll', authRateLimit, controller.enroll);
+router.post('/mfa/verify', authRateLimit, controller.verify);
 router.post('/logout',                  controller.logout);
 router.post('/refresh',  authRateLimit, controller.refresh);
 router.get('/me',        authenticate,  controller.me);
@@ -77,14 +82,15 @@ router.post('/request-reset', authRateLimit, async (req: Request, res: Response,
             return res.json({ success: true });
         }
 
-        const token = crypto.randomUUID();
+        const token = randomBytes(32).toString('base64url');
+        const token_hash = createHash('sha256').update(token).digest('hex');
         const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
         // Upsert: one token per user
         await prisma.password_reset_tokens.upsert({
             where:  { user_id: user.id },
-            update: { token, expires_at: expiresAt },
-            create: { user_id: user.id, token, expires_at: expiresAt },
+            update: { token: '', token_hash, expires_at: expiresAt },
+            create: { user_id: user.id, token: '', token_hash, expires_at: expiresAt },
         });
 
         // The link goes back to the site the reset was asked from. It used to be a literal
@@ -122,20 +128,20 @@ router.post('/request-reset', authRateLimit, async (req: Request, res: Response,
  * Consumes a reset token and sets a new password.
  * Token must exist and not be expired. Deletes the token after success.
  */
-router.put('/reset-password', async (req: Request, res: Response, next: NextFunction) => {
+router.put('/reset-password', authRateLimit, async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { token, password } = req.body;
 
-        if (!token || !password) {
+        if (typeof token !== 'string' || !token || token.length > 128 || !password) {
             throw new AppError(400, 'Token and password required.', 'VALIDATION_ERROR');
         }
         assertPasswordAcceptable(password);
 
+        // The shared v1 writer stores a UUID in `token`; a newly issued link on
+        // that service also supersedes any v2 digest left on the same row.
+        const credential = { OR: [{ token }, { token: '', token_hash: createHash('sha256').update(token).digest('hex') }] };
         const resetToken = await prisma.password_reset_tokens.findFirst({
-            where: {
-                token,
-                expires_at: { gt: new Date() },
-            },
+            where: { ...credential, expires_at: { gt: new Date() } },
         });
 
         if (!resetToken) {
@@ -144,13 +150,12 @@ router.put('/reset-password', async (req: Request, res: Response, next: NextFunc
 
         const password_hash = await bcrypt.hash(password, 12);
 
-        await prisma.users.update({
-            where: { id: resetToken.user_id },
-            data:  { password_hash, updated_at: new Date() },
-        });
-
-        await prisma.password_reset_tokens.delete({
-            where: { user_id: resetToken.user_id },
+        await prisma.$transaction(async tx => {
+            const consumed = await tx.password_reset_tokens.deleteMany({
+                where: { user_id: resetToken.user_id, ...credential, expires_at: { gt: new Date() } },
+            });
+            if (!consumed.count) throw new AppError(400, 'Invalid or expired reset token.', 'TOKEN_INVALID');
+            await tx.users.update({ where: { id: resetToken.user_id }, data: { password_hash, updated_at: new Date() } });
         });
 
         // Whoever held this account's sessions — the person, a second device, someone who
@@ -359,12 +364,16 @@ router.get('/google/callback', async (req: Request, res: Response) => {
         // Google" is a way back in for anyone who has been suspended.
         if (user.banned_at) return failRedirect('account_banned');
 
-        // Issue JWT (same pattern as AuthService.generateTokens)
-        const payload = { sub: user.id, email: user.email, role: user.role };
-        const accessToken = jwt.sign(payload, config.JWT_SECRET, {
-            expiresIn: config.JWT_EXPIRES_IN as any,
-        });
+        if (isStaffRole(user.role)) {
+            if (googleUser.verified_email !== true) return failRedirect('oauth_unverified_email');
+            await countStaffAttempt(user);
+            const challenge = await beginStaffMfa(user);
+            setChallenge(res, challenge);
+            return res.redirect(`${returnOrigin}/login?mfa=${challenge.step}`);
+        }
 
+        const { accessToken } = sessionTokens(user);
+        res.clearCookie('refresh_token', COOKIE_OPTIONS);
         res.cookie(SESSION_COOKIE, accessToken, {
             ...COOKIE_OPTIONS,
             maxAge: SESSION_MAX_AGE_MS,

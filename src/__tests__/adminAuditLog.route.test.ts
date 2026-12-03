@@ -26,6 +26,7 @@ const findMany = vi.hoisted(() => vi.fn());
 const count = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/prisma', () => ({
     prisma: {
+        staff_sessions: { findFirst: async () => ({ id: 'session' }) },
         users: { findUnique: vi.fn(async () => ({ role: 'admin' })) },
         admin_audit_log: { findMany, count },
     },
@@ -58,7 +59,7 @@ beforeEach(() => {
     count.mockReset().mockResolvedValue(1);
 });
 
-const TOKEN = jwt.sign({ sub: 'admin-1', email: 'admin@x.com', role: 'admin' }, 'test-secret');
+const TOKEN = jwt.sign({ sub: 'admin-1', email: 'admin@x.com', role: 'admin', sid: 'session' }, 'test-secret');
 const get = (qs = '') => fetch(`${url}/admin/audit-logs${qs}`, { headers: { Authorization: `Bearer ${TOKEN}` } });
 
 describe('GET /admin/audit-logs', () => {

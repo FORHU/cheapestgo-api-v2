@@ -44,6 +44,7 @@ beforeEach(() => {
 describe('AuthService.signInWithGoogle', () => {
     it('signs in as the account the verified email belongs to, with the same tokens login returns', async () => {
         const result = await new AuthService().signInWithGoogle('id-token');
+        if (!('accessToken' in result)) throw new Error('Customer unexpectedly challenged');
 
         expect(verify).toHaveBeenCalledWith('id-token');
         expect(repo.upsertFromGoogle).toHaveBeenCalledWith({

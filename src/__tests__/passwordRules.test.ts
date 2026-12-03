@@ -36,12 +36,12 @@ const db = vi.hoisted(() => ({
     users: { update: vi.fn(async () => ({})) },
     password_reset_tokens: {
         findFirst: vi.fn(async () => ({ user_id: 'u1' })),
-        delete: vi.fn(async () => ({})),
+        deleteMany: vi.fn(async () => ({ count: 1 })),
     },
 }));
 vi.mock('@/repositories/auth.repository', () => ({ AuthRepository: class { constructor() { return authRepo; } } }));
 vi.mock('@/repositories/users.repository', () => ({ usersRepository: {}, UsersRepository: class {} }));
-vi.mock('@/lib/prisma', () => ({ prisma: db }));
+vi.mock('@/lib/prisma', () => ({ prisma: { ...db, $transaction: (work: (tx: typeof db) => unknown) => work(db) } }));
 
 import bcrypt from 'bcryptjs';
 import { AuthService } from '@/services/auth.service';

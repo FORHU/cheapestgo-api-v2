@@ -42,6 +42,7 @@ type Handler = (event: SupportEvent) => void;
 /** Subscribers for one conversation, plus the bucket watching all of them. */
 const byConversation = new Map<string, Set<Handler>>();
 const watchingAll = new Set<Handler>();
+const sessionStreams = new Map<string, Set<() => void>>();
 
 /**
  * A connection of its own, rather than one from the pool Prisma manages.
@@ -76,7 +77,11 @@ function ensureListening(): Promise<void> {
             .listen(CHANNEL, (payload: string) => {
                 let event: SupportEvent;
                 try {
-                    const parsed = JSON.parse(payload) as { c?: unknown; m?: unknown };
+                    const parsed = JSON.parse(payload) as { c?: unknown; m?: unknown; endedStaffSession?: unknown };
+                    if (typeof parsed.endedStaffSession === 'string') {
+                        for (const close of sessionStreams.get(parsed.endedStaffSession) ?? []) close();
+                        return;
+                    }
                     if (typeof parsed.c !== 'string') return;
                     if (parsed.m !== null && typeof parsed.m !== 'string') return;
                     event = { conversationId: parsed.c, messageId: parsed.m as string | null };
@@ -132,6 +137,17 @@ export async function subscribe(
         if (!current) return;
         current.delete(handler);
         if (current.size === 0) byConversation.delete(conversationId);
+    };
+}
+
+export async function onStaffSessionEnd(id: string, close: () => void) {
+    await ensureListening();
+    const streams = sessionStreams.get(id) ?? new Set();
+    sessionStreams.set(id, streams);
+    streams.add(close);
+    return () => {
+        streams.delete(close);
+        if (!streams.size) sessionStreams.delete(id);
     };
 }
 

@@ -1,6 +1,4 @@
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { config } from '@/config';
 import { AppError } from '@/middleware/error.middleware';
 import { StaffInvitationsRepository } from '@/repositories/staffInvitations.repository';
 import { AuthRepository } from '@/repositories/auth.repository';
@@ -13,7 +11,6 @@ import {
     generateInvitationToken, hashInvitationToken, classifyInvitation, INVITATION_TTL_MS,
     type InvitationProblem,
 } from '@/lib/auth/staffInvitationToken';
-import type { JwtPayload } from '@/types';
 
 /**
  * Staff invitation, acceptance, listing and revocation. See issue #105.
@@ -170,19 +167,7 @@ export class StaffInvitationsService {
         });
 
         const { password_hash: _hash, ...safeUser } = user;
-        return { user: safeUser, ...this.generateTokens(user) };
-    }
-
-    private generateTokens(user: { id: string; email: string; role: string }) {
-        const payload: Omit<JwtPayload, 'iat' | 'exp'> = {
-            sub:   user.id,
-            email: user.email,
-            role:  user.role as Role,
-        };
-        return {
-            accessToken:  jwt.sign(payload, config.JWT_SECRET,        { expiresIn: config.JWT_EXPIRES_IN as any }),
-            refreshToken: jwt.sign(payload, config.JWT_REFRESH_SECRET, { expiresIn: config.JWT_REFRESH_EXPIRES_IN as any }),
-        };
+        return { user: safeUser, signInRequired: true };
     }
 
     /** Never the hash, never the raw token — only what a console needs to list and manage invitations. */

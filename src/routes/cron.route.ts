@@ -97,12 +97,13 @@ router.get('/resume-support-translations', async (_req: Request, res: Response, 
 
 router.get('/cleanup-sessions', async (_req: Request, res: Response, next: NextFunction) => {
     try {
-        const [sessionsDeleted, tokensDeleted] = await Promise.all([
+        const [sessionsDeleted, tokensDeleted, staffSessionsDeleted] = await Promise.all([
             prisma.$executeRaw`DELETE FROM sessions WHERE expires_at < NOW()`,
             prisma.$executeRaw`DELETE FROM password_reset_tokens WHERE expires_at < NOW()`,
+            prisma.$executeRaw`DELETE FROM staff_sessions WHERE expires_at < NOW()`,
         ]);
         console.log(`[cron/cleanup-sessions] Deleted ${sessionsDeleted} sessions, ${tokensDeleted} reset tokens`);
-        return res.json({ ok: true, sessionsDeleted, tokensDeleted });
+        return res.json({ ok: true, sessionsDeleted, tokensDeleted, staffSessionsDeleted });
     } catch (err) {
         next(err);
     }

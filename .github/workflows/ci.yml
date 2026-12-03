@@ -25,14 +25,24 @@ jobs:
     # run dies in seconds — which is why this workflow had never once passed.
     #
     # Only the five the schema requires: everything else in that schema is optional or
-    # carries a default. Stubs, not secrets — no test opens a socket, and .env is
-    # gitignored so CI has none. DATABASE_URL is never connected to.
+    # carries a default. The staff authentication suite uses a separate test database.
     env:
       DATABASE_URL:       postgresql://ci:ci@localhost:5432/ci
       JWT_SECRET:         ci-stub-not-a-secret
       JWT_REFRESH_SECRET: ci-stub-not-a-secret
       COOKIE_SECRET:      ci-stub-not-a-secret
       STRIPE_SECRET_KEY:  sk_test_stub
+
+    services:
+      staff-auth-db:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: staff_auth_test
+          POSTGRES_PASSWORD: test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +76,14 @@ jobs:
 
       - name: Test
         if: '!cancelled()'
-        run: npm test
+        env:
+          STAFF_AUTH_TEST_DATABASE_URL: postgresql://postgres:test-only@127.0.0.1:${{ job.services.staff-auth-db.ports[5432] }}/staff_auth_test
+        run: |
+          psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1 -f db/baseline.sql
+          for migration in db/migrations/20261127000004_role_permissions.sql db/migrations/20261203000001_staff_mfa_sessions.sql; do
+            sed '/^-- migrate:down/,$d' "$migration" | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
+          done
+          npm test
 
       - name: Build
         if: '!cancelled()'

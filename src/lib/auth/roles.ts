@@ -21,6 +21,10 @@ export const ROLES = ['user', 'admin', 'support_agent'] as const;
 
 export type Role = (typeof ROLES)[number];
 
+export function isStaffRole(role: unknown): role is Exclude<Role, 'user'> {
+    return role === 'admin' || role === 'support_agent';
+}
+
 /** Narrow an unvalidated value — a session field, a request body — to a known role. */
 export function isRole(value: unknown): value is Role {
     return typeof value === 'string' && (ROLES as readonly string[]).includes(value);

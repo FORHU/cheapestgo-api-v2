@@ -56,6 +56,7 @@ const normaliseEmail = vi.hoisted(() => (email: string) => email.trim().toLowerC
 
 vi.mock('@/lib/prisma', () => ({
     prisma: {
+        staff_sessions: { findFirst: async () => ({ id: 'session' }) },
         // Read by `requireRole` (via `currentRole`) for whichever account the test signs in as.
         users: {
             findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
@@ -139,7 +140,7 @@ import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from '@/rou
 import { errorMiddleware } from '@/middleware/error.middleware';
 
 const NOW = Math.floor(Date.now() / 1000);
-const tokenFor = (sub: string, role: string) => jwt.sign({ sub, email: `${sub}@example.com`, role, iat: NOW - 5 }, 'test-secret');
+const tokenFor = (sub: string, role: string) => jwt.sign({ sub, email: `${sub}@example.com`, role, sid: 'session', iat: NOW - 5 }, 'test-secret');
 const ADMIN_TOKEN = tokenFor('admin-1', 'admin');
 const AGENT_TOKEN  = tokenFor('agent-1', 'support_agent');
 
@@ -244,7 +245,7 @@ describe('POST /admin/staff/invitations', () => {
 });
 
 describe('POST /auth/staff/accept-invitation', () => {
-    it('creates the account with the invited role and signs it in', async () => {
+    it('creates the account and directs the staff member to sign in with MFA', async () => {
         await invite({ email: 'new-agent@example.com', role: 'support_agent' });
         const token = tokenFromLastEmail();
 
@@ -254,7 +255,8 @@ describe('POST /auth/staff/accept-invitation', () => {
         expect(body.user.email).toBe('new-agent@example.com');
         expect(body.user.role).toBe('support_agent');
         expect(body.user.password_hash).toBeUndefined();
-        expect(res.headers.getSetCookie().some(c => c.startsWith('access_token='))).toBe(true);
+        expect(body.signInRequired).toBe(true);
+        expect(res.headers.getSetCookie()).toEqual([]);
         expect(auditEvents.map(e => e.action)).toContain('staff_invitation_accepted');
     });
 
