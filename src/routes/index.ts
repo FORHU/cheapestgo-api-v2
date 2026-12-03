@@ -24,6 +24,7 @@ import googleRoutes        from './google.route';
 import emailRoutes         from './email.route';
 import golfRoutes          from './golf.route';
 import adminGolfRoutes     from './admin-golf.route';
+import adminAuditRoutes    from './admin-audit.route';
 
 const router: Router = Router();
 
@@ -48,13 +49,15 @@ router.use('/golf',           golfRoutes);
 // is unreachable for any role but `admin`.
 //
 // `/admin/support` was mounted after, which denied the Support Desk to the one role it exists
-// for: `landingFor('support_agent')` sends an Agent to `/admin/support` and every request there
-// answered 403. The service's own ownership rules (ADR-0041, `canWriteIn`) were never consulted
-// because nothing reached them. Guarded by `withCurrentRole` inside its own router, which reads
-// the role from the database per request — see admin-support.route.ts.
-router.use('/admin/golf',     adminGolfRoutes);
-router.use('/admin/support',  adminSupportRoutes);
-router.use('/admin',          adminRoutes);
+// for: every request there answered 403, and the service's own ownership rules (ADR-0041,
+// `canWriteIn`) were never consulted because nothing reached them. Each router below guards
+// itself — see admin-support.route.ts and admin-audit.route.ts.
+//
+// Anything added here goes ABOVE `/admin`, and `admin.mount.order.test.ts` is what says so.
+router.use('/admin/golf',       adminGolfRoutes);
+router.use('/admin/support',    adminSupportRoutes);
+router.use('/admin/audit-logs', adminAuditRoutes);
+router.use('/admin',            adminRoutes);
 router.use('/photos',         photosRoutes);
 router.use('/chat',           chatRoutes);
 router.use('/mobile',         mobileRoutes);

@@ -48,6 +48,16 @@ vi.mock('@/routes/admin-golf.route', () => {
     return { default: r };
 });
 
+// Admin-only in its own right (#118/#140), which is exactly why its mount still has to sit
+// above `/admin`: were it below, `/admin`'s router would answer first and a request here would
+// get that router's 404 for a path it does not define, never reaching this one at all.
+vi.mock('@/routes/admin-audit.route', () => {
+    const r = express.Router();
+    r.use(roleGate('admin'));
+    r.get('/', named('adminAudit:list'));
+    return { default: r };
+});
+
 // Everything else this module mounts, stubbed so importing it does not pull in the world.
 for (const m of [
     'auth.route', 'users.route', 'bookings.route', 'hotels.route', 'flights.route',
@@ -102,6 +112,14 @@ describe('/admin mount order', () => {
 
     it('refuses a customer the Support Desk', async () => {
         expect((await call('/admin/support/conversations', 'user')).status).toBe(403);
+    });
+
+    it('reaches the audit log, rather than /admin answering for a path it does not define', async () => {
+        // The failure this catches is quiet: below `/admin`, this returns that router's 404 and
+        // the audit viewer simply has no data, with nothing anywhere saying why.
+        const res = await call('/admin/audit-logs', 'admin');
+        expect(res.status).toBe(200);
+        expect(res.body.handler).toBe('adminAudit:list');
     });
 
     it('keeps /admin/golf reachable, as its own mount already ensured', async () => {
