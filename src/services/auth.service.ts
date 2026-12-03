@@ -8,6 +8,12 @@ import { checkName, clampName } from '@/lib/users/names';
 import { verifyGoogleIdToken } from '@/lib/auth/googleIdToken';
 import { isRevoked } from '@/lib/auth/sessionRevocation';
 import { assertPasswordAcceptable } from '@/lib/auth/password';
+import { permissionsForRole } from '@/lib/auth/permissions';
+import { logger } from '@/lib/logger';
+import { logAdminAction } from '@/lib/admin/audit';
+import { isStaffRole } from '@/lib/auth/roles';
+import { sessionIsActive, sessionTokens } from '@/lib/auth/staffSessions';
+import { beginStaffMfa, countStaffAttempt } from './staffMfa.service';
 
 export class AuthService {
     private repo = new AuthRepository();
@@ -35,19 +41,40 @@ export class AuthService {
 
         const password_hash = await bcrypt.hash(data.password, 12);
         const user = await this.repo.create({ email: data.email, password_hash, ...names });
-        return { user: this.sanitize(user), ...this.generateTokens(user) };
+        return { user: this.sanitize(user), ...sessionTokens(user) };
     }
 
     async login(email: string, password: string) {
         const user = await this.repo.findByEmail(email);
-        if (!user || !user.password_hash) throw new AppError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+        // Not logged when there's no account at all: that's indistinguishable from a typo, and
+        // logging every unknown address is a way for an outsider to fill the staff audit log
+        // with noise. Once an account is found, its role is what decides whether this matters.
+        if (!user) throw new AppError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+        if (isStaffRole(user.role)) await countStaffAttempt(user);
 
-        const valid = await bcrypt.compare(password, user.password_hash);
-        if (!valid) throw new AppError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+        const valid = user.password_hash && await bcrypt.compare(password, user.password_hash);
+        if (!valid) {
+            if (isStaffRole(user.role)) {
+                void logAdminAction({
+                    action: 'login_failed', adminId: user.id, adminEmail: user.email,
+                    actorRole: user.role, reason: 'wrong password',
+                });
+            }
+            throw new AppError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+        }
 
-        if (user.banned_at) throw new AppError(403, 'Account suspended', 'ACCOUNT_BANNED');
+        if (user.banned_at) {
+            if (isStaffRole(user.role)) {
+                void logAdminAction({
+                    action: 'login_failed', adminId: user.id, adminEmail: user.email,
+                    actorRole: user.role, reason: 'account suspended',
+                });
+            }
+            throw new AppError(403, 'Account suspended', 'ACCOUNT_BANNED');
+        }
 
-        return { user: this.sanitize(user), ...this.generateTokens(user) };
+        if (isStaffRole(user.role)) return { mfa: await beginStaffMfa(user) };
+        return { user: this.sanitize(user), ...sessionTokens(user) };
     }
 
     /**
@@ -75,7 +102,11 @@ export class AuthService {
         // account is refused whichever door it comes to.
         if (user.banned_at) throw new AppError(403, 'Account suspended', 'ACCOUNT_BANNED');
 
-        return { user: this.sanitize(user), ...this.generateTokens(user) };
+        if (isStaffRole(user.role)) {
+            await countStaffAttempt(user);
+            return { mfa: await beginStaffMfa(user) };
+        }
+        return { user: this.sanitize(user), ...sessionTokens(user) };
     }
 
     async refresh(token: string) {
@@ -92,28 +123,52 @@ export class AuthService {
             // Refused as an invalid token rather than ACCOUNT_BANNED, so the client signs out
             // exactly as it does for an expired session.
             if (user.banned_at) throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
-            return this.generateTokens(user);
+            if (isStaffRole(user.role) || payload.sid || isStaffRole(payload.role)) {
+                if (user.role !== payload.role || !await sessionIsActive(payload)) {
+                    throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
+                }
+            }
+            return sessionTokens(user, payload.sid);
         } catch {
             throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
         }
     }
 
+    /**
+     * `/auth/me` (#107). `permissions` is read the same way the role above it is — fresh from
+     * the database on every call, never cached in the token — so granting or revoking one
+     * reaches a console on its very next request, not its next sign-in.
+     *
+     * If that read fails the field is **omitted**, not sent empty and not raised, because those
+     * are three different answers:
+     *
+     * - `[]` says "this role holds nothing", which locks a staff member out of every screen.
+     * - Raising fails `/auth/me` itself — the session check behind every storefront page load —
+     *   so a missing *staff* grants table would sign out every *customer*. Identity does not
+     *   depend on permissions and must not start to.
+     * - Absent says "no list available", which is the one case the console's fallback map is
+     *   there for: `resolvePermissions` reads the API's list when there is one and falls back
+     *   when there is not.
+     *
+     * The window this covers is deployment, not catastrophe: code reaches a box before
+     * `dbmate up` runs there, so `role_permissions` can be briefly absent on a healthy system.
+     */
     async getUser(id: string) {
         const user = await this.repo.findById(id);
         if (!user) throw new AppError(404, 'User not found', 'NOT_FOUND');
-        return this.sanitize(user);
+        return { ...this.sanitize(user), ...await this.grantsOf(user.role) };
     }
 
-    private generateTokens(user: { id: string; email: string; role: string }) {
-        const payload: Omit<JwtPayload, 'iat' | 'exp'> = {
-            sub:   user.id,
-            email: user.email,
-            role:  user.role as 'user' | 'admin',
-        };
-        return {
-            accessToken:  jwt.sign(payload, config.JWT_SECRET,         { expiresIn: config.JWT_EXPIRES_IN as any }),
-            refreshToken: jwt.sign(payload, config.JWT_REFRESH_SECRET,  { expiresIn: config.JWT_REFRESH_EXPIRES_IN as any }),
-        };
+    /** `{ permissions }` when the grants can be read, `{}` when they cannot — see `getUser`. */
+    private async grantsOf(role: string): Promise<{ permissions?: string[] }> {
+        try {
+            return { permissions: [...await permissionsForRole(role)] };
+        } catch (err) {
+            logger.error('[auth/me] could not read role_permissions; sending no permission list', {
+                role, message: err instanceof Error ? err.message : String(err),
+            });
+            return {};
+        }
     }
 
     private sanitize(user: any) {

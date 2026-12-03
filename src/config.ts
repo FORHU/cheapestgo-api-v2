@@ -16,6 +16,7 @@ const schema = z.object({
     JWT_EXPIRES_IN: z.string().default('1d'),
     JWT_REFRESH_SECRET: z.string().min(1),
     JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+    STAFF_MFA_ENCRYPTION_KEY: z.string().optional(),
     COOKIE_SECRET: z.string().min(1),
     STRIPE_SECRET_KEY: z.string().min(1),
     STRIPE_WEBHOOK_SECRET: z.string().optional(),

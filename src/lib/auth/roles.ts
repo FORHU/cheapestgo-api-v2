@@ -21,6 +21,10 @@ export const ROLES = ['user', 'admin', 'support_agent'] as const;
 
 export type Role = (typeof ROLES)[number];
 
+export function isStaffRole(role: unknown): role is Exclude<Role, 'user'> {
+    return role === 'admin' || role === 'support_agent';
+}
+
 /** Narrow an unvalidated value — a session field, a request body — to a known role. */
 export function isRole(value: unknown): value is Role {
     return typeof value === 'string' && (ROLES as readonly string[]).includes(value);
@@ -29,18 +33,6 @@ export function isRole(value: unknown): value is Role {
 /** May reach the back office: bookings, revenue, Stripe, settings, everyone's data. */
 export function canAdminister(role: Role | null | undefined): boolean {
     return role === 'admin';
-}
-
-/**
- * Where signing in puts someone, by role.
- *
- * Null for a customer: they were already going somewhere. Staff were not — an agent
- * dropped on the marketing site has no way to find the inbox from there.
- */
-export function landingFor(role: Role | null | undefined): string | null {
-    if (role === 'admin') return '/admin/overview';
-    if (role === 'support_agent') return '/admin/support';
-    return null;
 }
 
 /** How a role is written where a person reads it. */

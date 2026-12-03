@@ -53,6 +53,7 @@ vi.mock('bcryptjs', () => ({
 type UserRow = { id: string; email: string; role: string; banned_at: Date | null };
 const users = vi.hoisted(() => new Map<string, UserRow>());
 const db = vi.hoisted(() => ({
+    staff_sessions: { findFirst: async () => ({ id: 'session' }) },
     users: {
         // The admin gate reads the signed-in admin's role from here (see roleIsReadFromDatabase).
         findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
@@ -96,13 +97,21 @@ vi.mock('@/repositories/paymentEvidenceExport.repository', () => ({ saveEvidence
 vi.mock('@/components/EvidencePdfDocument',  () => ({ EvidencePdfDocument: () => null }));
 vi.mock('@react-pdf/renderer',               () => ({ renderToBuffer: vi.fn() }));
 
+// Not under test here — every route exercised below is one `admin` already holds in the real
+// seed (#106); stubbed so a prisma mock without `role_permissions` doesn't 500 on it.
+vi.mock('@/lib/auth/permissions', () => ({
+    hasPermission: vi.fn(async (role: string) => role === 'admin'),
+    // /auth/me now reads this too (#107); the list itself isn't what this suite checks.
+    permissionsForRole: vi.fn(async () => new Set()),
+}));
+
 import authRouter from '@/routes/auth.route';
 import adminRouter from '@/routes/admin.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 
 const NOW = Math.floor(Date.now() / 1000);
 const tokenFor = (sub: string, role: string, iat: number, secret = 'test-secret') =>
-    jwt.sign({ sub, email: `${sub}@example.com`, role, iat }, secret);
+    jwt.sign({ sub, email: `${sub}@example.com`, role, iat, sid: role === 'admin' ? 'session' : undefined }, secret);
 const ADMIN = tokenFor('admin-1', 'admin', NOW - 5);
 
 // Google is the only outside call the callback makes; the test's own requests pass straight through.

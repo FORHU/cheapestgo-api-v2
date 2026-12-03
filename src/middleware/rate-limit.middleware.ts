@@ -1,5 +1,6 @@
-import rateLimit from 'express-rate-limit';
+import rateLimit, { type AugmentedRequest } from 'express-rate-limit';
 import type { Request } from 'express';
+import { logAdminAction } from '@/lib/admin/audit';
 
 const isDev = process.env.NODE_ENV !== 'production';
 
@@ -28,6 +29,13 @@ export const authRateLimit = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'RATE_LIMITED', message: 'Too many auth attempts, please try again later.' },
+    handler: (req, res, _next, options) => {
+        const limit = (req as AugmentedRequest).rateLimit;
+        if (limit.used === limit.limit + 1 && ['/login', '/mfa/enroll', '/mfa/verify'].includes(req.path)) {
+            void logAdminAction({ action: 'login_throttled', ip: req.ip, reason: 'auth IP limit reached' });
+        }
+        res.status(options.statusCode).json(options.message);
+    },
 });
 
 /**

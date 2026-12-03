@@ -16,13 +16,23 @@ datasource db {
 }
 
 model admin_audit_log {
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  action      String
-  admin_id    String?  @db.Uuid
-  admin_email String?
-  target_id   String?
-  details     Json?    @default("{}")
-  created_at  DateTime @default(now()) @db.Timestamptz(6)
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  action          String
+  admin_id        String?  @db.Uuid
+  admin_email     String?
+  /// The role the actor held at the time — `admin_id` alone goes stale the moment a role changes.
+  actor_role      String?
+  target_id       String?
+  details         Json?    @default("{}")
+  /// Why, for an action that asks the actor to say (a refund override, a manual intervention).
+  reason          String?
+  ip              String?
+  user_agent      String?
+  /// Groups every row one request produced — a refund can write more than one.
+  correlation_id  String?  @db.Uuid
+  previous_value  Json?
+  new_value       Json?
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
 }
 
 model admin_settings {
@@ -677,6 +687,7 @@ model passengers {
 }
 
 model password_reset_tokens {
+  token_hash String?  @unique
   user_id    String   @id @db.Uuid
   token      String
   expires_at DateTime @db.Timestamptz(6)
@@ -932,8 +943,18 @@ model unique_stays {
   created_at DateTime? @default(now()) @db.Timestamptz(6)
 }
 
+/// What a role may do (#106). Read fresh per request — see `permissionsForRole`.
+model role_permissions {
+  role       String
+  permission String
+
+  @@id([role, permission])
+}
+
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model users {
+  staff_mfa       staff_mfa?
+  staff_sessions  staff_sessions[]
   id                                                                        String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   email                                                                     String                          @unique
   password_hash                                                             String?
@@ -965,8 +986,61 @@ model users {
   support_messages                                                          support_messages[]
   support_notes                                                             support_notes[]
   golfBookings                                                              golf_bookings[]
+  staff_invitations_sent                                                    staff_invitations[]             @relation("staff_invitations_invited_by")
 
   @@index([email], map: "idx_users_email")
+}
+
+/**
+ * An invitation to staff, not yet or no longer open. See issue #105.
+ *
+ * `token_hash` is what is stored; the raw token lives only in the email link, so a leaked
+ * database row cannot be used to accept an invitation nobody received. `role` is the role the
+ * account is given on acceptance — `user` is refused by the service, since inviting someone to
+ * be a customer is not staff invitation's job.
+ *
+ * `accepted_at` and `revoked_at` are two different closed states, not one: a token that was
+ * used must answer differently from one withdrawn before anyone used it (see
+ * `classifyInvitation` in `src/lib/auth/staffInvitationToken.ts`).
+ */
+model staff_mfa {
+  user_id              String    @id @db.Uuid
+  secret               String?
+  last_step            BigInt?
+  challenge_hash       String?   @unique
+  challenge_expires_at DateTime? @db.Timestamptz(6)
+  enrollment_hash      String?
+  pending_secret       String?
+  attempts             Int       @default(0)
+  window_end           DateTime  @default(now()) @db.Timestamptz(6)
+  users                users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model staff_sessions {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id    String   @db.Uuid
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  expires_at DateTime @db.Timestamptz(6)
+  user_agent String?
+  users      users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id, expires_at], map: "staff_sessions_user_expiry")
+  @@index([expires_at], map: "staff_sessions_expiry")
+}
+
+model staff_invitations {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email       String
+  role        String
+  token_hash  String    @unique
+  invited_by  String    @db.Uuid
+  expires_at  DateTime  @db.Timestamptz(6)
+  accepted_at DateTime? @db.Timestamptz(6)
+  revoked_at  DateTime? @db.Timestamptz(6)
+  created_at  DateTime  @default(now()) @db.Timestamptz(6)
+  inviter     users     @relation("staff_invitations_invited_by", fields: [invited_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([email], map: "idx_staff_invitations_email")
 }
 
 model voucher_usage {

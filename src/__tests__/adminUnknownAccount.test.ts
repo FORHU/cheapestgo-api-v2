@@ -32,6 +32,7 @@ const notFound = () => new Prisma.PrismaClientKnownRequestError(
     { code: 'P2025', clientVersion: 'test' },
 );
 const db = vi.hoisted(() => ({
+    staff_sessions: { findFirst: async () => ({ id: 'session' }) },
     users: {
         findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
             const row = users.get(where.id);
@@ -61,11 +62,15 @@ vi.mock('@/repositories/paymentEvidenceExport.repository', () => ({ saveEvidence
 vi.mock('@/components/EvidencePdfDocument',  () => ({ EvidencePdfDocument: () => null }));
 vi.mock('@react-pdf/renderer',               () => ({ renderToBuffer: vi.fn() }));
 
+// Not under test here — every route exercised below is one `admin` already holds in the real
+// seed (#106); stubbed so a prisma mock without `role_permissions` doesn't 500 on it.
+vi.mock('@/lib/auth/permissions', () => ({ hasPermission: vi.fn(async (role: string) => role === 'admin') }));
+
 import adminRouter from '@/routes/admin.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 
 const MISSING = '00000000-0000-4000-8000-000000000000';
-const ADMIN = jwt.sign({ sub: 'admin-1', email: 'admin-1@example.com', role: 'admin', iat: Math.floor(Date.now() / 1000) - 5 }, 'test-secret');
+const ADMIN = jwt.sign({ sub: 'admin-1', email: 'admin-1@example.com', role: 'admin', sid: 'session', iat: Math.floor(Date.now() / 1000) - 5 }, 'test-secret');
 
 let server: Server;
 let url = '';
@@ -118,5 +123,31 @@ describe.each([
 
     it('still succeeds for an account that does', async () => {
         expect((await act('u1')).status).toBe(200);
+    });
+});
+
+describe('POST /admin/customers {hard_delete} — an account still referenced elsewhere (#144)', () => {
+    const referenced = () => new Prisma.PrismaClientKnownRequestError(
+        'Foreign key constraint violated',
+        { code: 'P2003', clientVersion: 'test' },
+    );
+
+    it('answers 409 ACCOUNT_REFERENCED, not a bare 500, when deleting the row violates a foreign key', async () => {
+        db.users.delete.mockImplementation(async () => { throw referenced(); });
+
+        const res = await post('/customers', { action: 'hard_delete', userId: 'u1' });
+
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: 'ACCOUNT_REFERENCED' });
+    });
+
+    it('leaves ban/unban/promote answering exactly as before — only hard_delete gained a new case', async () => {
+        db.users.update.mockImplementation(async () => { throw referenced(); });
+
+        // Not routed through orAccountReferenced, so an update hitting the same Prisma error
+        // code is not this ticket's concern and should fall through to the generic handler,
+        // unchanged from before this fix.
+        const res = await post('/users/u1/ban');
+        expect(res.status).toBe(500);
     });
 });

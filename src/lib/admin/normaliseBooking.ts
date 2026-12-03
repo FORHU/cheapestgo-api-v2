@@ -24,6 +24,8 @@ export interface AdminBooking {
     reference?: string;
     /** Names the booking, so an agent can match a caller without opening a row. */
     summary?: string;
+    /** The booker's name, where the row has one to give — see `customerNameOf` for how. */
+    customerName?: string;
 }
 
 /**
@@ -90,6 +92,22 @@ function toAmount(value: unknown): number {
     return Number.isFinite(n) ? n : 0;
 }
 
+/**
+ * Who booked it, where the row has a name to give.
+ *
+ * A hotel row carries its own holder name directly; a flight row carries only the SQL
+ * subquery's already-joined `CONCAT(first, ' ', last)` for its first-submitted passenger,
+ * since there is no booker name on `flight_bookings` itself. Either can be missing, null, or
+ * made entirely of whitespace — a holder name blanked out in the data, or a flight with no
+ * passengers row at all — and all read as "no name" rather than as a blank label.
+ */
+function customerNameOf(row: any, type: AdminBookingType): string | undefined {
+    const name = type === 'hotel'
+        ? [row.holder_first_name, row.holder_last_name].filter(Boolean).join(' ').trim()
+        : String(row.lead_passenger_name ?? '').trim();
+    return name || undefined;
+}
+
 export function normaliseBooking(row: any, type: AdminBookingType): AdminBooking {
     return {
         id:     String(row.id ?? ''),
@@ -105,6 +123,7 @@ export function normaliseBooking(row: any, type: AdminBookingType): AdminBooking
         createdAt:   row.created_at,
         reference:   row.booking_id ?? row.pnr ?? undefined,
         summary:     summaryOf(row, type),
+        customerName: customerNameOf(row, type),
     };
 }
 
