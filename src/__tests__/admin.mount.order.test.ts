@@ -58,6 +58,18 @@ vi.mock('@/routes/admin-audit.route', () => {
     return { default: r };
 });
 
+// Two routers from one module (#105/#125): the admin half under `/admin/staff/invitations`,
+// which is subject to the same ordering rule as everything else here, and the public half under
+// `/auth/staff`, which is how an invited person accepts before they have an account at all.
+vi.mock('@/routes/staff-invitations.route', () => {
+    const admin = express.Router();
+    admin.use(roleGate('admin'));
+    admin.get('/', named('staffInvitations:list'));
+    const pub = express.Router();
+    pub.post('/accept', named('staffInvitations:accept'));
+    return { staffInvitationsAdminRouter: admin, staffInvitationsPublicRouter: pub };
+});
+
 // Everything else this module mounts, stubbed so importing it does not pull in the world.
 for (const m of [
     'auth.route', 'users.route', 'bookings.route', 'hotels.route', 'flights.route',
@@ -120,6 +132,12 @@ describe('/admin mount order', () => {
         const res = await call('/admin/audit-logs', 'admin');
         expect(res.status).toBe(200);
         expect(res.body.handler).toBe('adminAudit:list');
+    });
+
+    it('reaches staff invitations, rather than /admin answering for a path it does not define', async () => {
+        const res = await call('/admin/staff/invitations', 'admin');
+        expect(res.status).toBe(200);
+        expect(res.body.handler).toBe('staffInvitations:list');
     });
 
     it('keeps /admin/golf reachable, as its own mount already ensured', async () => {

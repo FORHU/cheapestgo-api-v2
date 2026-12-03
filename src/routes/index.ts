@@ -25,12 +25,14 @@ import emailRoutes         from './email.route';
 import golfRoutes          from './golf.route';
 import adminGolfRoutes     from './admin-golf.route';
 import adminAuditRoutes    from './admin-audit.route';
+import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './staff-invitations.route';
 
 const router: Router = Router();
 
 router.get('/health', (_req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
 router.use('/auth',           authRoutes);
+router.use('/auth/staff',     staffInvitationsPublicRouter);
 router.use('/flights',        flightRoutes);
 router.use('/hotels',         hotelRoutes);
 router.use('/bookings',       bookingRoutes);
@@ -54,10 +56,11 @@ router.use('/golf',           golfRoutes);
 // itself — see admin-support.route.ts and admin-audit.route.ts.
 //
 // Anything added here goes ABOVE `/admin`, and `admin.mount.order.test.ts` is what says so.
-router.use('/admin/golf',       adminGolfRoutes);
-router.use('/admin/support',    adminSupportRoutes);
-router.use('/admin/audit-logs', adminAuditRoutes);
-router.use('/admin',            adminRoutes);
+router.use('/admin/golf',              adminGolfRoutes);
+router.use('/admin/support',           adminSupportRoutes);
+router.use('/admin/audit-logs',        adminAuditRoutes);
+router.use('/admin/staff/invitations', staffInvitationsAdminRouter);
+router.use('/admin',                   adminRoutes);
 router.use('/photos',         photosRoutes);
 router.use('/chat',           chatRoutes);
 router.use('/mobile',         mobileRoutes);

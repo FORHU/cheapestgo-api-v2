@@ -22,7 +22,7 @@ import { mergeAdminBookings } from '@/lib/admin/normaliseBooking';
 import { prisma } from '@/lib/prisma';
 import { validateRoleChange } from '@/lib/auth/roleChange';
 import { suspendUser } from '@/lib/auth/suspension';
-import { orAccountNotFound } from '@/lib/admin/accountNotFound';
+import { orAccountNotFound, orAccountReferenced } from '@/lib/admin/accountNotFound';
 import { roleLabel } from '@/lib/auth/roles';
 import { logAdminAction } from '@/lib/admin/audit';
 import { createNotification } from '@/lib/admin/notify';
@@ -255,7 +255,14 @@ router.get('/users', requirePermission('users.view'), async (_req: Request, res:
 
 router.post('/users/:id/ban', requirePermission('users.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
+        const actor = req.user!;
         await orAccountNotFound(suspendUser(req.params.id));
+        void logAdminAction({
+            action:     'suspend_user',
+            adminId:    actor.sub,
+            adminEmail: actor.email,
+            targetId:   req.params.id,
+        });
         return res.json({ ok: true });
     } catch (err) {
         next(err);
@@ -267,10 +274,17 @@ router.post('/users/:id/ban', requirePermission('users.manage'), async (req: Req
 router.post('/users/:id/unban', requirePermission('users.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = req.params;
+        const actor = req.user!;
         await orAccountNotFound(prisma.users.update({
             where: { id },
             data:  { banned_at: null },
         }));
+        void logAdminAction({
+            action:     'reactivate_user',
+            adminId:    actor.sub,
+            adminEmail: actor.email,
+            targetId:   id,
+        });
         return res.json({ ok: true });
     } catch (err) {
         next(err);
@@ -373,20 +387,29 @@ router.post('/customers', requirePermission('users.manage'), async (req: Request
     try {
         const { action, userId } = req.body as { action: string; userId: string };
         if (!action || !userId) throw new AppError(400, 'action and userId are required', 'VALIDATION_ERROR');
+        const actor = req.user!;
 
         if (action === 'ban') {
             await orAccountNotFound(suspendUser(userId));
+            void logAdminAction({ action: 'suspend_user', adminId: actor.sub, adminEmail: actor.email, targetId: userId });
             return res.json({ success: true });
         }
         if (action === 'unban') {
             await orAccountNotFound(prisma.users.update({ where: { id: userId }, data: { banned_at: null } }));
+            void logAdminAction({ action: 'reactivate_user', adminId: actor.sub, adminEmail: actor.email, targetId: userId });
             return res.json({ success: true });
         }
         if (action === 'hard_delete') {
             const actor = req.user!;
             // The row is gone after this — captured from the delete's own return rather than a
             // second read, since `email` would otherwise be unrecoverable from the log later.
-            const deleted = await orAccountNotFound(prisma.users.delete({ where: { id: userId } }));
+            //
+            // Both wrappers, and in this order: a delete refused because the account still
+            // invited somebody (#144) throws here and writes no audit row, which is right —
+            // nothing was deleted to record.
+            const deleted = await orAccountReferenced(
+                orAccountNotFound(prisma.users.delete({ where: { id: userId } })),
+            );
             void logAdminAction({
                 action: 'customer_hard_deleted', adminId: actor.sub, adminEmail: actor.email,
                 targetId: userId, previousValue: { email: deleted.email, role: deleted.role },
