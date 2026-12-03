@@ -42,7 +42,20 @@ router.use('/internal',       internalRoutes);
 router.use('/vouchers',       voucherRoutes);
 router.use('/golf',           golfRoutes);
 // Before '/admin', so that router's guard and routes never get the first look at these.
+//
+// `/admin` carries `requireRole('admin')` as a path-less `router.use`, so it matches every path
+// beneath it — including ones it does not define. Express then answers the 403 through the error
+// handler rather than falling through, so anything mounted on a deeper `/admin/*` path after it
+// is unreachable for any role but `admin`.
+//
+// `/admin/support` was mounted after, which denied the Support Desk to the one role it exists
+// for: every request there answered 403, and the service's own ownership rules (ADR-0041,
+// `canWriteIn`) were never consulted because nothing reached them. Each router below guards
+// itself — see admin-support.route.ts and admin-audit.route.ts.
+//
+// Anything added here goes ABOVE `/admin`, and `admin.mount.order.test.ts` is what says so.
 router.use('/admin/golf',       adminGolfRoutes);
+router.use('/admin/support',    adminSupportRoutes);
 router.use('/admin/audit-logs', adminAuditRoutes);
 router.use('/admin',            adminRoutes);
 router.use('/photos',         photosRoutes);
@@ -53,7 +66,6 @@ router.use('/invoices',       invoicesRoutes);
 router.use('/price-alerts',   priceAlertsRoutes);
 router.use('/saved-trips',    savedTripsRoutes);
 router.use('/support',        supportRoutes);
-router.use('/admin/support',  adminSupportRoutes);
 router.use('/autocomplete',   autocompleteRoutes);
 router.use('/google',         googleRoutes);
 router.use('/email',          emailRoutes);

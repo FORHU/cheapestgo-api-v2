@@ -41,6 +41,18 @@ const db = vi.hoisted(() => ({
             return row;
         }),
     },
+    /**
+     * The route this suite drives is gated by `requirePermission` (#106/#128), which reads the
+     * caller's grants from here. Without it the guard throws before the handler runs and every
+     * assertion below reads as a 500, which looks like an audit-logging failure and is not one.
+     *
+     * An admin holds everything, which is what this suite's actor is.
+     */
+    role_permissions: {
+        findMany: vi.fn(async ({ where }: { where: { role: string } }) =>
+            (where.role === 'admin' ? ['users.manage', 'users.view'] : [])
+                .map(permission => ({ permission }))),
+    },
 }));
 vi.mock('@/lib/prisma', () => ({ prisma: db }));
 

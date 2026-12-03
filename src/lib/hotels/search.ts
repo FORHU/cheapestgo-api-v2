@@ -1088,6 +1088,113 @@ function persistFailedDestCode(destCode: string, cityName = ''): void {
 const SUPPLIER_SEARCH_TIMEOUT_MS = Number(process.env.TGX_SEARCH_TIMEOUT_MS ?? 12_000);
 
 /**
+ * How many hotel-code requests are allowed in the air at once.
+ *
+ * OTV caps a search at 200 hotel codes, so a city is sent as several requests — Manila is
+ * 1,952 codes, which is twenty of them. This is how many of those twenty go out together, and
+ * because each batch is awaited before the next is sent, it is really the number of *rounds*:
+ * twenty requests at four at a time is five rounds, and a round costs whatever its slowest
+ * member costs. Measured on production 2026-12-01: five rounds of 3.5s, 5.8s, 3.8s, 1.9s and
+ * 5.8s — 21.0s of a 21.2s search, with our own work accounting for about 250ms of it. None of
+ * the requests came close to the 12s budget and none failed, so the seconds are spent queueing,
+ * not waiting on a slow supplier.
+ *
+ * Four was the original value, arrived at before any of this was measured and never revisited.
+ * It stays, because raising it was tried and is worse. **Do not raise this.**
+ *
+ * At 20 — the whole city in one round — OTV accepted every request and refused none: no 429,
+ * no HTTP error, `unanswered=0`. They queue them instead. All twenty came back at ~12.3s, the
+ * supplier budget exactly, where the same chunks four at a time had taken 1.9–5.8s. A request
+ * that reaches the budget returns *nothing*, so the search found no hotels at all, retried the
+ * whole city, and took 28.1s to answer with an empty list. The pacing is load-bearing: four is
+ * at or near the width OTV actually serves, and the five rounds are what real inventory costs.
+ *
+ * So this is not the lever. Fewer, larger requests are — see SEARCH_CHUNK_SIZE, which is the
+ * same work in three rounds instead of five. If more parallelism is ever wanted it has to come
+ * from OTV raising a per-account limit, which is a commercial question, not this constant.
+ *
+ * Left tunable because that is how the above was learned. Set `TGX_SEARCH_CONCURRENCY` on the
+ * box and read `waves-total` back — and note that `unanswered` stays 0 in the failure mode, so
+ * it is the wave *duration* sitting on the budget that gives it away, not an error count.
+ */
+const SEARCH_CHUNK_CONCURRENCY = Number(process.env.TGX_SEARCH_CONCURRENCY ?? 4);
+
+/**
+ * How many hotel codes go in one request. OTV documents 200 as the maximum, and we send it.
+ *
+ * It was 100, which made a city of 1,952 codes twenty requests and, at four in flight, five
+ * sequential rounds. OTV's cost turns out to be mostly *per request* rather than per hotel, so
+ * doubling this halves the rounds and very nearly halves the search.
+ *
+ * Measured on production 2026-12-01, Manila, 1,952 codes:
+ *
+ *                      waves   cold search                  hotels (same dates)
+ *     chunk=100          5     21.0 / 21.2 / 21.3 / 22.0s   243
+ *     chunk=200          3     11.5 / 17.6s                 245
+ *
+ * No chunk failed at either size. A wave carrying twice the hotels went from about 4.2s to
+ * about 4.8s, which is the whole argument: the request is the expensive part, not its contents.
+ *
+ * The inventory column is the one that needed care. The first 200-code run answered with 81
+ * hotels against a 243 baseline and read as a catastrophic trade until the *same dates* were
+ * re-run and gave 245 — the 81 was real availability for a different check-in, not a loss.
+ * Measure this against an identical search or not at all. (Manila's own availability swings
+ * hard by date: 245 for 2027-05-21, 82 for 06-11, 85 for 07-09. Unexplained, and nothing in
+ * the interface would show it.)
+ *
+ * 200 is OTV's ceiling, hence the clamp. Going the other way — more requests at once rather
+ * than bigger ones — does not work; see SEARCH_CHUNK_CONCURRENCY.
+ */
+const SEARCH_CHUNK_SIZE = Math.min(Number(process.env.TGX_SEARCH_CHUNK ?? 200), 200);
+
+/**
+ * Answer after the first wave and finish the rest behind the response.
+ *
+ * The whole cost of a city search is `ceil(chunks / CONCURRENCY)` sequential rounds — Manila
+ * is three — and the traveller currently waits for all of them. The first round is about a
+ * third of the wait and about a third of the hotels. This hands them that third in ~5s, keeps
+ * the other rounds running after the response, and overwrites the cached entry with the whole
+ * answer when they land. Whoever asks next, including the same traveller a moment later, gets
+ * everything from cache in ~0.2s.
+ *
+ * Why this and not a smaller candidate set: choosing *which* hotels to ask about needs a signal
+ * that predicts whether a hotel has rooms, and the only one available — popularity — is worse
+ * than random. Measured 2026-12-01: ranking by reviews and images keeps 30% of the hotels that
+ * actually answered when capped to one wave. Answering early needs no such choice. See #147.
+ *
+ * **Off by default.** It changes the contract: the first answer carries `partial` and the
+ * caller has to come back for the rest. Until app-v2 and the mobile app do that, a visitor
+ * would simply see a third of the hotels and never learn there were more. Turn it on per
+ * environment with `TGX_SEARCH_PARTIAL_FIRST_WAVE=true` once both clients handle `partial`.
+ */
+const PARTIAL_FIRST_WAVE = String(process.env.TGX_SEARCH_PARTIAL_FIRST_WAVE ?? '').toLowerCase() === 'true';
+
+/** What a caller is told to wait before asking again. One wave, plus room for the write. */
+const PARTIAL_RETRY_AFTER_MS = 6_000;
+
+/**
+ * How long a first-wave answer may be reused.
+ *
+ * Far shorter than a whole one. The completion overwrites this entry within seconds, so this
+ * TTL only has to cover the gap — and it is what limits the damage if the completion never
+ * arrives: a partial answer that failed to finish disappears in two minutes rather than
+ * standing in for the full city for a quarter of an hour.
+ */
+const PARTIAL_CACHE_TTL_SECONDS = 120;
+
+/**
+ * How long this answer may be remembered.
+ *
+ * Its own function because it is the rule that keeps the feature from being worse than not
+ * having it: a first-wave answer stored under the full window would stand in for the whole
+ * city for fifteen minutes every time its completion failed, and nothing on any screen would
+ * look wrong — the same shape of fault as caching an empty answer.
+ */
+export function cacheTtlSecondsFor(result: HotelSearchResult): number {
+    return result.partial ? PARTIAL_CACHE_TTL_SECONDS : SEARCH_CACHE_TTL_SECONDS;
+}
+
+/**
  * HTTP aborts. Larger than the supplier budget because they also cover the response transfer.
  *
  * Both get the same headroom over `SUPPLIER_SEARCH_TIMEOUT_MS`. The hotel abort used to be
@@ -1101,6 +1208,27 @@ const SUPPLIER_SEARCH_TIMEOUT_MS = Number(process.env.TGX_SEARCH_TIMEOUT_MS ?? 1
  */
 const ABORT_CITY_MS  = 22_000;
 const ABORT_HOTEL_MS = 22_000;
+
+/**
+ * Where a search's seconds went.
+ *
+ * A cold search measured against production took 20.5s, 21.4s and 32.6s, and until now there
+ * was no way to say which part of that was OTV and which was us: the only timing in this file
+ * was the destination-code round trip. Everything after it — the hotel-code waves, the
+ * content and review lookups, the ranking — was unmeasured, so "the supplier is slow" was an
+ * assumption rather than a finding.
+ *
+ * Logged rather than returned. These lines are for reading in the box's logs next to the
+ * LIVE/HIT line for the same key, not for the response body.
+ */
+async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    const t0 = Date.now();
+    try {
+        return await fn();
+    } finally {
+        console.log(`[tgx-search][TIMING] ${label} ${Date.now() - t0}ms`);
+    }
+}
 
 // ─── In-flight dedup ──────────────────────────────────────────────────────────
 
@@ -1333,8 +1461,8 @@ async function runCityFallback(
     if (otvCodes.length > 0) {
         console.log(`[tgx-search] Searching TGX with ${otvCodes.length} OTV hotel codes for "${cityName}"`);
 
-        const CHUNK       = 100;
-        const CONCURRENCY = 4;
+        const CHUNK       = SEARCH_CHUNK_SIZE;
+        const CONCURRENCY = SEARCH_CHUNK_CONCURRENCY;
         const chunks: string[][] = [];
         for (let i = 0; i < otvCodes.length; i += CHUNK) chunks.push(otvCodes.slice(i, i + CHUNK));
 
@@ -1346,7 +1474,16 @@ async function runCityFallback(
         const runChunks = async (chunkList: string[][]): Promise<{ options: TgxOption[]; errors: any[]; warnings: any[] }[]> => {
             unansweredChunks = 0;
             const results: { options: TgxOption[]; errors: any[]; warnings: any[] }[] = [];
+            // Four chunks go out together, but the *waves* are sequential, so this path costs
+            // ceil(chunks / CONCURRENCY) × however long a wave takes — not one supplier budget.
+            // 600 codes is six chunks, two waves, and up to 12s of OTV in each. That is the
+            // shape to check against the live numbers before anyone raises a timeout: a bigger
+            // budget makes each wave longer without making them fewer.
+            const waves = Math.ceil(chunkList.length / CONCURRENCY);
+            const wavesT0 = Date.now();
             for (let i = 0; i < chunkList.length; i += CONCURRENCY) {
+                const wave = Math.floor(i / CONCURRENCY) + 1;
+                const waveT0 = Date.now();
                 const batch = chunkList.slice(i, i + CONCURRENCY);
                 const settled = await Promise.allSettled(batch.map(async chunk => {
                     const r = await tgxGraphQL(CITY_SEARCH_QUERY, {
@@ -1361,15 +1498,43 @@ async function runCityFallback(
                     };
                 }));
                 for (const s of settled) {
-                    if (s.status === 'fulfilled') results.push(s.value);
-                    else unansweredChunks++;
+                    if (s.status === 'fulfilled') {
+                        results.push(s.value);
+                        continue;
+                    }
+                    unansweredChunks++;
+                    // Why it failed, not just that it did. A refused request and an abandoned
+                    // one both land here, and counting them together is what would make a rate
+                    // limit read as "the supplier is slow" — the opposite diagnosis. The HTTP
+                    // status is in the message `tgxGraphQL` throws, so a 429 says so outright.
+                    console.warn(
+                        `[tgx-search] wave ${wave}/${waves} chunk failed:`,
+                        String(s.reason?.message ?? s.reason).slice(0, 200),
+                    );
                 }
+                console.log(
+                    `[tgx-search][TIMING] wave ${wave}/${waves} chunks=${batch.length} ${Date.now() - waveT0}ms`,
+                );
             }
+            console.log(
+                `[tgx-search][TIMING] waves-total codes=${otvCodes.length} chunk=${CHUNK}` +
+                ` chunks=${chunkList.length} concurrency=${CONCURRENCY}` +
+                ` waves=${waves} unanswered=${unansweredChunks} ${Date.now() - wavesT0}ms`,
+            );
             return results;
         };
 
+        // The first round, and everything after it. With the flag off `later` is empty and
+        // this is exactly the previous behaviour: one call, every chunk, nothing deferred.
+        // Both have to agree: the feature is on, *and* this caller said it will come back.
+        // The streaming search never does — it reads `truncated` to decide whether to keep
+        // collecting, so a deliberately partial answer reads to it as a complete one.
+        const answerEarly = PARTIAL_FIRST_WAVE && searchParams.allowPartial === true;
+        const firstWave   = answerEarly ? chunks.slice(0, CONCURRENCY) : chunks;
+        const later       = answerEarly ? chunks.slice(CONCURRENCY)    : [];
+
         try {
-            let chunkResults    = await runChunks(chunks);
+            let chunkResults    = await runChunks(firstWave);
             let fallbackOptions: TgxOption[] = chunkResults.flatMap(r => r.options);
             const fallbackErrors: any[]      = chunkResults.flatMap(r => r.errors);
             const fallbackWarnings: any[]    = chunkResults.flatMap(r => r.warnings);
@@ -1387,7 +1552,7 @@ async function runCityFallback(
                 const waitMs = allProcessesFailed ? 3000 : 1000;
                 console.log(`[tgx-search] Hotel-code search timed out — retrying in ${waitMs}ms`);
                 await new Promise(r => setTimeout(r, waitMs));
-                chunkResults    = await runChunks(chunks);
+                chunkResults    = await runChunks(firstWave);
                 fallbackOptions = chunkResults.flatMap(r => r.options);
             }
 
@@ -1400,8 +1565,41 @@ async function runCityFallback(
                 o => o.paymentType === 'MERCHANT' && (o.status === 'AVAILABLE' || o.status === 'OK')
             );
             if (fallbackMerchant.length > 0) {
-                return buildCityResults(fallbackMerchant, cityName, countryCode, otvContentMap, supplierCutShort,
-                    nightsBetween(searchParams.checkin, searchParams.checkout));
+                const nights = nightsBetween(searchParams.checkin, searchParams.checkout);
+                const answer = await buildCityResults(fallbackMerchant, cityName, countryCode, otvContentMap,
+                    supplierCutShort, nights);
+
+                // Everything we did not wait for, finished behind the answer.
+                //
+                // Detached on purpose: nothing awaits this and the response has already gone.
+                // It writes the complete answer over the partial one under the same key, so the
+                // next ask — the caller coming back after `retryAfterMs`, or anyone else in the
+                // window — is served the whole city from cache. A failure here costs only the
+                // short TTL on the partial entry; it must never surface as a failed search,
+                // because the search already succeeded.
+                if (later.length > 0) {
+                    const seen = fallbackOptions;
+                    void (async () => {
+                        try {
+                            const rest  = await runChunks(later);
+                            const every = [...seen, ...rest.flatMap(r => r.options)].filter(
+                                o => o.paymentType === 'MERCHANT' && (o.status === 'AVAILABLE' || o.status === 'OK')
+                            );
+                            const full = await buildCityResults(every, cityName, countryCode, otvContentMap,
+                                supplierCutShort, nights);
+                            await writeCachedSearch(buildSearchKey(searchParams), full);
+                            console.log(
+                                `[tgx-search] completed in background: ${answer.data.length} -> ${full.data.length} hotels for "${cityName}"`,
+                            );
+                        } catch (e: any) {
+                            console.warn(`[tgx-search] background completion failed for "${cityName}":`, e?.message);
+                        }
+                    })();
+
+                    return { ...answer, partial: true, retryAfterMs: PARTIAL_RETRY_AFTER_MS };
+                }
+
+                return answer;
             }
         } catch (tgxErr: any) {
             console.warn(`[tgx-search] Hotel-code search threw for "${cityName}" — falling through to ETG: ${tgxErr.message}`);
@@ -1502,7 +1700,7 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
     // Asked before the supplier is. OTV requires us to allow 12s for a search and uses it, so
     // the same question asked twice in a few minutes costs a traveller twenty seconds for an
     // answer we already had. See ADR-0005.
-    const cached = await readCachedSearch(key);
+    const cached = await timed('cache-read', () => readCachedSearch(key));
     if (cached) {
         console.log(`[tgx-search] HIT ${key}`);
         return boundToSubArea(cached, params);
@@ -1511,7 +1709,9 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
     // One line per supplier search, so volume is visible now that every search is one.
     console.log(`[tgx-search] LIVE ${key}`);
 
-    const promise = _runTgxSearch(params).finally(() => {
+    // The number the traveller actually waits for, against which every stage below it is a
+    // fraction. Without it the stage timings have no denominator.
+    const promise = timed('live-total', () => _runTgxSearch(params)).finally(() => {
         // Only if it is still ours: a later search for the same key must not be dropped.
         if (_inflight.get(key) === promise) _inflight.delete(key);
     });
@@ -1522,7 +1722,11 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
     // Written after it resolved, so a search that threw or was abandoned part-way is never
     // stored. A partial answer kept as a complete one would be served to everybody until it
     // expired, and nothing would look wrong.
-    void writeCachedSearch(key, result);
+    // A first-wave answer is kept only long enough to cover the gap before its own completion
+    // overwrites it. Stored under the full window it would stand in for the whole city for a
+    // quarter of an hour whenever the completion failed — the one way this feature could make
+    // things worse than not having it.
+    void writeCachedSearch(key, result, cacheTtlSecondsFor(result));
 
     return boundToSubArea(result, params);
 }
@@ -1530,16 +1734,31 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
 /**
  * How long an answer from OTV may be reused — the **Freshness Window** in CONTEXT.md.
  *
- * Five minutes covers a traveller opening two or three properties and coming back, and the
- * several people searching one city within a few minutes of each other. It is a statement
- * about prices rather than about speed: longer saves more supplier calls and sends more
- * travellers to a price that has moved.
+ * Fifteen minutes, because that is about as long as OTV reuses its own.
+ *
+ * It was five, chosen as a statement about prices: a longer window saves supplier calls and
+ * sends more travellers to a price that has moved. Measured on production 2026-12-01, that was
+ * not the trade being made. A Manila search re-run fourteen minutes later — long past this
+ * window, a genuine miss, logged `LIVE` — came back in 2.6s against 14.2s cold, with **88 of
+ * 88 prices byte-identical** and freshly minted booking tokens. OTV replays its own cached
+ * prices for somewhere between fourteen and thirty minutes.
+ *
+ * So below that, asking again buys no freshness whatsoever. It spends a ten-request fan-out
+ * and fourteen seconds of a traveller's time to be told the same numbers — out of a supplier
+ * quota OTV rations, and which is why they do not permit prewarming. Five minutes did not make
+ * prices fresher than fifteen; it only made more people wait to discover that.
  *
  * Nobody is charged a stale figure. Prebook re-quotes against the supplier and answers
  * `PRICE_CHANGED` when it has moved, and a booking is charged from the saved prebook quote,
- * never from what a search displayed.
+ * never from what a search displayed — `capAtDisplayedTotal` refuses anything above +0.3% and
+ * absorbs the rest. That re-quote is exactly what v1 lacked in the incident recorded on
+ * `buildSearchKey`, where a replayed rate ran all the way to the charge.
+ *
+ * Raising it further is not free: past OTV's own window this starts serving prices they would
+ * have re-fetched, and the first measure of that going wrong is the `PRICE_CHANGED` rate at
+ * checkout — which is logged but not yet counted anywhere. See #147.
  */
-const SEARCH_CACHE_TTL_SECONDS = Number(process.env.TGX_SEARCH_CACHE_TTL_SECONDS ?? 300);
+const SEARCH_CACHE_TTL_SECONDS = Number(process.env.TGX_SEARCH_CACHE_TTL_SECONDS ?? 900);
 
 /** Namespaced so a flush of search results cannot take the POI or OAuth entries with it. */
 const searchCacheKey = (key: string) => `tgx:search:v1:${key}`;
@@ -1597,7 +1816,11 @@ async function readCachedSearch(key: string): Promise<HotelSearchResult | null> 
  * look identical here, and five minutes of "no hotels" from one bad call is the more expensive
  * mistake — so emptiness is always re-asked.
  */
-async function writeCachedSearch(key: string, result: HotelSearchResult): Promise<void> {
+async function writeCachedSearch(
+    key: string,
+    result: HotelSearchResult,
+    ttlSeconds: number = SEARCH_CACHE_TTL_SECONDS,
+): Promise<void> {
     try {
         // Compressed, because this Redis also holds the OAuth state a sign-in depends on. A
         // Seoul search is 1.26 MB of JSON, which gzip takes to 107 KB — measured, not
@@ -1606,7 +1829,7 @@ async function writeCachedSearch(key: string, result: HotelSearchResult): Promis
         // would trace back to a hotel search.
         const packed = packSearchForCache(result);
         if (!packed) return;
-        await redis.setex(searchCacheKey(key), SEARCH_CACHE_TTL_SECONDS, packed);
+        await redis.setex(searchCacheKey(key), ttlSeconds, packed);
     } catch {
         // Not being able to remember costs a supplier call later; saying so costs a traveller
         // nothing, so it is left to the redis client's own connection logging.
@@ -1784,10 +2007,10 @@ async function buildCityResults(
         .slice(0, 300)
         .map(([code]) => code);
 
-    const [rankedContent, reviewMap] = await Promise.all([
+    const [rankedContent, reviewMap] = await timed(`db-enrich codes=${rankedCodes.length}`, () => Promise.all([
         fetchHotelContent(rankedCodes, true).catch(() => new Map<string, any>()),  // search cards — see fetchHotelContent
         fetchHotelReviews(rankedCodes).catch(() => new Map<string, any>()),
-    ]);
+    ]));
 
     // A TGX destination code for one city sometimes answers with another's hotels — the
     // code for Paris also returns Paris, Texas. A hotel is dropped only where its stored
