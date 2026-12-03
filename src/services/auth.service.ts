@@ -11,9 +11,9 @@ import { assertPasswordAcceptable } from '@/lib/auth/password';
 import { permissionsForRole } from '@/lib/auth/permissions';
 import { logger } from '@/lib/logger';
 import { logAdminAction } from '@/lib/admin/audit';
-
-/** Staff only (#118) — a customer login here would be most of the table's volume for none of its purpose. */
-const isStaff = (role: unknown): boolean => role === 'admin' || role === 'support_agent';
+import { isStaffRole } from '@/lib/auth/roles';
+import { sessionIsActive, sessionTokens } from '@/lib/auth/staffSessions';
+import { beginStaffMfa, countStaffAttempt } from './staffMfa.service';
 
 export class AuthService {
     private repo = new AuthRepository();
@@ -41,7 +41,7 @@ export class AuthService {
 
         const password_hash = await bcrypt.hash(data.password, 12);
         const user = await this.repo.create({ email: data.email, password_hash, ...names });
-        return { user: this.sanitize(user), ...this.generateTokens(user) };
+        return { user: this.sanitize(user), ...sessionTokens(user) };
     }
 
     async login(email: string, password: string) {
@@ -49,11 +49,12 @@ export class AuthService {
         // Not logged when there's no account at all: that's indistinguishable from a typo, and
         // logging every unknown address is a way for an outsider to fill the staff audit log
         // with noise. Once an account is found, its role is what decides whether this matters.
-        if (!user || !user.password_hash) throw new AppError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+        if (!user) throw new AppError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+        if (isStaffRole(user.role)) await countStaffAttempt(user);
 
-        const valid = await bcrypt.compare(password, user.password_hash);
+        const valid = user.password_hash && await bcrypt.compare(password, user.password_hash);
         if (!valid) {
-            if (isStaff(user.role)) {
+            if (isStaffRole(user.role)) {
                 void logAdminAction({
                     action: 'login_failed', adminId: user.id, adminEmail: user.email,
                     actorRole: user.role, reason: 'wrong password',
@@ -63,7 +64,7 @@ export class AuthService {
         }
 
         if (user.banned_at) {
-            if (isStaff(user.role)) {
+            if (isStaffRole(user.role)) {
                 void logAdminAction({
                     action: 'login_failed', adminId: user.id, adminEmail: user.email,
                     actorRole: user.role, reason: 'account suspended',
@@ -72,11 +73,8 @@ export class AuthService {
             throw new AppError(403, 'Account suspended', 'ACCOUNT_BANNED');
         }
 
-        if (isStaff(user.role)) {
-            void logAdminAction({ action: 'login', adminId: user.id, adminEmail: user.email, actorRole: user.role });
-        }
-
-        return { user: this.sanitize(user), ...this.generateTokens(user) };
+        if (isStaffRole(user.role)) return { mfa: await beginStaffMfa(user) };
+        return { user: this.sanitize(user), ...sessionTokens(user) };
     }
 
     /**
@@ -104,7 +102,11 @@ export class AuthService {
         // account is refused whichever door it comes to.
         if (user.banned_at) throw new AppError(403, 'Account suspended', 'ACCOUNT_BANNED');
 
-        return { user: this.sanitize(user), ...this.generateTokens(user) };
+        if (isStaffRole(user.role)) {
+            await countStaffAttempt(user);
+            return { mfa: await beginStaffMfa(user) };
+        }
+        return { user: this.sanitize(user), ...sessionTokens(user) };
     }
 
     async refresh(token: string) {
@@ -121,7 +123,12 @@ export class AuthService {
             // Refused as an invalid token rather than ACCOUNT_BANNED, so the client signs out
             // exactly as it does for an expired session.
             if (user.banned_at) throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
-            return this.generateTokens(user);
+            if (isStaffRole(user.role) || payload.sid || isStaffRole(payload.role)) {
+                if (user.role !== payload.role || !await sessionIsActive(payload)) {
+                    throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
+                }
+            }
+            return sessionTokens(user, payload.sid);
         } catch {
             throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
         }
@@ -162,18 +169,6 @@ export class AuthService {
             });
             return {};
         }
-    }
-
-    private generateTokens(user: { id: string; email: string; role: string }) {
-        const payload: Omit<JwtPayload, 'iat' | 'exp'> = {
-            sub:   user.id,
-            email: user.email,
-            role:  user.role as 'user' | 'admin',
-        };
-        return {
-            accessToken:  jwt.sign(payload, config.JWT_SECRET,         { expiresIn: config.JWT_EXPIRES_IN as any }),
-            refreshToken: jwt.sign(payload, config.JWT_REFRESH_SECRET,  { expiresIn: config.JWT_REFRESH_EXPIRES_IN as any }),
-        };
     }
 
     private sanitize(user: any) {

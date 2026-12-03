@@ -273,6 +273,7 @@ jobs:
           GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY || vars.GOOGLE_PLACES_API_KEY }}
           JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET || vars.JWT_REFRESH_SECRET }}
           JWT_SECRET: ${{ secrets.JWT_SECRET || vars.JWT_SECRET }}
+          STAFF_MFA_ENCRYPTION_KEY: ${{ secrets.STAFF_MFA_ENCRYPTION_KEY }}
           MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN || vars.MAPBOX_TOKEN }}
           MOBILE_API_KEY: ${{ secrets.MOBILE_API_KEY || vars.MOBILE_API_KEY }}
           MYSTIFLY_PASSWORD: ${{ secrets.MYSTIFLY_PASSWORD || vars.MYSTIFLY_PASSWORD }}
@@ -435,6 +436,7 @@ jobs:
           add JWT_REFRESH_EXPIRES_IN           "${JWT_REFRESH_EXPIRES_IN:-}"
           add JWT_REFRESH_SECRET               "${JWT_REFRESH_SECRET:-}"
           add JWT_SECRET                       "${JWT_SECRET:-}"
+          add STAFF_MFA_ENCRYPTION_KEY         "${STAFF_MFA_ENCRYPTION_KEY:-}"
           add MAPBOX_TOKEN                     "${MAPBOX_TOKEN:-}"
           add MOBILE_API_KEY                   "${MOBILE_API_KEY:-}"
           add MOBILE_GUEST_USER_ID             "${MOBILE_GUEST_USER_ID:-}"

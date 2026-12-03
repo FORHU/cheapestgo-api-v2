@@ -47,7 +47,7 @@ beforeEach(() => {
 });
 
 const reqFor = (sub: string | undefined, role = 'admin') =>
-    ({ user: sub ? { sub, email: `${sub}@x.com`, role } : undefined, originalUrl: '/admin/users/1/promote' }) as unknown as Request;
+    ({ user: sub ? { sub, email: `${sub}@x.com`, role, sid: role === 'user' ? undefined : 'session' } : undefined, originalUrl: '/admin/users/1/promote' }) as unknown as Request;
 
 async function run(mw: (req: Request, res: Response, next: (err?: unknown) => void) => Promise<void>, req: Request) {
     let error: unknown;

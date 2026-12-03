@@ -44,10 +44,10 @@ const db = vi.hoisted(() => ({
     users: { update: vi.fn(async () => ({})), findUnique: vi.fn(async () => ({ id: 'u1', role: 'user', email: 'a@example.com' })) },
     password_reset_tokens: {
         findFirst: vi.fn(async () => ({ user_id: 'u1' })),
-        delete: vi.fn(async () => ({})),
+        deleteMany: vi.fn(async () => ({ count: 1 })),
     },
 }));
-vi.mock('@/lib/prisma', () => ({ prisma: db }));
+vi.mock('@/lib/prisma', () => ({ prisma: { ...db, $transaction: (work: (tx: typeof db) => unknown) => work(db) } }));
 const usersRepo = vi.hoisted(() => ({
     findPasswordHash: vi.fn(async () => 'old-hash'),
     savePasswordHash: vi.fn(async () => {}),

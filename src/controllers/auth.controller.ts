@@ -4,10 +4,12 @@ import { z } from 'zod';
 import { config } from '@/config';
 import { AuthService } from '@/services/auth.service';
 import {
-    BASE_COOKIE_OPTIONS, SESSION_COOKIE, LEGACY_SESSION_COOKIE, SESSION_MAX_AGE_MS, readSessionToken,
+    BASE_COOKIE_OPTIONS, SESSION_COOKIE, SESSION_MAX_AGE_MS, readSessionToken, clearSessionCookies,
 } from '@/lib/auth/cookie';
 import { logAdminAction } from '@/lib/admin/audit';
 import type { JwtPayload } from '@/types';
+import { prisma } from '@/lib/prisma';
+import { completeStaffMfa, MFA_WINDOW_MS, prepareAuthenticator } from '@/services/staffMfa.service';
 
 // Normalised here, at the boundary, and again where it is stored and looked up
 // (`normaliseEmail`): the address is the account's identity, and `Ana@Example.com` and
@@ -36,6 +38,24 @@ const COOKIE_OPTIONS = {
     sameSite: 'strict' as const,
 };
 
+const MFA_COOKIE = config.NODE_ENV === 'production' ? '__Host-staff_mfa' : 'staff_mfa';
+type Challenge = { token: string; step: 'enroll' | 'verify' };
+export function setChallenge(res: Response, challenge: Challenge) {
+    res.set('Cache-Control', 'no-store');
+    clearSessionCookies(res);
+    res.cookie(MFA_COOKIE, challenge.token, { ...COOKIE_OPTIONS, maxAge: MFA_WINDOW_MS });
+}
+
+function finishSignIn(res: Response, result: { user: unknown; accessToken: string; refreshToken: string } | { mfa: Challenge }) {
+    if ('mfa' in result) {
+        setChallenge(res, result.mfa);
+        return res.status(202).json({ mfaRequired: true, step: result.mfa.step });
+    }
+    res.cookie(SESSION_COOKIE, result.accessToken, { ...COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE_MS });
+    res.cookie('refresh_token', result.refreshToken, { ...COOKIE_OPTIONS, maxAge: 604800_000 });
+    return res.json({ user: result.user });
+}
+
 export class AuthController {
     private service = new AuthService();
 
@@ -53,9 +73,7 @@ export class AuthController {
         try {
             const data = loginSchema.parse(req.body);
             const result = await this.service.login(data.email, data.password);
-            res.cookie(SESSION_COOKIE, result.accessToken, { ...COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE_MS });
-            res.cookie('refresh_token', result.refreshToken, { ...COOKIE_OPTIONS, maxAge: 604800_000 });
-            res.json({ user: result.user });
+            finishSignIn(res, result);
         } catch (err) { next(err); }
     };
 
@@ -69,35 +87,50 @@ export class AuthController {
         try {
             const { idToken } = z.object({ idToken: z.string().min(1) }).parse(req.body ?? {});
             const result = await this.service.signInWithGoogle(idToken);
-            res.cookie(SESSION_COOKIE, result.accessToken, { ...COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE_MS });
-            res.cookie('refresh_token', result.refreshToken, { ...COOKIE_OPTIONS, maxAge: 604800_000 });
-            res.json({ user: result.user });
+            finishSignIn(res, result);
+        } catch (err) { next(err); }
+    };
+
+    enroll = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { code } = z.object({ code: z.string().regex(/^\d{8}$/) }).parse(req.body);
+            res.set('Cache-Control', 'no-store');
+            res.json(await prepareAuthenticator(req.cookies?.[MFA_COOKIE] ?? '', code));
+        } catch (err) { next(err); }
+    };
+
+    verify = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).parse(req.body);
+            const result = await completeStaffMfa(req.cookies?.[MFA_COOKIE] ?? '', code, req.get('user-agent'));
+            res.set('Cache-Control', 'no-store').clearCookie(MFA_COOKIE, COOKIE_OPTIONS);
+            finishSignIn(res, result);
         } catch (err) { next(err); }
     };
 
     logout = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            // No `requireAuth` on this route — signing out with an expired or invalid cookie
-            // must still succeed. So the token is read for logging only, best-effort: a token
-            // that fails to verify is simply not logged, the same as one that was never there.
-            const token = readSessionToken(req);
-            if (token) {
+            // An expired access cookie can still have a live refresh cookie beside it.
+            const ended = new Set<string>();
+            for (const [token, secret] of [[readSessionToken(req), config.JWT_SECRET], [req.cookies?.refresh_token, config.JWT_REFRESH_SECRET]]) {
+                if (!token) continue;
+                let payload: JwtPayload;
                 try {
-                    const payload = jwt.verify(token, config.JWT_SECRET) as JwtPayload;
-                    if (payload.role === 'admin' || payload.role === 'support_agent') {
-                        void logAdminAction({
-                            action: 'logout', adminId: payload.sub, adminEmail: payload.email, actorRole: payload.role,
-                        });
-                    }
-                } catch { /* an invalid or expired token logging out is not worth recording */ }
+                    payload = jwt.verify(token, secret) as JwtPayload;
+                } catch { continue; }
+                if (payload.role !== 'admin' && payload.role !== 'support_agent') continue;
+                const id = payload.sid ?? payload.sub;
+                if (ended.has(id)) continue;
+                if (payload.sid) await prisma.staff_sessions.deleteMany({ where: { id: payload.sid, user_id: payload.sub } });
+                ended.add(id);
+                void logAdminAction({ action: 'logout', adminId: payload.sub, adminEmail: payload.email, actorRole: payload.role });
             }
 
             // Both names: a session issued before the rename is still in the browser under
             // the old one, and clearing only the new one would leave someone signed in
             // after they asked to be signed out.
-            res.clearCookie(SESSION_COOKIE, COOKIE_OPTIONS);
-            res.clearCookie(LEGACY_SESSION_COOKIE, COOKIE_OPTIONS);
-            res.clearCookie('refresh_token', COOKIE_OPTIONS);
+            clearSessionCookies(res);
+            res.clearCookie(MFA_COOKIE, COOKIE_OPTIONS);
             res.json({ success: true });
         } catch (err) { next(err); }
     };

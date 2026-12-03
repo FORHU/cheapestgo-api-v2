@@ -50,6 +50,30 @@ const flights = new FlightsService();
 // All admin routes below require a valid JWT AND the 'admin' role
 router.use(requireAuth, requireRole('admin'));
 
+router.get('/staff/:userId/sessions', requirePermission('staff.manage'), async (req, res, next) => {
+    try {
+        const userId = z.string().uuid().parse(req.params.userId);
+        const sessions = await prisma.staff_sessions.findMany({
+            where: { user_id: userId, expires_at: { gt: new Date() } },
+            select: { id: true, created_at: true, expires_at: true, user_agent: true },
+            orderBy: { created_at: 'desc' },
+        });
+        res.set('Cache-Control', 'no-store').json({ sessions });
+    } catch (err) { next(err); }
+});
+
+router.delete('/staff/:userId/sessions/:sessionId', requirePermission('staff.manage'), async (req, res, next) => {
+    try {
+        const { userId, sessionId } = z.object({ userId: z.string().uuid(), sessionId: z.string().uuid() }).parse(req.params);
+        const removed = await prisma.staff_sessions.deleteMany({ where: { user_id: userId, id: sessionId } });
+        if (!removed.count) throw new AppError(404, 'Session not found', 'NOT_FOUND');
+        const actor = req.user!;
+        void logAdminAction({ action: 'staff_session_revoked', adminId: actor.sub, actorRole: actor.role,
+            targetId: userId, details: { sessionId } });
+        res.status(204).end();
+    } catch (err) { next(err); }
+});
+
 /** Query for the payments table. Dates arrive as strings and are parsed at the route. */
 
 /**

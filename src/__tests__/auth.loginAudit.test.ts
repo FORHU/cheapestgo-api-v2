@@ -15,6 +15,10 @@ vi.mock('@/config', () => ({
 }));
 
 const audit = vi.hoisted(() => vi.fn());
+vi.mock('@/services/staffMfa.service', () => ({
+    countStaffAttempt: vi.fn(),
+    beginStaffMfa: vi.fn(async () => ({ token: 'challenge', step: 'verify' })),
+}));
 vi.mock('@/lib/admin/audit', () => ({ logAdminAction: audit }));
 
 const users = vi.hoisted(() => new Map<string, any>());
@@ -40,16 +44,9 @@ beforeEach(async () => {
 });
 
 describe('login (#118)', () => {
-    it('logs a successful staff login, with the role', async () => {
-        await service.login('admin@x.com', 'correct-password');
-        expect(audit).toHaveBeenCalledWith(expect.objectContaining({
-            action: 'login', adminId: 'admin-1', adminEmail: 'admin@x.com', actorRole: 'admin',
-        }));
-    });
-
-    it('logs a successful support_agent login too, not just admin', async () => {
-        await service.login('agent@x.com', 'correct-password');
-        expect(audit).toHaveBeenCalledWith(expect.objectContaining({ actorRole: 'support_agent' }));
+    it.each(['admin@x.com', 'agent@x.com'])('starts MFA for %s and defers successful-login audit until verification', async email => {
+        expect(await service.login(email, 'correct-password')).toEqual({ mfa: { token: 'challenge', step: 'verify' } });
+        expect(audit).not.toHaveBeenCalled();
     });
 
     it('does not log an ordinary customer login', async () => {

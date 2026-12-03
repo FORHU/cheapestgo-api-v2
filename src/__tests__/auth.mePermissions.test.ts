@@ -29,6 +29,7 @@ const grants = vi.hoisted(() => new Map<string, string[]>());
 
 vi.mock('@/lib/prisma', () => ({
     prisma: {
+        staff_sessions: { findFirst: async () => ({ id: 'session' }) },
         users: {
             findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
                 const row = users.get(where.id);
@@ -72,7 +73,10 @@ beforeEach(() => {
     grants.set('support_agent', ['support.conversations.reply']);
 });
 
-const tokenFor = (sub: string) => jwt.sign({ sub }, 'test-secret');
+const tokenFor = (sub: string) => {
+    const role = users.get(sub)?.role ?? 'user';
+    return jwt.sign({ sub, role, sid: role === 'user' ? undefined : 'session' }, 'test-secret');
+};
 const me = (sub: string) => fetch(`${url}/auth/me`, { headers: { Authorization: `Bearer ${tokenFor(sub)}` } });
 
 describe('GET /auth/me', () => {

@@ -4,9 +4,7 @@ import crypto from 'crypto';
  * The token a staff invitation lives or dies by.
  *
  * The raw token goes out in one email and nowhere else; `token_hash` is what the database
- * holds, the same split `password_reset_tokens` would use if it needed to survive a leaked
- * row — an invitation grants a staff role, which is worth the extra step a password reset
- * token (1 hour, one account) is not.
+ * holds. Password reset links use the same digest-only storage.
  */
 export function generateInvitationToken(): string {
     return crypto.randomBytes(32).toString('base64url');

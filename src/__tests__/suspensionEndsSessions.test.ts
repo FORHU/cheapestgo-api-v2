@@ -53,6 +53,7 @@ vi.mock('bcryptjs', () => ({
 type UserRow = { id: string; email: string; role: string; banned_at: Date | null };
 const users = vi.hoisted(() => new Map<string, UserRow>());
 const db = vi.hoisted(() => ({
+    staff_sessions: { findFirst: async () => ({ id: 'session' }) },
     users: {
         // The admin gate reads the signed-in admin's role from here (see roleIsReadFromDatabase).
         findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
@@ -110,7 +111,7 @@ import { errorMiddleware } from '@/middleware/error.middleware';
 
 const NOW = Math.floor(Date.now() / 1000);
 const tokenFor = (sub: string, role: string, iat: number, secret = 'test-secret') =>
-    jwt.sign({ sub, email: `${sub}@example.com`, role, iat }, secret);
+    jwt.sign({ sub, email: `${sub}@example.com`, role, iat, sid: role === 'admin' ? 'session' : undefined }, secret);
 const ADMIN = tokenFor('admin-1', 'admin', NOW - 5);
 
 // Google is the only outside call the callback makes; the test's own requests pass straight through.

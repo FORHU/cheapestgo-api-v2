@@ -34,6 +34,12 @@ type UserRow = { id: string; email: string; role: string; banned_at: Date | null
 const users = vi.hoisted(() => new Map<string, UserRow>());
 const dbState = vi.hoisted(() => ({ down: false }));
 const db = vi.hoisted(() => ({
+    staff_sessions: {
+        findFirst: async ({ where }: { where: { user_id: string; users: { role: string } } }) => {
+            if (dbState.down) throw new Error('database unreachable');
+            return users.get(where.user_id)?.role === where.users.role ? { id: 'session' } : null;
+        },
+    },
     users: {
         findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
             if (dbState.down) throw new Error('database unreachable');
@@ -92,7 +98,7 @@ import { errorMiddleware } from '@/middleware/error.middleware';
 const NOW = Math.floor(Date.now() / 1000);
 /** A token as sign-in made it: the role is whatever the account held at that moment. */
 const tokenFor = (sub: string, role: string) =>
-    jwt.sign({ sub, email: `${sub}@example.com`, role, iat: NOW - 60 }, 'test-secret');
+    jwt.sign({ sub, email: `${sub}@example.com`, role, sid: role === 'user' ? undefined : 'session', iat: NOW - 60 }, 'test-secret');
 
 let server: Server;
 let url = '';
@@ -136,17 +142,17 @@ describe('the back office follows users.role', () => {
         expect((await setRole('admin-b', 'user')).status).toBe(200);
 
         const after = await get('/admin/users', b);
-        expect(after.status).toBe(403);
-        expect(await errorOf(after)).toBe('FORBIDDEN');
+        expect(after.status).toBe(401);
+        expect(await errorOf(after)).toBe('AUTH_INVALID');
     });
 
-    it('a newly promoted admin has the back office at once, without signing in again', async () => {
+    it('a newly promoted admin must complete staff MFA before entering the back office', async () => {
         const c = tokenFor('user-c', 'user');
         expect((await get('/admin/users', c)).status).toBe(403);
 
         expect((await setRole('user-c', 'admin')).status).toBe(200);
 
-        expect((await get('/admin/users', c)).status).toBe(200);
+        expect((await get('/admin/users', c)).status).toBe(401);
     });
 
     it('leaves an unchanged admin in, and an ordinary customer out', async () => {
@@ -179,22 +185,22 @@ describe('the support desk acts as the current role', () => {
     it('a demoted admin is not an admin to the service, whatever the token says', async () => {
         users.get('admin-b')!.role = 'support_agent';
         const { res, body } = await inbox(tokenFor('admin-b', 'admin'));
-        expect(res.status).toBe(200);
-        expect(body.data!.seenBy).toEqual({ id: 'admin-b', role: 'support_agent' });
+        expect(res.status).toBe(401);
+        expect(body.error).toBe('AUTH_INVALID');
     });
 
-    it('someone whose staff role was removed entirely reaches the service as a customer', async () => {
+    it('signs out an existing session when the staff role is removed', async () => {
         users.get('admin-b')!.role = 'user';
         const { body } = await inbox(tokenFor('admin-b', 'admin'));
-        expect(body.data!.seenBy.role).toBe('user');
+        expect(body.error).toBe('AUTH_INVALID');
     });
 
-    it('a newly promoted admin is an admin to the service at once', async () => {
+    it('requires MFA after promotion on the support desk too', async () => {
         const { body } = await inbox(tokenFor('user-c', 'user'));
         expect(body.data!.seenBy.role).toBe('user');
         users.get('user-c')!.role = 'admin';
         const again = await inbox(tokenFor('user-c', 'user'));
-        expect(again.body.data!.seenBy.role).toBe('admin');
+        expect(again.res.status).toBe(401);
     });
 
     it('signs out a token whose account no longer exists', async () => {

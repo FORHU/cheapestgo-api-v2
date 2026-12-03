@@ -20,7 +20,7 @@ vi.mock('@/lib/redis', () => ({ redis: { get: vi.fn(async () => null) } }));
 
 const roleOf = vi.hoisted(() => new Map<string, string>([['admin-1', 'admin'], ['agent-1', 'support_agent']]));
 vi.mock('@/lib/prisma', () => ({
-    prisma: { users: { findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+    prisma: { staff_sessions: { findFirst: async () => ({ id: 'session' }) }, users: { findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         ({ role: roleOf.get(where.id) ?? null })) } },
 }));
 
@@ -52,7 +52,7 @@ import router from '@/routes/admin-support.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 
 const CHAT = '11111111-0000-4000-8000-000000000001';
-const tokenFor = (sub: string, role: string, email: string) => jwt.sign({ sub, email, role }, 'test-secret');
+const tokenFor = (sub: string, role: string, email: string) => jwt.sign({ sub, email, role, sid: 'session' }, 'test-secret');
 
 let server: Server;
 let url = '';

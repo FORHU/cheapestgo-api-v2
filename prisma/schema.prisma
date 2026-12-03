@@ -687,6 +687,7 @@ model passengers {
 }
 
 model password_reset_tokens {
+  token_hash String?  @unique
   user_id    String   @id @db.Uuid
   token      String
   expires_at DateTime @db.Timestamptz(6)
@@ -952,6 +953,8 @@ model role_permissions {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model users {
+  staff_mfa       staff_mfa?
+  staff_sessions  staff_sessions[]
   id                                                                        String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   email                                                                     String                          @unique
   password_hash                                                             String?
@@ -1000,6 +1003,31 @@ model users {
  * used must answer differently from one withdrawn before anyone used it (see
  * `classifyInvitation` in `src/lib/auth/staffInvitationToken.ts`).
  */
+model staff_mfa {
+  user_id              String    @id @db.Uuid
+  secret               String?
+  last_step            BigInt?
+  challenge_hash       String?   @unique
+  challenge_expires_at DateTime? @db.Timestamptz(6)
+  enrollment_hash      String?
+  pending_secret       String?
+  attempts             Int       @default(0)
+  window_end           DateTime  @default(now()) @db.Timestamptz(6)
+  users                users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model staff_sessions {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id    String   @db.Uuid
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  expires_at DateTime @db.Timestamptz(6)
+  user_agent String?
+  users      users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id, expires_at], map: "staff_sessions_user_expiry")
+  @@index([expires_at], map: "staff_sessions_expiry")
+}
+
 model staff_invitations {
   id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   email       String

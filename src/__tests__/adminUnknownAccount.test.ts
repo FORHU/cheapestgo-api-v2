@@ -32,6 +32,7 @@ const notFound = () => new Prisma.PrismaClientKnownRequestError(
     { code: 'P2025', clientVersion: 'test' },
 );
 const db = vi.hoisted(() => ({
+    staff_sessions: { findFirst: async () => ({ id: 'session' }) },
     users: {
         findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
             const row = users.get(where.id);
@@ -69,7 +70,7 @@ import adminRouter from '@/routes/admin.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 
 const MISSING = '00000000-0000-4000-8000-000000000000';
-const ADMIN = jwt.sign({ sub: 'admin-1', email: 'admin-1@example.com', role: 'admin', iat: Math.floor(Date.now() / 1000) - 5 }, 'test-secret');
+const ADMIN = jwt.sign({ sub: 'admin-1', email: 'admin-1@example.com', role: 'admin', sid: 'session', iat: Math.floor(Date.now() / 1000) - 5 }, 'test-secret');
 
 let server: Server;
 let url = '';

@@ -6,6 +6,7 @@ import { JwtPayload, UserRole } from '@/types';
 import { currentRole } from '@/lib/auth/currentRole';
 import { readSessionToken } from '@/lib/auth/cookie';
 import { isRevoked } from '@/lib/auth/sessionRevocation';
+import { sessionIsActive } from '@/lib/auth/staffSessions';
 import { hasPermission, type Permission } from '@/lib/auth/permissions';
 import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 
@@ -23,9 +24,11 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
 
     // A valid token can still belong to a session the account has ended — by changing its
     // password. Same answer as an expired one, so the client signs out the same way.
-    if (await isRevoked(payload)) {
-        return next(new AppError(401, 'Invalid or expired token', 'AUTH_INVALID'));
-    }
+    try {
+        if (await isRevoked(payload) || !await sessionIsActive(payload)) {
+            return next(new AppError(401, 'Invalid or expired token', 'AUTH_INVALID'));
+        }
+    } catch (err) { return next(err); }
 
     req.user = payload;
     next();
@@ -45,7 +48,7 @@ export async function optionalAuth(req: Request, _res: Response, next: NextFunct
         try {
             const payload = jwt.verify(token, config.JWT_SECRET) as JwtPayload;
             // A revoked session is anonymous, not an error: this door never refused anyone.
-            if (!(await isRevoked(payload))) req.user = payload;
+            if (!(await isRevoked(payload)) && await sessionIsActive(payload)) req.user = payload;
         } catch { /* anonymous */ }
     }
     next();
@@ -64,7 +67,7 @@ export async function optionalAuth(req: Request, _res: Response, next: NextFunct
  */
 async function adoptCurrentRole(req: Request, next: NextFunction): Promise<boolean> {
     const role = await currentRole(req.user!.sub);
-    if (role === null) {
+    if (role === null || (role !== 'user' && !req.user!.sid)) {
         next(new AppError(401, 'Invalid or expired token', 'AUTH_INVALID'));
         return false;
     }
