@@ -227,6 +227,7 @@ export class SupportService {
             ...toPublicConversation(r),
             urgency:         urgencyFromRank(r.urgency_rank),
             assignedAdminId: r.assigned_admin_id,
+            assignedAdminName: r.assigned_admin_name,
             customerEmail:   r.customer_email,
             messageCount:    Number(r.message_count),
         }));
@@ -235,11 +236,11 @@ export class SupportService {
     /** A chat as an Agent sees it: the transcript, plus who it belongs to. */
     async getForAgent(actor: SupportActor, conversationId: string) {
         await this.assertCanAnswer(actor);
-        const row = await this.repo.findById(conversationId);
+        const row = await this.repo.findForStaff(conversationId);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
         const messages = await this.repo.listMessages(row.id);
         return {
-            conversation: { ...toPublicConversation(row), assignedAdminId: row.assigned_admin_id },
+            conversation: { ...toPublicConversation(row), assignedAdminId: row.assigned_admin_id, assignedAdminName: row.assigned_admin_name },
             messages:     await this.withAttachments(messages),
             canWrite:     canWriteIn(actor, row.assigned_admin_id),
         };
@@ -248,8 +249,7 @@ export class SupportService {
     /**
      * Answer a customer.
      *
-     * Answering does not assign the chat — ADR-0041 gives ownership by an admin, never by
-     * taking it — but it does move the chat out of Waiting, because somebody is now in it.
+     * Answering moves the chat out of Waiting. Ownership changes through a manager's assignment.
      */
     async agentReply(actor: SupportActor, conversationId: string, body: string, attachmentIds: string[] = []) {
         await this.assertCanAnswer(actor);
@@ -265,7 +265,7 @@ export class SupportService {
             // Named, so the Agent knows whether to ask for it or wait for it.
             throw new AppError(403, row.assigned_admin_id
                 ? 'This chat is assigned to someone else. You can read it, but only they can reply.'
-                : 'This chat is not assigned yet. An admin will give it to someone.', 'SUPPORT_NOT_YOURS');
+                : 'This chat is waiting for a Support Manager to assign it.', 'SUPPORT_NOT_YOURS');
         }
 
         const message = await this.repo.appendMessage({
@@ -445,16 +445,15 @@ export class SupportService {
         return messages.map(m => ({ ...m, attachments: grouped.get(m.id) ?? [] }));
     }
 
-    /** Give a chat to someone. Admins only — ADR-0041. */
+    /** The route checks the assignment grant. A chat must go to a colleague. */
     async assign(actor: SupportActor, conversationId: string, toAdminId: string) {
-        if (actor.role !== 'admin') {
-            throw new AppError(403, 'Only an admin can assign a chat.', 'SUPPORT_ADMIN_ONLY');
+        if (actor.id === toAdminId) {
+            throw new AppError(400, 'Choose a colleague to receive this chat.', 'VALIDATION_ERROR');
         }
-        if (!await this.repo.canAnswerSupport(toAdminId)) {
+        const outcome = await this.repo.assign(conversationId, toAdminId, actor.id);
+        if (outcome === 'ineligible') {
             throw new AppError(400, 'That person cannot answer Support Chats.', 'VALIDATION_ERROR');
         }
-
-        const outcome = await this.repo.assign(conversationId, toAdminId, actor.id);
         if (outcome === 'missing')  throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
         if (outcome === 'resolved') {
             throw new AppError(409,
@@ -468,19 +467,18 @@ export class SupportService {
     }
 
     /**
-     * An Agent hands their own chat back for an admin to give out again.
-     *
-     * Back to the queue and nowhere else: passing it to a named colleague would be an Agent
-     * assigning, which is the thing ADR-0041 reserves for an admin.
+     * The holder returns their own chat to the queue for a Support Manager to give out again.
      */
     async returnToQueue(actor: SupportActor, conversationId: string) {
         await this.assertCanAnswer(actor);
         const row = await this.repo.findById(conversationId);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
-        if (actor.role !== 'admin' && row.assigned_admin_id !== actor.id) {
+        if (row.assigned_admin_id !== actor.id) {
             throw new AppError(403, 'You can only return a chat that is yours.', 'SUPPORT_NOT_YOURS');
         }
-        await this.repo.returnToQueue(conversationId, actor.id);
+        if (!await this.repo.returnToQueue(conversationId, actor.id)) {
+            throw new AppError(409, 'The conversation has changed.', 'SUPPORT_ASSIGNMENT_CHANGED');
+        }
         await publish({ conversationId, messageId: null });
     }
 
@@ -500,38 +498,32 @@ export class SupportService {
     /**
      * Who a chat can be given to, and what each of them is carrying.
      *
-     * Admins only. ADR-0041 has a chat *given* by an admin and never taken, so the list of
-     * people it could be given to is an admin's view — an Agent offered it would be looking
-     * at a control they are not allowed to use.
+     * The roster is available to the same callers as the assignment endpoint.
      *
      * The month is the calendar month in UTC, the same clock the resolutions are recorded
      * on, because `handled` is the figure pay is worked out from.
      */
     async assignableAgents(actor: SupportActor) {
-        if (actor.role !== 'admin') {
-            throw new AppError(403, 'Only an admin can see who a chat can be given to.', 'SUPPORT_ADMIN_ONLY');
-        }
         const now = new Date();
         const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
         const [agents, tally] = await Promise.all([
             this.repo.listAssignableAgents(),
             this.repo.handledTally(since),
         ]);
-        return { agents, tally, since: since.toISOString() };
+        return { agents: agents.filter(agent => agent.id !== actor.id), tally, since: since.toISOString() };
     }
 
     /**
      * The sidebar badge's two numbers.
      *
      * `waiting` is what the badge shows, and it means a different thing per role on
-     * purpose: an admin is waiting on the unassigned queue, because handing chats out is
-     * their job, while an Agent is waiting on their own chats, because nobody else will
-     * answer them.
+     * purpose. Managers distribute the waiting queue and admins monitor it. Agents work
+     * the chats assigned to them.
      */
     async counts(actor: SupportActor) {
         await this.assertCanAnswer(actor);
         const { unassigned, mine, mineWaiting } = await this.repo.inboxCounts(actor.id);
-        return { unassigned, mine, waiting: actor.role === 'admin' ? unassigned : mineWaiting };
+        return { unassigned, mine, waiting: actor.role === 'support_agent' ? mineWaiting : unassigned };
     }
 
     /**

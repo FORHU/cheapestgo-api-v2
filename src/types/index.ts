@@ -1,5 +1,5 @@
 /** What `users.role` can hold (see lib/auth/roles). A token's copy is only ever as old as its sign-in. */
-export type UserRole = 'user' | 'admin' | 'support_agent';
+export type UserRole = import('@/lib/auth/roles').Role;
 
 export interface JwtPayload {
     sub: string;

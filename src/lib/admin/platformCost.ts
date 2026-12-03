@@ -17,6 +17,7 @@
  */
 
 import { prisma } from '@/lib/prisma';
+import { STAFF_ROLES } from '@/lib/auth/roles';
 import { STRIPE_RATE, STRIPE_FLAT_FEE, FLIGHT_MARKUP_SPEC } from '@/lib/pricing';
 
 /**
@@ -29,9 +30,6 @@ import { STRIPE_RATE, STRIPE_FLAT_FEE, FLIGHT_MARKUP_SPEC } from '@/lib/pricing'
  */
 export const DUFFEL_PAID_ORDER_USD = 3.00;
 export const DUFFEL_MANAGED_CONTENT_RATE = 0.01;
-
-/** Roles whose bookings are the team's own, and so are not demand. */
-const STAFF_ROLES = ['admin', 'support_agent'];
 
 /** Statuses that mean an order existed and then did not survive. */
 const CANCELLED_STATUSES = [

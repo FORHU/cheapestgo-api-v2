@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { STAFF_ROLES } from '@/lib/auth/roles';
 import { URGENCY_SQL } from '@/lib/support/urgency';
 import type { SupportAttachmentView } from '@/lib/support/attachments';
 
@@ -51,7 +52,18 @@ const CONVERSATION_COLUMNS = Prisma.sql`
 /** The queues an Agent works from. */
 export type InboxFilter = 'unassigned' | 'mine' | 'assigned' | 'resolved';
 
-export interface InboxRow extends SupportConversationRow {
+interface StaffConversationRow extends SupportConversationRow {
+    assigned_admin_name: string | null;
+}
+
+const STAFF_CONVERSATION_COLUMNS = Prisma.sql`${CONVERSATION_COLUMNS},
+    (SELECT COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email)
+       FROM users u WHERE u.id = c.assigned_admin_id) AS assigned_admin_name`;
+
+const ELIGIBLE_RECIPIENT = Prisma.sql`u.banned_at IS NULL AND u.role = ANY(${STAFF_ROLES}::text[])
+    AND EXISTS (SELECT 1 FROM role_permissions p WHERE p.role = u.role AND p.permission = 'support.conversations.reply')`;
+
+export interface InboxRow extends StaffConversationRow {
     urgency_rank:   number;
     customer_email: string | null;
     message_count:  number;
@@ -84,6 +96,13 @@ export class SupportRepository {
              LIMIT 1
         `);
         return rows[0] ?? null;
+    }
+
+    async findForStaff(conversationId: string): Promise<StaffConversationRow | null> {
+        const [row] = await prisma.$queryRaw<StaffConversationRow[]>(Prisma.sql`
+            SELECT ${STAFF_CONVERSATION_COLUMNS} FROM support_conversations c WHERE c.id = ${conversationId}::uuid
+        `);
+        return row ?? null;
     }
 
     /**
@@ -177,7 +196,7 @@ export class SupportRepository {
             : Prisma.raw('c.last_message_at DESC');
 
         return prisma.$queryRaw<InboxRow[]>(Prisma.sql`
-            SELECT ${CONVERSATION_COLUMNS},
+            SELECT ${STAFF_CONVERSATION_COLUMNS},
                    ${Prisma.raw(URGENCY_SQL)} AS urgency_rank,
                    (SELECT u.email FROM users u WHERE u.id = c.user_id) AS customer_email,
                    (SELECT count(*)::int FROM support_messages m
@@ -195,7 +214,7 @@ export class SupportRepository {
      * The row is locked while the move is decided, so two admins assigning at the same moment
      * cannot each read the old owner and write a different new one.
      */
-    async assign(conversationId: string, toAdminId: string, actorAdminId: string): Promise<'moved' | 'already' | 'resolved' | 'missing'> {
+    async assign(conversationId: string, toAdminId: string, actorAdminId: string): Promise<'moved' | 'already' | 'resolved' | 'missing' | 'ineligible'> {
         return prisma.$transaction(async (tx) => {
             const [before] = await tx.$queryRaw<{ assigned_admin_id: string | null; status: string }[]>(Prisma.sql`
                 SELECT assigned_admin_id, status FROM support_conversations
@@ -203,6 +222,10 @@ export class SupportRepository {
             `);
             if (!before) return 'missing' as const;
             if (before.status === 'resolved') return 'resolved' as const;
+            const recipients = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+                SELECT u.id FROM users u WHERE u.id = ${toAdminId}::uuid AND ${ELIGIBLE_RECIPIENT} FOR SHARE OF u
+            `);
+            if (!recipients.length) return 'ineligible' as const;
             if (before.assigned_admin_id === toAdminId) return 'already' as const;
 
             await tx.$executeRaw(Prisma.sql`
@@ -221,18 +244,18 @@ export class SupportRepository {
     }
 
     /** Back to the queue, never to a named colleague. */
-    async returnToQueue(conversationId: string, actorAdminId: string): Promise<void> {
-        await prisma.$transaction([
-            prisma.$executeRaw(Prisma.sql`
+    async returnToQueue(conversationId: string, holderId: string): Promise<boolean> {
+        // A return racing a reassignment must leave the new holder and their audit trail intact.
+        const count = await prisma.$executeRaw(Prisma.sql`
+            WITH returned AS (
                 UPDATE support_conversations SET assigned_admin_id = NULL, updated_at = now()
-                 WHERE id = ${conversationId}::uuid
-            `),
-            prisma.$executeRaw(Prisma.sql`
-                INSERT INTO support_assignment_events
-                    (conversation_id, kind, from_admin_id, to_admin_id, actor_admin_id)
-                VALUES (${conversationId}::uuid, 'returned', ${actorAdminId}::uuid, NULL, ${actorAdminId}::uuid)
-            `),
-        ]);
+                 WHERE id = ${conversationId}::uuid AND assigned_admin_id = ${holderId}::uuid AND status <> 'resolved'
+                 RETURNING id
+            )
+            INSERT INTO support_assignment_events (conversation_id, kind, from_admin_id, actor_admin_id)
+            SELECT id, 'returned', ${holderId}::uuid, ${holderId}::uuid FROM returned
+        `);
+        return count === 1;
     }
 
     async setStatus(conversationId: string, status: SupportStatus): Promise<void> {
@@ -486,9 +509,9 @@ export class SupportRepository {
     /** Whether this person may answer Support Chats at all. */
     async canAnswerSupport(userId: string): Promise<boolean> {
         const rows = await prisma.$queryRaw<{ role: string }[]>(Prisma.sql`
-            SELECT role FROM users WHERE id = ${userId}::uuid LIMIT 1
+            SELECT role FROM users WHERE id = ${userId}::uuid AND banned_at IS NULL AND role = ANY(${STAFF_ROLES}::text[])
         `);
-        return rows.length > 0 && (rows[0].role === 'admin' || rows[0].role === 'support_agent');
+        return rows.length > 0;
     }
 
     // ── Assignment: who a chat can be given to, and what each of them holds ──────
@@ -499,8 +522,8 @@ export class SupportRepository {
             SELECT id,
                    COALESCE(NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), ''), email) AS name,
                    role
-              FROM users
-             WHERE role IN ('support_agent', 'admin') AND banned_at IS NULL
+              FROM users u
+             WHERE ${ELIGIBLE_RECIPIENT}
              ORDER BY role = 'admin', name
         `);
     }
@@ -524,7 +547,7 @@ export class SupportRepository {
                    (SELECT count(*)::int FROM support_assignment_events e
                      WHERE e.kind = 'resolved' AND e.to_admin_id = u.id AND e.created_at >= ${since}) AS handled
               FROM users u
-             WHERE u.role IN ('support_agent', 'admin')
+             WHERE u.role = ANY(${STAFF_ROLES}::text[])
              ORDER BY u.role = 'admin', handled DESC, name
         `);
     }

@@ -33,6 +33,7 @@ import { prisma } from '@/lib/prisma';
 import { config } from '@/config';
 import authRouter from '@/routes/auth.route';
 import adminRouter from '@/routes/admin.route';
+import supportRouter from '@/routes/admin-support.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 import { authenticate } from '@/middleware/auth.middleware';
 import { openEventStream } from '@/lib/support/stream';
@@ -46,6 +47,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         const app = express();
         app.use(express.json(), cookieParser());
         app.use('/auth', authRouter);
+        app.use('/admin/support', supportRouter);
         app.use('/admin', adminRouter);
         app.get('/live', authenticate, (_req, res) => { void openEventStream(res, { conversationId: null }); });
         app.use(errorMiddleware);
@@ -58,7 +60,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         await prisma.$disconnect();
     });
 
-    async function account(role: 'admin' | 'support_agent') {
+    async function account(role: 'admin' | 'support_agent' | 'support_manager') {
         const user = await prisma.users.create({ data: { email: `${randomUUID()}@example.test`, role,
             password_hash: await bcrypt.hash(password, 4) } });
         ids.push(user.id);
@@ -89,7 +91,46 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         return { cookie: cookies(complete), totp, challenge };
     }
 
-    it('enrolls both roles and lets an admin list and end one live staff session', async () => {
+    it('enforces manager-only assignment and holder-only return across real staff sessions', async () => {
+        const manager = await account('support_manager');
+        const agent = await account('support_agent');
+        const admin = await account('admin');
+        const { cookie: managerCookie } = await enroll(manager.email);
+        const { cookie: agentCookie } = await enroll(agent.email);
+        const { cookie: adminCookie } = await enroll(admin.email);
+        const chat = await prisma.support_conversations.create({ data: {} });
+        const base = `/admin/support/conversations/${chat.id}`;
+        const give = (cookie: string, toAdminId: string) => request('POST', `${base}/assign`, cookie, { toAdminId });
+        try {
+            const roster = await request('GET', '/admin/support/agents', managerCookie);
+            expect(roster.status).toBe(200);
+            const { data } = await roster.json() as { data: { agents: { id: string; name: string }[] } };
+            expect(data.agents).toContainEqual(expect.objectContaining({ id: agent.id, name: agent.email }));
+            expect(data.agents).not.toContainEqual(expect.objectContaining({ id: manager.id }));
+            for (const cookie of [adminCookie, agentCookie]) {
+                expect((await request('GET', '/admin/support/agents', cookie)).status).toBe(403);
+                expect((await give(cookie, agent.id)).status).toBe(403);
+            }
+            expect((await give(managerCookie, manager.id)).status).toBe(400);
+            const suspended = await account('support_agent');
+            await prisma.users.update({ where: { id: suspended.id }, data: { banned_at: new Date() } });
+            expect((await give(managerCookie, suspended.id)).status).toBe(400);
+            expect((await give(managerCookie, agent.id)).status).toBe(200);
+            const mine = await request('GET', '/admin/support/conversations?filter=mine', agentCookie);
+            expect(await mine.json()).toMatchObject({ data: expect.arrayContaining([expect.objectContaining({ id: chat.id, assignedAdminName: agent.email })]) });
+            expect(await (await request('GET', base, adminCookie)).json()).toMatchObject({ data: { conversation: { assignedAdminName: agent.email } } });
+            expect((await give(managerCookie, admin.id)).status).toBe(200);
+            expect((await request('POST', `${base}/return`, agentCookie)).status).toBe(403);
+            expect((await request('POST', `${base}/return`, adminCookie)).status).toBe(200);
+            expect(await (await request('GET', base, agentCookie)).json()).toMatchObject({ data: { conversation: { assignedAdminId: null } } });
+            expect((await request('POST', '/auth/logout', managerCookie)).status).toBe(200);
+            expect((await request('GET', '/admin/support/agents', managerCookie)).status).toBe(401);
+        } finally {
+            await prisma.support_conversations.delete({ where: { id: chat.id } });
+        }
+    });
+
+    it('enrolls an admin and agent and lets the admin list and end one live staff session', async () => {
         const admin = await account('admin');
         const agent = await account('support_agent');
         const manager = await enroll(admin.email);

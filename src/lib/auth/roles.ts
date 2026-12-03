@@ -17,12 +17,13 @@
  * widened underneath (ADR-0041).
  */
 
-export const ROLES = ['user', 'admin', 'support_agent'] as const;
+export const STAFF_ROLES = ['admin', 'support_agent', 'support_manager'] as const;
+export const ROLES = ['user', ...STAFF_ROLES] as const;
 
 export type Role = (typeof ROLES)[number];
 
 export function isStaffRole(role: unknown): role is Exclude<Role, 'user'> {
-    return role === 'admin' || role === 'support_agent';
+    return typeof role === 'string' && (STAFF_ROLES as readonly string[]).includes(role);
 }
 
 /** Narrow an unvalidated value — a session field, a request body — to a known role. */
@@ -38,6 +39,7 @@ export function canAdminister(role: Role | null | undefined): boolean {
 /** How a role is written where a person reads it. */
 export function roleLabel(role: Role | null | undefined): string {
     if (role === 'admin') return 'Administrator';
+    if (role === 'support_manager') return 'Support Manager';
     if (role === 'support_agent') return 'Support Agent';
     return 'Standard User';
 }
