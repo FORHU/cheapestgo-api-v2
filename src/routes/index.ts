@@ -41,7 +41,19 @@ router.use('/internal',       internalRoutes);
 router.use('/vouchers',       voucherRoutes);
 router.use('/golf',           golfRoutes);
 // Before '/admin', so that router's guard and routes never get the first look at these.
+//
+// `/admin` carries `requireRole('admin')` as a path-less `router.use`, so it matches every path
+// beneath it — including ones it does not define. Express then answers the 403 through the error
+// handler rather than falling through, so anything mounted on a deeper `/admin/*` path after it
+// is unreachable for any role but `admin`.
+//
+// `/admin/support` was mounted after, which denied the Support Desk to the one role it exists
+// for: `landingFor('support_agent')` sends an Agent to `/admin/support` and every request there
+// answered 403. The service's own ownership rules (ADR-0041, `canWriteIn`) were never consulted
+// because nothing reached them. Guarded by `withCurrentRole` inside its own router, which reads
+// the role from the database per request — see admin-support.route.ts.
 router.use('/admin/golf',     adminGolfRoutes);
+router.use('/admin/support',  adminSupportRoutes);
 router.use('/admin',          adminRoutes);
 router.use('/photos',         photosRoutes);
 router.use('/chat',           chatRoutes);
@@ -51,7 +63,6 @@ router.use('/invoices',       invoicesRoutes);
 router.use('/price-alerts',   priceAlertsRoutes);
 router.use('/saved-trips',    savedTripsRoutes);
 router.use('/support',        supportRoutes);
-router.use('/admin/support',  adminSupportRoutes);
 router.use('/autocomplete',   autocompleteRoutes);
 router.use('/google',         googleRoutes);
 router.use('/email',          emailRoutes);
