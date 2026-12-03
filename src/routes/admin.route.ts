@@ -91,6 +91,21 @@ const SEGMENTS_SUBQUERY = `(
     FROM flight_segments s WHERE s.booking_id = f.id
 ) AS segments`;
 
+/**
+ * The flight booking's first-submitted passenger, standing in for a "lead passenger" the
+ * schema has no field for. Three existing call sites (flightCancellation.ts, flightConfirmation.ts,
+ * invoicePdf.service.ts) already read this as `passengers[0]` off an unordered relation load;
+ * `created_at ASC` reproduces that same order reliably, because `insertPassengers` awaits each
+ * passenger's `create()` in turn rather than inserting them as a batch, so the earliest
+ * `created_at` is the array's first entry. This does not mean "the account holder" — nothing in
+ * the schema marks any passenger as primary, so this is the existing convention, not a new rule.
+ */
+const LEAD_PASSENGER_SUBQUERY = `(
+    SELECT CONCAT(p.first_name, ' ', p.last_name)
+    FROM passengers p WHERE p.booking_id = f.id
+    ORDER BY p.created_at ASC, p.id ASC LIMIT 1
+) AS lead_passenger_name`;
+
 const PAGE_SIZE = 20;
 
 // ── GET /api/admin/stats ──────────────────────────────────────────────────────
@@ -161,14 +176,16 @@ router.get('/bookings', async (req: Request, res: Response, next: NextFunction) 
             prisma.$queryRawUnsafe<any[]>(
                 search
                     ? `SELECT b.id, b.user_id, b.booking_id, b.status, b.total_price::float8 AS total_price, b.currency,
-                              b.created_at, b.property_name, b.room_name, b.check_in, b.check_out
+                              b.created_at, b.property_name, b.room_name, b.check_in, b.check_out,
+                              b.holder_first_name, b.holder_last_name
                          FROM bookings b
                         WHERE b.id::text ILIKE $1 OR b.user_id::text ILIKE $1
                            OR b.booking_id ILIKE $1 OR b.property_name ILIKE $1
                            OR b.holder_email ILIKE $1
                         ORDER BY b.created_at DESC LIMIT 500`
                     : `SELECT b.id, b.user_id, b.booking_id, b.status, b.total_price::float8 AS total_price, b.currency,
-                              b.created_at, b.property_name, b.room_name, b.check_in, b.check_out
+                              b.created_at, b.property_name, b.room_name, b.check_in, b.check_out,
+                              b.holder_first_name, b.holder_last_name
                          FROM bookings b
                         ORDER BY b.created_at DESC LIMIT 500`,
                 ...(search ? [like] : []),
@@ -180,12 +197,12 @@ router.get('/bookings', async (req: Request, res: Response, next: NextFunction) 
                     // print a PNR. Aggregated in the same query: 500 bookings would otherwise
                     // be 500 follow-up reads to fill one column.
                     ? `SELECT f.id, f.user_id, f.pnr, f.status, f.total_price::float8 AS total_price, f.charged_price::float8 AS charged_price,
-                              f.currency, f.created_at, ${SEGMENTS_SUBQUERY}
+                              f.currency, f.created_at, ${SEGMENTS_SUBQUERY}, ${LEAD_PASSENGER_SUBQUERY}
                          FROM flight_bookings f
                         WHERE f.id::text ILIKE $1 OR f.user_id::text ILIKE $1 OR f.pnr ILIKE $1
                         ORDER BY f.created_at DESC LIMIT 500`
                     : `SELECT f.id, f.user_id, f.pnr, f.status, f.total_price::float8 AS total_price, f.charged_price::float8 AS charged_price,
-                              f.currency, f.created_at, ${SEGMENTS_SUBQUERY}
+                              f.currency, f.created_at, ${SEGMENTS_SUBQUERY}, ${LEAD_PASSENGER_SUBQUERY}
                          FROM flight_bookings f
                         ORDER BY f.created_at DESC LIMIT 500`,
                 ...(search ? [like] : []),
