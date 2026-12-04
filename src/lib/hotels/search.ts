@@ -23,6 +23,43 @@ import { redis } from '@/lib/redis';
 import { staysUnderMaintenance } from '@/lib/maintenance';
 import { anchorRung, distanceToShow, haversineKm } from '@/lib/hotels/searchDistance';
 
+// ─── Card thumbnails ──────────────────────────────────────────────────────────
+
+/**
+ * The size a search card's image is asked for.
+ *
+ * ETG's CDN serves a fixed set of presets and answers 400 — not a smaller image — for anything
+ * outside it. Measured as serving 200: `1024x768` (263 KB), `640x400` (129 KB), `x500` (183 KB),
+ * `x220` (49 KB), `240x240` (34 KB). `480x320` answers 400, so sizes are not to be invented.
+ *
+ * `640x400` because a list card renders full-width and 190pt tall — roughly 1170 physical pixels
+ * on a 3x phone — and anything smaller goes soft. It is also what the dead `replace` below was
+ * reaching for, and what mobile's own `hotel_image.dart` rates a card at, from the same table.
+ *
+ * Deliberately not the smallest preset. A surface smaller than a card asks for its own size on
+ * the client — `hotelImage(url, HotelImageSize.pin)` rewrites this segment again for a map pin —
+ * so sending the smallest here would cap every surface at the smallest one's quality.
+ */
+const CARD_IMAGE_SIZE = '640x400';
+
+/**
+ * A stored image URL, asked for at card size.
+ *
+ * The size is baked in when the content dump writes the row (`etgDump.ts`, `resolveImage`), so
+ * the `url.replace('{size}', '640x400')` that used to stand at the ETG card mapping had nothing
+ * left to match: it was a no-op, and every card downloaded the gallery-sized original. A Seoul
+ * search returns 255 of them at 263 KB each where 34 KB is displayed.
+ *
+ * Both forms are handled because both are in the database at once — rows written by the dump
+ * carry a resolved size, anything written before it still carries the placeholder. A URL from
+ * another supplier matches neither and is returned untouched, which is what TGX `medias` need.
+ */
+export function cardImage(url: unknown): string {
+    if (typeof url !== 'string' || !url) return '';
+    if (url.includes('{size}')) return url.replace(/\{size\}/g, CARD_IMAGE_SIZE);
+    return url.replace(/\/t\/(?:\d+x\d+|x\d+|\d+x)\//, `/t/${CARD_IMAGE_SIZE}/`);
+}
+
 // ─── Country name → ISO lookup (shared by stream route and ETG fallback) ──────
 
 const COUNTRY_NAME_TO_ISO: Record<string, string> = {
@@ -256,6 +293,15 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
         }));
         let filtered = (anchored ? measured.filter(m => m.km! <= 50) : measured);
 
+        // A row with no name is not a card. `hotel_content` holds rows that exist and say
+        // nothing — `four_chain_view_hotel` on 2026-12-04 had a null name, no images, no
+        // address and lat/lng 0,0 — and the mapping below used to paper over it by printing
+        // `hotel_id` where the name goes, so the slug itself reached a traveller as a hotel's
+        // name and the page behind it had nothing to show. Most branches above already require
+        // an image, which hides this for them; `hotelCode` does not, and a named lookup is
+        // exactly where a bare row gets through. One test here covers every branch.
+        filtered = filtered.filter(({ r }: any) => String(r.name ?? '').trim() !== '');
+
         // A territory's border is a customs line, and it has to be enforced however the rows
         // were found. 50km from central Hong Kong is all of Shenzhen plus Dongguan and Zhuhai:
         // in v1 a "Hong Kong" search returned 601 Shenzhen hotels out of 1,287 (QA BG-8), and
@@ -279,14 +325,14 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
         return filtered.map(({ r, km }: any) => ({
             hotelId:      r.hotel_id,
             id:           r.hotel_id,
-            name:         r.name || r.hotel_id,
+            name:         r.name,
             price:        0,
             currency:     'USD',
             // Only the first image is ever rendered on a card, and `toMappable` reads
             // `images[0]` before falling back to `image`. Streaming the whole array cost
             // bytes for URLs nothing displays.
-            images:       (r.images as string[] | null)?.length ? [(r.images as string[])[0]] : [],
-            image:        (r.images as string[] | null)?.[0] ?? '',
+            images:       (r.images as string[] | null)?.length ? [cardImage((r.images as string[])[0])] : [],
+            image:        cardImage((r.images as string[] | null)?.[0]),
             starRating:   r.star_rating ?? 0,
             reviewRating: Number(r.review_rating ?? 0),
             rating:       Number(r.review_rating ?? 0),
@@ -920,7 +966,7 @@ async function searchEtgCity(
             const src       = (dbContent?.name ? dbContent : null) ?? etgInfo;
             const rawImages: string[] = src?.images ?? [];
             const images = rawImages
-                .map((url: string) => (typeof url === 'string' ? url.replace('{size}', '640x400') : ''))
+                .map(cardImage)
                 .filter(Boolean)
                 .slice(0, 10);
             const lat = Number(src?.latitude ?? src?.lat ?? 0);
@@ -2132,7 +2178,7 @@ async function buildCityResults(
         // One image, not the set. A card renders the first and there is no carousel on
         // it, so the rest are URLs nothing displays — the same trim the instant catalog
         // already makes. The property page fetches its own full row.
-        const imageList: string[] = (content?.images ?? []).slice(0, 1);
+        const imageList: string[] = (content?.images ?? []).slice(0, 1).map(cardImage);
         return {
             hotelId:      code,
             id:           code,

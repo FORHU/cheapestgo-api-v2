@@ -19,9 +19,7 @@ import { SupportRepository } from '@/repositories/support.repository';
 /**
  * The rules around giving a chat out, and the notes Agents keep about one.
  *
- * ADR-0041: a Support Chat is **given** by an admin and never taken. Everything here is a
- * consequence of that — who may see the list of people a chat could go to, who may re-rank
- * one, and whose notes an Agent may remove.
+ * Managers see eligible recipients. Agents manage the work assigned to them.
  */
 
 const admin: SupportActor = { id: 'aaaaaaaa-0000-4000-8000-000000000001', role: 'admin' };
@@ -38,18 +36,16 @@ beforeEach(() => {
 });
 
 describe('who a chat can be given to', () => {
-    it('is an admin-only view', async () => {
-        // An Agent offered this list is looking at a control they may not use.
-        await expect(svc.assignableAgents(agent)).rejects.toMatchObject({ statusCode: 403 });
-    });
-
     it('counts a month from the first of the month, in UTC', async () => {
         // `handled` is the figure pay is worked out from, and the resolutions it reads are
         // recorded on the UTC clock — a local month boundary would move the total.
-        vi.spyOn(repo, 'listAssignableAgents').mockResolvedValue([]);
+        const manager = { id: 'manager', role: 'support_manager', name: 'Sam' };
+        const colleague = { ...agent, name: 'Jo' };
+        vi.spyOn(repo, 'listAssignableAgents').mockResolvedValue([manager, colleague]);
         const tally = vi.spyOn(repo, 'handledTally').mockResolvedValue([]);
 
-        const out = await svc.assignableAgents(admin);
+        const out = await svc.assignableAgents(manager);
+        expect(out.agents).toEqual([colleague]);
 
         const since = tally.mock.calls[0][0];
         expect(since.getUTCDate()).toBe(1);
@@ -61,7 +57,7 @@ describe('who a chat can be given to', () => {
 
 describe('the badge counts', () => {
     it('shows an admin what nobody is holding', async () => {
-        // Handing chats out is the admin's job, so the unassigned queue is what they wait on.
+        // An admin monitors the unassigned queue.
         vi.spyOn(repo, 'inboxCounts').mockResolvedValue({ unassigned: 7, mine: 2, mineWaiting: 1 });
         await expect(svc.counts(admin)).resolves.toEqual({ unassigned: 7, mine: 2, waiting: 7 });
     });

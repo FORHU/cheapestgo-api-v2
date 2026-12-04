@@ -1,6 +1,6 @@
 # Staff authentication
 
-The MFA scope decision for #109 and #122 is **all staff**, including administrators and support agents. The v2 API requires an authenticator code after a password or Google sign-in. A customer promoted to staff must sign in again. Invitation acceptance creates the account and returns `signInRequired: true`.
+The MFA scope decision for #109 and #122 is **all staff**, including administrators, support agents and support managers. The v2 API requires an authenticator code after a password or Google sign-in. A customer promoted to staff must sign in again. Invitation acceptance creates the account and returns `signInRequired: true`.
 
 ## Sign-in contract
 

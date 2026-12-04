@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { requireAuth, withCurrentRole } from '@/middleware/auth.middleware';
+import { requireAuth, requirePermission, withCurrentRole } from '@/middleware/auth.middleware';
 import { SupportService, type SupportActor } from '@/services/support.service';
 import { AppError } from '@/middleware/error.middleware';
 import { logAdminAction } from '@/lib/admin/audit';
@@ -20,8 +20,7 @@ import { getSupportHours, saveSupportHours } from '@/lib/support/availability';
  * Authenticated but not restricted to admins at the router, unlike the rest of /admin. A
  * Support Agent is not an admin — they answer chats and cannot do anything else here — so the
  * check is per-action in the service, where it can also say *why* it refused: reading is open
- * to every Agent, writing is limited to whoever holds the chat, and assigning is an admin's
- * alone (ADR-0041).
+ * to every Agent. Assignment and its roster require the Support Manager's assignment grant.
  */
 const router: Router = Router();
 const svc = new SupportService();
@@ -139,8 +138,8 @@ router.post('/conversations/:id/messages', async (req: Request, res: Response, n
     } catch (err) { next(err); }
 });
 
-/** Give a chat to someone. An admin's action, never an Agent's (ADR-0041). */
-router.post('/conversations/:id/assign', async (req: Request, res: Response, next: NextFunction) => {
+/** Give a chat to a named colleague. */
+router.post('/conversations/:id/assign', requirePermission('support.conversations.assign'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id }        = z.object({ id: z.string().uuid() }).parse(req.params);
         const { toAdminId } = z.object({ toAdminId: z.string().uuid() }).parse(req.body ?? {});
@@ -156,7 +155,7 @@ router.post('/conversations/:id/assign', async (req: Request, res: Response, nex
 /**
  * Hand a chat back to the queue.
  *
- * There is deliberately no "assign to a colleague" here. An Agent returns a chat and an admin
+ * There is deliberately no "assign to a colleague" here. An Agent returns a chat and a Support Manager
  * gives it out again; letting an Agent name the next holder would be an Agent assigning.
  */
 router.post('/conversations/:id/return', async (req: Request, res: Response, next: NextFunction) => {
@@ -185,8 +184,8 @@ router.post('/conversations/:id/resolve', async (req: Request, res: Response, ne
 
 // ── Assignment: who to give a chat to, how many are waiting, how urgent ─────────
 
-/** Admins only — see the service. A chat is given, never taken (ADR-0041). */
-router.get('/agents', async (req: Request, res: Response, next: NextFunction) => {
+/** The roster shares the assignment permission. */
+router.get('/agents', requirePermission('support.conversations.assign'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         return res.json({ success: true, data: await svc.assignableAgents(actorOf(req)) });
     } catch (err) { next(err); }

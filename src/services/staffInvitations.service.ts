@@ -46,7 +46,7 @@ export class StaffInvitationsService {
         // the first support agent. Any staff role is a valid grant; only 'user' is refused,
         // because inviting someone to be a customer is not what this endpoint is for.
         if (!isRole(input.role) || input.role === 'user') {
-            throw new AppError(400, 'Role must be "admin" or "support_agent".', 'VALIDATION_ERROR');
+            throw new AppError(400, 'Role must be "admin", "support_agent" or "support_manager".', 'VALIDATION_ERROR');
         }
         const role = input.role as Role;
 
