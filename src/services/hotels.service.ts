@@ -486,7 +486,22 @@ export class HotelsService {
 
         const providerContent = providerOwnsContent ? await provider.getHotelDetails(hotelId) : null;
         const content = dbContent ?? (providerContent ? toContentRow(providerContent) : null);
-        if (!content) throw new AppError(404, 'Property not found', 'NOT_FOUND');
+        // A row we hold but cannot describe is not a property, and must not answer 200.
+        //
+        // `hotel_content` carries rows that exist with nothing in them: `four_chain_view_hotel`
+        // on 2026-12-04 had a null name, a null address, no images and lat/lng 0,0 — only its
+        // amenities, which come from the live offer rather than the content dump. The old
+        // `!content` test passed it, so this answered 200 with a shell, and app-v2 drew a page
+        // where every section hid itself for want of the field it needed: a blank screen
+        // carrying the amenity chips and an FAQ asking "Does  have parking?".
+        //
+        // Guarded here rather than in each client, because every client reaches a property
+        // through this one call and each would otherwise need the same test. An unknown id
+        // already 404s; a known-but-empty one is the same answer to the guest.
+        //
+        // `name` is the test because it is the one field a property page cannot be drawn
+        // without — the heading, the title, the photo captions and the FAQ all assume it.
+        if (!content?.name?.trim()) throw new AppError(404, 'Property not found', 'NOT_FOUND');
 
         // ââ Rating enrichment from Google Places (cached in hotel_content) ââââââ
         let effectiveReviews: typeof reviews = reviews;

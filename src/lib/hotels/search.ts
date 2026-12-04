@@ -293,6 +293,15 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
         }));
         let filtered = (anchored ? measured.filter(m => m.km! <= 50) : measured);
 
+        // A row with no name is not a card. `hotel_content` holds rows that exist and say
+        // nothing — `four_chain_view_hotel` on 2026-12-04 had a null name, no images, no
+        // address and lat/lng 0,0 — and the mapping below used to paper over it by printing
+        // `hotel_id` where the name goes, so the slug itself reached a traveller as a hotel's
+        // name and the page behind it had nothing to show. Most branches above already require
+        // an image, which hides this for them; `hotelCode` does not, and a named lookup is
+        // exactly where a bare row gets through. One test here covers every branch.
+        filtered = filtered.filter(({ r }: any) => String(r.name ?? '').trim() !== '');
+
         // A territory's border is a customs line, and it has to be enforced however the rows
         // were found. 50km from central Hong Kong is all of Shenzhen plus Dongguan and Zhuhai:
         // in v1 a "Hong Kong" search returned 601 Shenzhen hotels out of 1,287 (QA BG-8), and
@@ -316,7 +325,7 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
         return filtered.map(({ r, km }: any) => ({
             hotelId:      r.hotel_id,
             id:           r.hotel_id,
-            name:         r.name || r.hotel_id,
+            name:         r.name,
             price:        0,
             currency:     'USD',
             // Only the first image is ever rendered on a card, and `toMappable` reads
