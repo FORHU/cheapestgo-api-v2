@@ -13,6 +13,7 @@ export const PERMISSIONS = [
     'suppliers.view', 'suppliers.manage',
     'support.conversations.view', 'support.conversations.reply',
     'support.conversations.assign', 'support.conversations.resolve',
+    'support.conversations.escalate', 'support.escalations.receive',
     'staff.view', 'staff.invite', 'staff.manage', 'staff.permissions.manage',
     'audit_logs.view', 'reports.view',
     'system_settings.manage',

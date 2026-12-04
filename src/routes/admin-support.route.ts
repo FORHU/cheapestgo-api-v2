@@ -8,6 +8,9 @@ import { openEventStream } from '@/lib/support/stream';
 import multer from 'multer';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/support/attachments';
 import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
+import { DEPARTMENTS, departmentForRole } from '@/lib/support/departments';
+import { createEscalation, departmentQueue, handleEscalation, threadEscalations } from '@/services/supportEscalations.service';
+import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 
 /** Same rules as the customer's upload; see the note there. */
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1 } });
@@ -30,6 +33,46 @@ const svc = new SupportService();
 router.use(requireAuth, withCurrentRole);
 
 const actorOf = (req: Request): SupportActor => ({ id: req.user!.sub, role: req.user!.role });
+const auditActor = (req: Request) => ({ adminEmail: req.user!.email, ip: req.ip, userAgent: req.get('user-agent') });
+const senderGrant = 'support.conversations.escalate';
+const receiverGrant = 'support.escalations.receive';
+const receive = requirePermission(receiverGrant, async req => Boolean(departmentForRole(req.user!.role)));
+const uuid = z.string().uuid();
+
+router.get('/escalations', receive, async (req, res, next) => {
+    try {
+        const { status, page } = z.object({ status: z.enum(['open', 'handled']).default('open'),
+            page: z.coerce.number().int().min(1).max(1000000).default(1) }).parse(req.query);
+        res.json({ success: true, data: await departmentQueue(departmentForRole(req.user!.role)!, status, page) });
+    } catch (err) { next(err); }
+});
+
+router.post('/escalations/:id/handle', receive, async (req, res, next) => {
+    try {
+        const item = await handleEscalation(actorOf(req), departmentForRole(req.user!.role)!, uuid.parse(req.params.id), auditActor(req));
+        res.json({ success: true, data: item });
+    } catch (err) {
+        if (err instanceof AppError && err.statusCode === 404) await logPermissionRefusal(req.user!, receiverGrant, req.originalUrl, 'resource');
+        next(err);
+    }
+});
+
+router.get('/conversations/:id/escalations', requirePermission(senderGrant), async (req, res, next) => {
+    try {
+        res.json({ success: true, data: await threadEscalations(uuid.parse(req.params.id)) });
+    } catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/escalations', requirePermission(senderGrant), async (req, res, next) => {
+    try {
+        const { department, reason } = z.object({ department: z.enum(DEPARTMENTS), reason: z.string().trim().min(1).max(4000) }).parse(req.body);
+        const result = await createEscalation(actorOf(req), uuid.parse(req.params.id), department, reason, auditActor(req));
+        res.status(result.created ? 201 : 200).json({ success: true, data: result.item });
+    } catch (err) {
+        if (err instanceof AppError && err.statusCode === 403) await logPermissionRefusal(req.user!, senderGrant, req.originalUrl, 'resource');
+        next(err);
+    }
+});
 
 /** Anyone who answers chats sets the desk's hours, as in v1; a customer never does. */
 const requireDeskStaff = async (req: Request) => {
