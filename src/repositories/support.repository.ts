@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { STAFF_ROLES } from '@/lib/auth/roles';
+import { SUPPORT_DESK_ROLES } from '@/lib/auth/roles';
 import { URGENCY_SQL } from '@/lib/support/urgency';
 import type { SupportAttachmentView } from '@/lib/support/attachments';
 
@@ -60,7 +60,7 @@ const STAFF_CONVERSATION_COLUMNS = Prisma.sql`${CONVERSATION_COLUMNS},
     (SELECT COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email)
        FROM users u WHERE u.id = c.assigned_admin_id) AS assigned_admin_name`;
 
-const ELIGIBLE_RECIPIENT = Prisma.sql`u.banned_at IS NULL AND u.role = ANY(${STAFF_ROLES}::text[])
+const ELIGIBLE_RECIPIENT = Prisma.sql`u.banned_at IS NULL AND u.role = ANY(${SUPPORT_DESK_ROLES}::text[])
     AND EXISTS (SELECT 1 FROM role_permissions p WHERE p.role = u.role AND p.permission = 'support.conversations.reply')`;
 
 export interface InboxRow extends StaffConversationRow {
@@ -462,15 +462,16 @@ export class SupportRepository {
      * frame and the Agent's inbox, and none of those need to name an object in a bucket.
      */
     async findAttachment(id: string): Promise<{
-        id: string; conversationId: string; storageKey: string; fileName: string;
+        id: string; conversationId: string; messageId: string | null; storageKey: string; fileName: string;
         contentType: string; bytesDeleted: boolean;
     } | null> {
         const rows = await prisma.$queryRaw<{
-            id: string; conversationId: string; storageKey: string; fileName: string;
+            id: string; conversationId: string; messageId: string | null; storageKey: string; fileName: string;
             contentType: string; bytesDeleted: boolean;
         }[]>(Prisma.sql`
             SELECT id,
                    conversation_id AS "conversationId",
+                   message_id      AS "messageId",
                    storage_key     AS "storageKey",
                    file_name       AS "fileName",
                    content_type    AS "contentType",
@@ -509,7 +510,7 @@ export class SupportRepository {
     /** Whether this person may answer Support Chats at all. */
     async canAnswerSupport(userId: string): Promise<boolean> {
         const rows = await prisma.$queryRaw<{ role: string }[]>(Prisma.sql`
-            SELECT role FROM users WHERE id = ${userId}::uuid AND banned_at IS NULL AND role = ANY(${STAFF_ROLES}::text[])
+            SELECT role FROM users WHERE id = ${userId}::uuid AND banned_at IS NULL AND role = ANY(${SUPPORT_DESK_ROLES}::text[])
         `);
         return rows.length > 0;
     }
@@ -547,7 +548,7 @@ export class SupportRepository {
                    (SELECT count(*)::int FROM support_assignment_events e
                      WHERE e.kind = 'resolved' AND e.to_admin_id = u.id AND e.created_at >= ${since}) AS handled
               FROM users u
-             WHERE u.role = ANY(${STAFF_ROLES}::text[])
+             WHERE u.role = ANY(${SUPPORT_DESK_ROLES}::text[])
              ORDER BY u.role = 'admin', handled DESC, name
         `);
     }
