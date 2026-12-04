@@ -40,7 +40,7 @@ class FakeRepo {
     statuses: string[] = [];
     assigned: { to: string; by: string }[] = [];
     canAnswer = true;
-    assignOutcome: 'moved' | 'already' | 'resolved' | 'missing' = 'moved';
+    assignOutcome: 'moved' | 'already' | 'resolved' | 'missing' | 'ineligible' = 'moved';
 
     async canAnswerSupport() { return this.canAnswer; }
     async setStatus(_id: string, status: string) { this.statuses.push(status); }
@@ -48,7 +48,7 @@ class FakeRepo {
         if (this.assignOutcome === 'moved') this.assigned.push({ to, by });
         return this.assignOutcome;
     }
-    async returnToQueue() { /* recorded by the caller's assertions */ }
+    async returnToQueue() { return true; }
     async listInbox() { return []; }
 
     async findLatestByUser() { return this.latest; }
@@ -214,27 +214,27 @@ describe('answering a customer', () => {
 });
 
 describe('assignment (ADR-0041)', () => {
-    const admin = { id: 'a1', role: 'admin' };
+    const manager = { id: 'm1', role: 'support_manager' };
     const agent = { id: 'g1', role: 'support_agent' };
 
-    it('is an admin action, never an Agent one', async () => {
-        await expect(svc.assign(agent, CONV, 'g2')).rejects.toMatchObject({ statusCode: 403 });
+    it('refuses to let a manager take a chat', async () => {
+        await expect(svc.assign(manager, CONV, manager.id)).rejects.toMatchObject({ statusCode: 400 });
         expect(repo.assigned).toHaveLength(0);
     });
 
     it('refuses to hand a chat to someone who cannot answer', async () => {
-        repo.canAnswer = false;
-        await expect(svc.assign(admin, CONV, 'someone')).rejects.toMatchObject({ statusCode: 400 });
+        repo.assignOutcome = 'ineligible';
+        await expect(svc.assign(manager, CONV, 'someone')).rejects.toMatchObject({ statusCode: 400 });
     });
 
     it('refuses to hand out a resolved chat', async () => {
         repo.assignOutcome = 'resolved';
-        await expect(svc.assign(admin, CONV, 'g1')).rejects.toMatchObject({ statusCode: 409 });
+        await expect(svc.assign(manager, CONV, 'g1')).rejects.toMatchObject({ statusCode: 409 });
     });
 
     it('is quiet when the chat is already theirs', async () => {
         repo.assignOutcome = 'already';
-        expect(await svc.assign(admin, CONV, 'g1')).toEqual({ assigned: false });
+        expect(await svc.assign(manager, CONV, 'g1')).toEqual({ assigned: false });
     });
 
     it('lets an Agent return their own chat, but not another', async () => {

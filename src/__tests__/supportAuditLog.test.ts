@@ -18,7 +18,11 @@ vi.mock('@/config', () => ({
 }));
 vi.mock('@/lib/redis', () => ({ redis: { get: vi.fn(async () => null) } }));
 
-const roleOf = vi.hoisted(() => new Map<string, string>([['admin-1', 'admin'], ['agent-1', 'support_agent']]));
+const roleOf = vi.hoisted(() => new Map<string, string>([['admin-1', 'admin'], ['agent-1', 'support_agent'], ['manager-1', 'support_manager']]));
+vi.mock('@/lib/auth/permissions', async importOriginal => ({
+    ...await importOriginal<typeof import('@/lib/auth/permissions')>(),
+    hasPermission: (role: string, permission: string) => role === 'support_manager' && permission === 'support.conversations.assign',
+}));
 vi.mock('@/lib/prisma', () => ({
     prisma: { staff_sessions: { findFirst: async () => ({ id: 'session' }) }, users: { findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
         ({ role: roleOf.get(where.id) ?? null })) } },
@@ -89,7 +93,7 @@ describe('support actions write an audit row (#118)', () => {
     });
 
     it('logs an assignment, with who it went to', async () => {
-        const token = tokenFor('admin-1', 'admin', 'admin@x.com');
+        const token = tokenFor('manager-1', 'support_manager', 'manager@x.com');
         const toAdminId = '22222222-0000-4000-8000-000000000002';
         const res = await post(`/conversations/${CHAT}/assign`, token, { toAdminId });
 
@@ -97,6 +101,13 @@ describe('support actions write an audit row (#118)', () => {
         expect(audit).toHaveBeenCalledWith(expect.objectContaining({
             action: 'support_conversation_assigned', targetId: CHAT, newValue: { assignedTo: toAdminId },
         }));
+    });
+
+    it.each([['admin-1', 'admin'], ['agent-1', 'support_agent']])('denies assignment and the roster for %s', async (id, role) => {
+        const token = tokenFor(id, role, `${id}@example.test`);
+        expect((await post(`/conversations/${CHAT}/assign`, token, { toAdminId: CHAT })).status).toBe(403);
+        expect((await fetch(`${url}/admin/support/agents`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(403);
+        expect(svc.assign).not.toHaveBeenCalled();
     });
 
     it('logs returning a chat to the queue', async () => {

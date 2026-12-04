@@ -8,6 +8,7 @@ import {
 } from '@/lib/auth/cookie';
 import { logAdminAction } from '@/lib/admin/audit';
 import type { JwtPayload } from '@/types';
+import { isStaffRole } from '@/lib/auth/roles';
 import { prisma } from '@/lib/prisma';
 import { completeStaffMfa, MFA_WINDOW_MS, prepareAuthenticator } from '@/services/staffMfa.service';
 
@@ -118,7 +119,7 @@ export class AuthController {
                 try {
                     payload = jwt.verify(token, secret) as JwtPayload;
                 } catch { continue; }
-                if (payload.role !== 'admin' && payload.role !== 'support_agent') continue;
+                if (!isStaffRole(payload.role)) continue;
                 const id = payload.sid ?? payload.sub;
                 if (ended.has(id)) continue;
                 if (payload.sid) await prisma.staff_sessions.deleteMany({ where: { id: payload.sid, user_id: payload.sub } });
