@@ -9,7 +9,7 @@ export const PERMISSIONS = [
     'dashboard.view',
     'users.view', 'users.manage',
     'bookings.view', 'bookings.cancel', 'bookings.modify',
-    'payments.view', 'payments.refund', 'payments.refund.approve',
+    'payments.view', 'payments.refund', 'payments.refund.request', 'payments.refund.approve', 'payments.refund.execute',
     'suppliers.view', 'suppliers.manage',
     'support.conversations.view', 'support.conversations.reply',
     'support.conversations.assign', 'support.conversations.resolve',
