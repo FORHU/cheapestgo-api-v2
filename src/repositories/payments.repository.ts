@@ -18,13 +18,13 @@ import { ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
  */
 
 /** Which product a payment was taken for. `unknown` is a session that never chose. */
-export type PaymentProduct = 'hotel' | 'flight' | 'unknown';
+export type PaymentProduct = 'hotel' | 'flight' | 'golf' | 'unknown';
 
 export interface PaymentRow {
     /** The Stripe PaymentIntent. The grain, and the only id every source agrees on. */
     paymentIntentId: string;
     /** Which table the row came from, so the detail view knows where to look next. */
-    source: 'bookings' | 'hotel_bookings' | 'flight_bookings' | 'booking_sessions';
+    source: 'bookings' | 'hotel_bookings' | 'flight_bookings' | 'golf_bookings' | 'booking_sessions';
     /** The primary key in `source`. The timeline's event tables key on this, not on the intent. */
     internalId: string;
     product: PaymentProduct;
@@ -195,6 +195,13 @@ export function unionSelect(): Prisma.Sql {
 
         UNION ALL
 
+        SELECT g.payment_intent_id, 'golf_bookings', g.id::text, 'golf', g.reference, g.status,
+               NULL::text, NULL::text, g.contact_email, g.lead_name, g.user_id::text,
+               g.total, UPPER(g.currency), g.created_at
+          FROM golf_bookings g WHERE g.payment_intent_id IS NOT NULL
+
+        UNION ALL
+
         -- A card taken at checkout for a booking that never appeared. The row most worth finding:
         -- money moved and no product table knows about it. Only sessions with no booking of their
         -- own are listed, so a completed checkout is not counted twice.
@@ -215,6 +222,7 @@ export function unionSelect(): Prisma.Sql {
           FROM booking_sessions bs
           LEFT JOIN users u ON u.id = bs.user_id
          WHERE bs.payment_intent_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM golf_bookings g WHERE g.payment_intent_id = bs.payment_intent_id)
            AND NOT EXISTS (
                SELECT 1 FROM flight_bookings f WHERE f.payment_intent_id = bs.payment_intent_id
            )
@@ -375,4 +383,17 @@ function toPaymentRow(r: Record<string, unknown>): PaymentRow {
         currency:          (r.currency as string | null) ?? null,
         createdAt:         r.created_at as Date,
     };
+}
+
+/** Resolve only product records for a page of Stripe activity. Checkout sessions alone do not prove a sale. */
+export async function bookingsForIntents(ids: string[]) {
+    if (!ids.length) return [];
+    return prisma.$queryRaw<{ intent: string; id: string; reference: string }[]>`
+        SELECT p.payment_intent_id AS intent, p.internal_id AS id,
+            COALESCE(p.booking_reference,p.internal_id) AS reference
+        FROM (${unionSelect()}) p WHERE p.payment_intent_id IN (${Prisma.join(ids)})
+            AND (p.source IN ('bookings','flight_bookings','golf_bookings') OR
+                (p.source='hotel_bookings' AND p.supplier_reference IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.payment_intent_id=p.payment_intent_id)))
+        ORDER BY p.created_at,p.internal_id`;
 }

@@ -1,0 +1,210 @@
+﻿import { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { normaliseBooking, type AdminBookingType } from '@/lib/admin/normaliseBooking';
+import { ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
+import { AppError } from '@/middleware/error.middleware';
+
+export const bookingSources = [
+    'bookings',
+    'hotel_bookings',
+    'flight_bookings',
+    'booking_sessions',
+    'golf_bookings',
+] as const;
+type Source = (typeof bookingSources)[number];
+interface BookingRow {
+    id: string;
+    source: Source;
+    type: AdminBookingType;
+    reference: string;
+    user_id: string;
+    created_at: string;
+    supplier_reference: string | null;
+    ticketing: string | null;
+    context: Record<string, unknown>;
+}
+
+// A stay can have a lifecycle and a sale. Prefer the sale, retaining the attempt's reference
+// and events. An unsuccessful attempt must remain searchable even if no sale was ever written.
+// Some imported stays store the provider object as a JSON string instead of an object.
+const supplierRef = Prisma.sql`COALESCE(b.provider_metadata->>'supplierRef', CASE WHEN jsonb_typeof(b.provider_metadata)='string'
+    THEN substring((b.provider_metadata #>> '{}') from '"supplierRef"[[:space:]]*:[[:space:]]*"?([[:alnum:]_.:/-]+)') END)`;
+const indexSql = Prisma.sql`
+    WITH stay_links AS (
+        SELECT DISTINCT ON (sale) sale, attempt FROM (
+            SELECT b.id AS sale, h.id AS attempt, 1 AS priority FROM bookings b
+                JOIN hotel_bookings h ON h.booking_reference = b.booking_id
+            UNION ALL
+            SELECT b.id, h.id, 2 FROM bookings b JOIN hotel_bookings h ON h.booking_reference = b.booking_reference
+            UNION ALL
+            SELECT b.id, h.id, 3 FROM bookings b JOIN hotel_bookings h ON h.payment_intent_id = b.payment_intent_id
+        ) candidates ORDER BY sale, priority, attempt
+    )
+    SELECT b.id, 'bookings' AS source, 'hotel' AS type, b.booking_id AS reference,
+        COALESCE(h.supplier_reference, ${supplierRef}) AS supplier_reference,
+        b.user_id, b.created_at, NULL::text AS ticketing, h.id AS lifecycle_id,
+        ARRAY[h.id::text, b.booking_reference, h.booking_reference, b.provider_metadata->>'clientReference',
+              ${supplierRef}, b.property_name, b.holder_email] AS aliases,
+        jsonb_build_object('status', b.status, 'total_price', b.total_price, 'currency', b.currency,
+            'property_name', b.property_name, 'room_name', b.room_name, 'check_in', b.check_in, 'check_out', b.check_out,
+            'holder_first_name', b.holder_first_name, 'holder_last_name', b.holder_last_name) AS context
+    FROM bookings b LEFT JOIN stay_links l ON l.sale = b.id LEFT JOIN hotel_bookings h ON h.id = l.attempt
+    UNION ALL
+    SELECT h.id, 'hotel_bookings', 'hotel', h.booking_reference, h.supplier_reference, h.user_id, h.created_at, NULL, h.id,
+        ARRAY[h.property_name], jsonb_build_object('status', h.status, 'currency', h.currency, 'property_name', h.property_name,
+            'check_in', h.check_in, 'check_out', h.check_out, 'total_price', CASE WHEN lower(h.currency) IN
+            (${Prisma.join([...ZERO_DECIMAL_CURRENCIES])}) THEN h.amount_minor ELSE h.amount_minor / 100.0 END)
+    FROM hotel_bookings h WHERE NOT EXISTS (SELECT 1 FROM stay_links l WHERE l.attempt = h.id)
+    UNION ALL
+    SELECT f.id, 'flight_bookings', 'flight', COALESCE(NULLIF(f.booking_reference,''),NULLIF(f.pnr,''),f.id::text),
+        COALESCE(f.provider_order_id, f.duffel_order_id, NULLIF(f.pnr,'')), f.user_id, f.created_at,
+        CASE WHEN f.ticketed_at IS NOT NULL OR f.status = 'ticketed' OR
+            (jsonb_typeof(f.ticket_numbers) = 'array' AND f.ticket_numbers <> '[]'::jsonb) THEN 'Ticket issued'
+            ELSE 'No ticket recorded' END, f.session_id, ARRAY[f.pnr, f.duffel_order_id, bs.id::text, bs.booking_reference],
+        jsonb_build_object('status', f.status, 'currency', f.currency, 'charged_price', f.charged_price,
+            'total_price', f.total_price, 'pnr', f.pnr)
+    FROM flight_bookings f LEFT JOIN booking_sessions bs ON bs.id = f.session_id
+    UNION ALL
+    SELECT bs.id, 'booking_sessions', 'flight', COALESCE(bs.booking_reference,bs.id::text),
+        COALESCE(bs.duffel_pre_order_id,bs.duffel_pre_order_pnr), bs.user_id, bs.created_at,
+        CASE WHEN bs.duffel_pre_order_ticketed THEN 'Ticket issued' ELSE 'No ticket recorded' END,
+        bs.id, ARRAY[bs.duffel_pre_order_pnr], jsonb_build_object('status', CASE WHEN bs.status='failed' AND bs.lifecycle_status='PAYMENT_PENDING' THEN 'FAILED' ELSE bs.lifecycle_status END, 'currency',bs.currency,
+            'charged_price',bs.charged_price,'pnr',bs.duffel_pre_order_pnr)
+    FROM booking_sessions bs WHERE (bs.lifecycle_status IN ('FAILED','NEEDS_REVIEW') OR bs.status = 'failed')
+        AND NOT EXISTS (SELECT 1 FROM flight_bookings f WHERE f.session_id = bs.id)
+        AND NOT EXISTS (SELECT 1 FROM flight_bookings f WHERE f.payment_intent_id = bs.payment_intent_id)
+    UNION ALL
+    SELECT g.id, 'golf_bookings', 'golf', g.reference, NULL, g.user_id, g.created_at, NULL, NULL,
+        ARRAY[c.name,g.contact_email], jsonb_build_object('status', g.status, 'currency',g.currency, 'total_price',g.total,
+            'lead_passenger_name',g.lead_name,'course_name',c.name)
+    FROM golf_bookings g JOIN golf_courses c ON c.id = g.course_id`;
+
+const SIZE = 20;
+export async function listAdminBookings(page: number, q: string) {
+    const search = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+    const where = q
+        ? Prisma.sql`WHERE r.id::text ILIKE ${search} OR r.user_id::text ILIKE ${search}
+        OR r.reference ILIKE ${search} OR r.supplier_reference ILIKE ${search}
+        OR EXISTS (SELECT 1 FROM unnest(r.aliases) a WHERE a ILIKE ${search})`
+        : Prisma.empty;
+    const [result] = await prisma.$queryRaw<{ total: number; rows: BookingRow[] }[]>`
+        WITH matches AS NOT MATERIALIZED (SELECT * FROM (${indexSql}) r ${where}),
+        page_rows AS (SELECT * FROM matches ORDER BY created_at DESC NULLS LAST, source, id LIMIT ${SIZE} OFFSET ${(page - 1) * SIZE})
+        SELECT (SELECT count(*)::int FROM matches) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(p) ||
+            jsonb_build_object('context', p.context || CASE WHEN p.source = 'flight_bookings' THEN jsonb_build_object(
+                'segments',(SELECT jsonb_agg(jsonb_build_object('airline',s.airline,'flight_number',s.flight_number,
+                    'origin',s.origin,'destination',s.destination,'departure',s.departure) ORDER BY s.departure,s.id)
+                    FROM flight_segments s WHERE s.booking_id=p.id),
+                'lead_passenger_name',(SELECT concat_ws(' ',a.first_name,a.last_name) FROM passengers a WHERE a.booking_id=p.id
+                    ORDER BY a.created_at,a.id LIMIT 1)) ELSE '{}'::jsonb END) ORDER BY p.created_at DESC NULLS LAST,p.source,p.id)
+            FROM page_rows p), '[]'::jsonb) AS rows`;
+    const bookings = result.rows.map((r) => ({
+        ...normaliseBooking({ ...r.context, ...r }, r.type),
+        amountKnown: r.context.charged_price != null || r.context.total_price != null,
+        source: r.source,
+        supplierReference: r.supplier_reference,
+        ticketingStatus: r.ticketing,
+    }));
+    return { bookings, total: result.total, page, totalPages: Math.ceil(result.total / SIZE) };
+}
+
+interface HistoryEvent {
+    at: Date | string;
+    label: string;
+    detail: string | null;
+}
+export async function bookingHistory(source: Source, id: string) {
+    const [booking] = await prisma.$queryRaw<{ reference: string; lifecycle_id: string | null }[]>`
+        SELECT reference, lifecycle_id FROM (${indexSql}) r WHERE r.source=${source} AND r.id=${id}::uuid`;
+    if (!booking) throw new AppError(404, 'Booking not found', 'NOT_FOUND');
+    const { lifecycle_id: lifecycle, reference } = booking;
+    const events: HistoryEvent[] = [];
+    if (lifecycle) {
+        const hotel = source === 'bookings' || source === 'hotel_bookings';
+        const table = hotel
+            ? Prisma.sql`hotel_booking_events WHERE booking_id`
+            : Prisma.sql`flight_booking_events WHERE session_id`;
+        events.push(
+            ...(await prisma.$queryRaw<
+                HistoryEvent[]
+            >`SELECT created_at AS at, concat_ws(' → ',from_status,to_status) AS label,
+            concat_ws(' · ',actor,reason) AS detail FROM ${table}=${lifecycle}::uuid`),
+        );
+    }
+    if (source === 'bookings') {
+        if (!lifecycle) {
+            const sale = await prisma.bookings.findUniqueOrThrow({
+                where: { id },
+                select: { status: true, updated_at: true },
+            });
+            if (sale.updated_at && sale.status?.toLowerCase().startsWith('cancel')) {
+                events.push({ at: sale.updated_at, label: 'Last update to cancelled booking', detail: sale.status });
+            }
+        }
+        // The amendment writer records a notification with the booking's exact reference.
+        const changes = await prisma.notifications.findMany({
+            where: {
+                type: 'booking',
+                title: 'Booking Amended',
+                user_id: null,
+                description: `Booking ${reference} contact details were changed by the guest.`,
+            },
+            select: { created_at: true },
+        });
+        events.push(...changes.map((e) => ({ at: e.created_at, label: 'Contact details amended', detail: 'Guest' })));
+        const refunds = await prisma.refund_logs.findMany({
+            where: { booking_id: reference },
+            select: { requested_at: true, status: true, status_reason: true },
+        });
+        events.push(
+            ...refunds.map((r) => ({
+                at: r.requested_at,
+                label: 'Refund requested',
+                detail: r.status_reason ?? r.status,
+            })),
+        );
+    }
+    if (source === 'flight_bookings') {
+        const flight = await prisma.flight_bookings.findUniqueOrThrow({
+            where: { id },
+            select: { cancellation_log: true, flight_booking_notes: { select: { created_at: true, note: true } } },
+        });
+        for (const entry of Array.isArray(flight.cancellation_log) ? flight.cancellation_log : []) {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.at !== 'string') continue;
+            events.push({
+                at: entry.at,
+                label: String(entry.newStatus ?? 'Cancellation update'),
+                detail: typeof entry.note === 'string' ? entry.note : null,
+            });
+        }
+        events.push(
+            ...flight.flight_booking_notes.map((n) => ({ at: n.created_at, label: 'Staff note', detail: n.note })),
+        );
+    }
+    if (source === 'golf_bookings') {
+        const g = await prisma.golf_bookings.findUniqueOrThrow({
+            where: { id },
+            select: { requested_at: true, confirmed_at: true, closed_at: true, close_reason: true, status: true },
+        });
+        if (g.requested_at) events.push({ at: g.requested_at, label: 'Requested', detail: null });
+        if (g.confirmed_at) events.push({ at: g.confirmed_at, label: 'Confirmed', detail: null });
+        if (g.closed_at) events.push({ at: g.closed_at, label: g.status, detail: g.close_reason });
+    }
+    const actions = await prisma.admin_audit_log.findMany({
+        where: {
+            target_id: { in: [id, reference] },
+            action: {
+                in: [
+                    'hotel_cancel',
+                    'hotel_cancel_refund_override',
+                    'flight_cancel',
+                    'booking_rebuilt',
+                    'refund_booking',
+                ],
+            },
+        },
+        select: { created_at: true, action: true, reason: true },
+    });
+    events.push(...actions.map((a) => ({ at: a.created_at, label: a.action, detail: a.reason })));
+    return events.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+}

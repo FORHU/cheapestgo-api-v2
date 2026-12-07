@@ -1,13 +1,5 @@
-/**
- * Admin routes — protected by requireAuth + requireRole('admin'), being converted to
- * requirePermission route by route (#106). The role check stays on `router.use` as the safety
- * net until every route below names its own permission; a route with both is not yet done,
- * one with only the permission is converted, and the role check comes off this file only once
- * none are left with just it.
- *
- * GET /api/admin/stats    — aggregate counts and revenue
- * GET /api/admin/bookings — paginated list with optional search
- */
+/** Staff booking and payment reads use their individual permissions. Remaining legacy
+ * routes retain the additional administrator guard while their migration is in progress. */
 
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth, requireRole, requirePermission } from '@/middleware/auth.middleware';
@@ -18,7 +10,8 @@ import { adminRevenueService } from '@/services/adminRevenue.service';
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
-import { mergeAdminBookings } from '@/lib/admin/normaliseBooking';
+import { bookingHistory, listAdminBookings, bookingSources } from '@/repositories/adminBookings.repository';
+import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
 import { validateRoleChange } from '@/lib/auth/roleChange';
 import { suspendUser } from '@/lib/auth/suspension';
@@ -47,8 +40,110 @@ const router: Router = Router();
 const hotels = new HotelsService();
 const flights = new FlightsService();
 
-// All admin routes below require a valid JWT AND the 'admin' role
-router.use(requireAuth, requireRole('admin'));
+router.use(requireAuth);
+
+router.get('/bookings', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { page, q } = z.object({
+            page: z.coerce.number().int().min(1).max(10000000).default(1),
+            q: z.string().trim().max(200).default(''),
+        }).parse(req.query);
+        res.json(await listAdminBookings(page, q));
+    } catch (err) { next(err); }
+});
+
+router.get('/bookings/:source/:id/history', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
+        res.json({ events: await bookingHistory(source, id) });
+    } catch (err) { next(err); }
+});
+
+router.get('/stripe/activity', requirePermission('payments.view'), async (req, res, next) => {
+    try {
+        const activity = await stripeActivity(activityQuery.parse(req.query));
+        res.set('Cache-Control', 'no-store').json(activity);
+    } catch (err) { next(err); }
+});
+
+const paymentListQuery = z.object({
+    search:        z.string().trim().min(1).max(200).optional(),
+    product:       z.enum(['hotel', 'flight', 'golf', 'unknown']).optional(),
+    bookingStatus: z.string().trim().max(60).optional(),
+    currency:      z.string().trim().length(3).optional(),
+    provider:      z.string().trim().max(40).optional(),
+    from:          z.string().datetime().optional(),
+    to:            z.string().datetime().optional(),
+    limit:         z.coerce.number().int().min(1).max(100).optional(),
+    page:          z.coerce.number().int().min(1).optional(),
+});
+
+/** GET /api/v2/admin/payments — one page of the payment table, filtered in the database. */
+router.get('/payments', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const q = paymentListQuery.parse(req.query);
+        res.json({ success: true, ...(await adminPaymentsService.list({
+            ...q,
+            from: q.from ? new Date(q.from) : undefined,
+            to:   q.to   ? new Date(q.to)   : undefined,
+        })) });
+    } catch (err) { next(err); }
+});
+
+/**
+ * GET /api/v2/admin/payments/:paymentIntentId — every internal record of one payment.
+ *
+ * A list rather than an object: two records for one PaymentIntent is the double-write an
+ * investigation is looking for, so the route reports it instead of choosing a winner.
+ */
+router.get('/payments/:paymentIntentId', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const id = String(req.params.paymentIntentId ?? '').trim();
+        if (!id) throw new AppError(400, 'A payment intent id is required.', 'VALIDATION_ERROR');
+
+        const result = await adminPaymentsService.sources(id);
+        if (!result.sources.length) {
+            // Not an error. A PaymentIntent that exists in Stripe and nowhere here is the
+            // Unrecorded Reservation of ADR-0026 — the most important thing this page can say.
+            return res.status(404).json({
+                success: false,
+                error: 'NOT_RECORDED',
+                message: 'No internal record references this payment.',
+                paymentIntentId: id,
+            });
+        }
+        res.json({ success: true, ...result });
+    } catch (err) { next(err); }
+});
+
+/**
+ * GET /api/v2/admin/payments/:paymentIntentId/evidence — everything knowable, with provenance.
+ *
+ * Every item says how it is known: verified with the provider just now, recorded from the
+ * provider at the time, our own row, or looked for and not found. Nothing in the response
+ * asserts that a service was delivered — see ADR-0003.
+ */
+router.get('/payments/:paymentIntentId/evidence', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const id = String(req.params.paymentIntentId ?? '').trim();
+        if (!id) throw new AppError(400, 'A payment intent id is required.', 'VALIDATION_ERROR');
+
+        const pack = await paymentEvidenceService.gather(id);
+        // Who looked at a customer's payment evidence is itself auditable (§14), and a failure
+        // to write that line must not withhold the evidence from the person investigating.
+        await adminSettingsService.logAction({
+            action: 'payment_evidence_viewed',
+            adminId: req.user?.sub,
+            adminEmail: req.user?.email,
+            targetId: id,
+        }).catch(() => undefined);
+
+        res.json({ success: true, ...pack });
+    } catch (err) { next(err); }
+});
+
+// Remaining legacy routes also require the administrator role.
+router.use(requireRole('admin'));
 
 router.get('/staff/:userId/sessions', requirePermission('staff.manage'), async (req, res, next) => {
     try {
@@ -74,8 +169,6 @@ router.delete('/staff/:userId/sessions/:sessionId', requirePermission('staff.man
     } catch (err) { next(err); }
 });
 
-/** Query for the payments table. Dates arrive as strings and are parsed at the route. */
-
 /**
  * What the team sends to cancel on a customer's behalf.
  *
@@ -98,43 +191,6 @@ const webhookListQuery = z.object({
     limit:     z.coerce.number().int().min(1).max(200).optional(),
     page:      z.coerce.number().int().min(1).optional(),
 });
-const paymentListQuery = z.object({
-    search:        z.string().trim().min(1).max(200).optional(),
-    product:       z.enum(['hotel', 'flight', 'unknown']).optional(),
-    bookingStatus: z.string().trim().max(60).optional(),
-    currency:      z.string().trim().length(3).optional(),
-    provider:      z.string().trim().max(40).optional(),
-    from:          z.string().datetime().optional(),
-    to:            z.string().datetime().optional(),
-    limit:         z.coerce.number().int().min(1).max(100).optional(),
-    page:          z.coerce.number().int().min(1).optional(),
-});
-
-/** The legs of a flight booking, oldest first, as JSON on the booking row. */
-const SEGMENTS_SUBQUERY = `(
-    SELECT COALESCE(json_agg(json_build_object(
-        'airline', s.airline, 'flight_number', s.flight_number,
-        'origin', s.origin, 'destination', s.destination, 'departure', s.departure
-    ) ORDER BY s.departure), '[]'::json)
-    FROM flight_segments s WHERE s.booking_id = f.id
-) AS segments`;
-
-/**
- * The flight booking's first-submitted passenger, standing in for a "lead passenger" the
- * schema has no field for. Three existing call sites (flightCancellation.ts, flightConfirmation.ts,
- * invoicePdf.service.ts) already read this as `passengers[0]` off an unordered relation load;
- * `created_at ASC` reproduces that same order reliably, because `insertPassengers` awaits each
- * passenger's `create()` in turn rather than inserting them as a batch, so the earliest
- * `created_at` is the array's first entry. This does not mean "the account holder" — nothing in
- * the schema marks any passenger as primary, so this is the existing convention, not a new rule.
- */
-const LEAD_PASSENGER_SUBQUERY = `(
-    SELECT CONCAT(p.first_name, ' ', p.last_name)
-    FROM passengers p WHERE p.booking_id = f.id
-    ORDER BY p.created_at ASC, p.id ASC LIMIT 1
-) AS lead_passenger_name`;
-
-const PAGE_SIZE = 20;
 
 // ── GET /api/admin/stats ──────────────────────────────────────────────────────
 
@@ -181,69 +237,6 @@ router.get('/stats', requirePermission('dashboard.view'), async (_req: Request, 
             hotelDeals,
             currency:      revenue.currency,
         });
-    } catch (err) {
-        next(err);
-    }
-});
-
-// ── GET /api/admin/bookings ───────────────────────────────────────────────────
-
-router.get('/bookings', requirePermission('bookings.view'), async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const page   = Math.max(1, parseInt((req.query.page as string) ?? '1', 10));
-        const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-        const skip   = (page - 1) * PAGE_SIZE;
-
-        // Both kinds of booking, because admin previously queried `bookings` alone and
-        // so could not show a flight at all — no PNR lookup, no ticket state. They live
-        // in separate tables with different column names, so each is read on its own
-        // terms and normalised below.
-        const like = `%${search}%`;
-
-        const [hotelRows, flightRows] = await Promise.all([
-            prisma.$queryRawUnsafe<any[]>(
-                search
-                    ? `SELECT b.id, b.user_id, b.booking_id, b.status, b.total_price::float8 AS total_price, b.currency,
-                              b.created_at, b.property_name, b.room_name, b.check_in, b.check_out,
-                              b.holder_first_name, b.holder_last_name
-                         FROM bookings b
-                        WHERE b.id::text ILIKE $1 OR b.user_id::text ILIKE $1
-                           OR b.booking_id ILIKE $1 OR b.property_name ILIKE $1
-                           OR b.holder_email ILIKE $1
-                        ORDER BY b.created_at DESC LIMIT 500`
-                    : `SELECT b.id, b.user_id, b.booking_id, b.status, b.total_price::float8 AS total_price, b.currency,
-                              b.created_at, b.property_name, b.room_name, b.check_in, b.check_out,
-                              b.holder_first_name, b.holder_last_name
-                         FROM bookings b
-                        ORDER BY b.created_at DESC LIMIT 500`,
-                ...(search ? [like] : []),
-            ).catch(() => []),
-
-            prisma.$queryRawUnsafe<any[]>(
-                search
-                    // The segments ride along so the list can name the journey rather than
-                    // print a PNR. Aggregated in the same query: 500 bookings would otherwise
-                    // be 500 follow-up reads to fill one column.
-                    ? `SELECT f.id, f.user_id, f.pnr, f.status, f.total_price::float8 AS total_price, f.charged_price::float8 AS charged_price,
-                              f.currency, f.created_at, ${SEGMENTS_SUBQUERY}, ${LEAD_PASSENGER_SUBQUERY}
-                         FROM flight_bookings f
-                        WHERE f.id::text ILIKE $1 OR f.user_id::text ILIKE $1 OR f.pnr ILIKE $1
-                        ORDER BY f.created_at DESC LIMIT 500`
-                    : `SELECT f.id, f.user_id, f.pnr, f.status, f.total_price::float8 AS total_price, f.charged_price::float8 AS charged_price,
-                              f.currency, f.created_at, ${SEGMENTS_SUBQUERY}, ${LEAD_PASSENGER_SUBQUERY}
-                         FROM flight_bookings f
-                        ORDER BY f.created_at DESC LIMIT 500`,
-                ...(search ? [like] : []),
-            ).catch(() => []),
-        ]);
-
-        const merged = mergeAdminBookings(hotelRows, flightRows);
-
-        const total      = merged.length;
-        const totalPages = Math.ceil(total / PAGE_SIZE);
-        const bookings   = merged.slice(skip, skip + PAGE_SIZE);
-
-        return res.json({ bookings, total, page, totalPages });
     } catch (err) {
         next(err);
     }
@@ -999,70 +992,6 @@ export default router;
 //
 // Read-only on purpose. Refunding stays where it already is, at POST /stripe above, so there is
 // exactly one route in this service that moves money.
-
-/** GET /api/v2/admin/payments — one page of the payment table, filtered in the database. */
-router.get('/payments', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const q = paymentListQuery.parse(req.query);
-        res.json({ success: true, ...(await adminPaymentsService.list({
-            ...q,
-            from: q.from ? new Date(q.from) : undefined,
-            to:   q.to   ? new Date(q.to)   : undefined,
-        })) });
-    } catch (err) { next(err); }
-});
-
-/**
- * GET /api/v2/admin/payments/:paymentIntentId — every internal record of one payment.
- *
- * A list rather than an object: two records for one PaymentIntent is the double-write an
- * investigation is looking for, so the route reports it instead of choosing a winner.
- */
-router.get('/payments/:paymentIntentId', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const id = String(req.params.paymentIntentId ?? '').trim();
-        if (!id) throw new AppError(400, 'A payment intent id is required.', 'VALIDATION_ERROR');
-
-        const result = await adminPaymentsService.sources(id);
-        if (!result.sources.length) {
-            // Not an error. A PaymentIntent that exists in Stripe and nowhere here is the
-            // Unrecorded Reservation of ADR-0026 — the most important thing this page can say.
-            return res.status(404).json({
-                success: false,
-                error: 'NOT_RECORDED',
-                message: 'No internal record references this payment.',
-                paymentIntentId: id,
-            });
-        }
-        res.json({ success: true, ...result });
-    } catch (err) { next(err); }
-});
-
-/**
- * GET /api/v2/admin/payments/:paymentIntentId/evidence — everything knowable, with provenance.
- *
- * Every item says how it is known: verified with the provider just now, recorded from the
- * provider at the time, our own row, or looked for and not found. Nothing in the response
- * asserts that a service was delivered — see ADR-0003.
- */
-router.get('/payments/:paymentIntentId/evidence', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const id = String(req.params.paymentIntentId ?? '').trim();
-        if (!id) throw new AppError(400, 'A payment intent id is required.', 'VALIDATION_ERROR');
-
-        const pack = await paymentEvidenceService.gather(id);
-        // Who looked at a customer's payment evidence is itself auditable (§14), and a failure
-        // to write that line must not withhold the evidence from the person investigating.
-        await adminSettingsService.logAction({
-            action: 'payment_evidence_viewed',
-            adminId: (req as any).user?.id,
-            adminEmail: (req as any).user?.email,
-            targetId: id,
-        }).catch(() => undefined);
-
-        res.json({ success: true, ...pack });
-    } catch (err) { next(err); }
-});
 
 /**
  * GET /api/v2/admin/payment-webhooks — Stripe deliveries, newest first.
