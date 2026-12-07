@@ -44,8 +44,8 @@ const request = (extra: Record<string, unknown> = {}) => RecommendationsRequest.
 });
 // Candidate ids, in the order the service numbers them:
 //   c1 Dear Hotel, c2 Cheap Hotel (own) · c3 Aviasales fare ·
-//   c4 Booking.com, c5 Trip.com hotels, c6 Trip.com flights, c7 GetYourGuide (Travelpayouts) ·
-//   c8 ComfortPass (direct)
+//   c4 Booking.com, c5 Trip.com flights, c6 GetYourGuide (Travelpayouts) ·
+//   c7 ComfortPass (direct)
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -69,7 +69,7 @@ describe('recommend', () => {
         m.grok.mockResolvedValue([
             { id: 'c4', reason: 'More choice near Myeongdong.' },
             { id: 'c2', reason: 'Cheapest stay on the list.' },
-            { id: 'c7', reason: 'Day tours from the centre.' },
+            { id: 'c6', reason: 'Day tours from the centre.' },
         ]);
         const res = await recommend(request());
         expect(res.ranker).toBe('grok');
@@ -82,7 +82,7 @@ describe('recommend', () => {
     });
 
     it("passes a direct partner's referral link through without converting it", async () => {
-        m.grok.mockResolvedValue([{ id: 'c8', reason: 'Skip the queues at Manila.' }, { id: 'c2', reason: 'Cheapest stay.' }]);
+        m.grok.mockResolvedValue([{ id: 'c7', reason: 'Skip the queues at Manila.' }, { id: 'c2', reason: 'Cheapest stay.' }]);
         const res = await recommend(request());
         expect(res.picks[0]).toMatchObject({
             brand: 'ComfortPass', kind: 'airport_service', source: 'partner', sponsored: true,
@@ -105,7 +105,7 @@ describe('recommend', () => {
     });
 
     it('drops a Travelpayouts pick whose link did not convert', async () => {
-        m.grok.mockResolvedValue([{ id: 'c4', reason: 'a' }, { id: 'c2', reason: 'b' }, { id: 'c7', reason: 'c' }]);
+        m.grok.mockResolvedValue([{ id: 'c4', reason: 'a' }, { id: 'c2', reason: 'b' }, { id: 'c6', reason: 'c' }]);
         m.links.mockImplementation(async (urls: string[]) =>
             new Map(urls.filter(u => u.includes('booking.com')).map(u => [u, `aff:${u}`] as const)));
         const res = await recommend(request());
@@ -123,7 +123,7 @@ describe('recommend', () => {
     });
 
     it('keeps one CheapestGo pick when Grok chose only partners', async () => {
-        m.grok.mockResolvedValue([{ id: 'c4', reason: 'a' }, { id: 'c3', reason: 'b' }, { id: 'c7', reason: 'c' }]);
+        m.grok.mockResolvedValue([{ id: 'c4', reason: 'a' }, { id: 'c3', reason: 'b' }, { id: 'c6', reason: 'c' }]);
         const res = await recommend(request({ limit: 3 }));
         expect(res.picks.map(p => p.title)).toEqual(['Booking.com', '5J MNL → SEL', 'Dear Hotel']);
         expect(res.picks[2].reason).toBeNull();

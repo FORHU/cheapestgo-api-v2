@@ -42,30 +42,13 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
             return url.toString();
         },
     },
+    // No Trip.com hotel entry: its hotel list does not resolve a city *name* without Trip.com's
+    // numeric city id. Checked by eye on 2026-12-07: /hotels/list?searchWord=Seoul shows
+    // "0 properties found". A city-id lookup is out of scope (spec).
     {
         // Trip.com does not publish its URL parameters; these follow the URLs its own search
-        // produces. Its hotel list may not resolve a city *name* without Trip.com's numeric city
-        // id: if the by-eye check shows no hotels, this entry is removed (spec, out of scope).
-        key: 'trip_com_hotels',
-        brand: 'Trip.com',
-        kind: 'hotel',
-        network: 'travelpayouts',
-        buildUrl: (trip) => {
-            const url = new URL('https://www.trip.com/hotels/list');
-            url.searchParams.set('searchWord', trip.destination.city);
-            if (trip.checkIn && trip.checkOut) {
-                url.searchParams.set('checkIn', trip.checkIn);
-                url.searchParams.set('checkOut', trip.checkOut);
-            }
-            url.searchParams.set('adult', String(trip.adults));
-            url.searchParams.set('children', String(trip.children ?? 0));
-            url.searchParams.set('crn', '1');
-            url.searchParams.set('curr', trip.currency);
-            return url.toString();
-        },
-    },
-    {
-        // Unpriced: Travelpayouts has no Trip.com price API. Priced fares come from aviasales.ts.
+        // produces. Unpriced: Travelpayouts has no Trip.com price API. Priced fares come from
+        // aviasales.ts.
         key: 'trip_com_flights',
         brand: 'Trip.com',
         kind: 'flight',

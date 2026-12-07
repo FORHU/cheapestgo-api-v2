@@ -45,15 +45,6 @@ describe('PARTNER_CATALOGUE', () => {
         });
     });
 
-    it('builds a Trip.com hotel search for the city, dates, party and currency', () => {
-        const url = entry('trip_com_hotels').buildUrl(stay().trip)!;
-        expect(url.startsWith('https://www.trip.com/hotels/list?')).toBe(true);
-        expect(params(url)).toEqual({
-            searchWord: 'Seoul', checkIn: '2027-01-10', checkOut: '2027-01-17',
-            adult: '2', children: '1', crn: '1', curr: 'KRW',
-        });
-    });
-
     it('builds a Trip.com flight search for the route, dates and party', () => {
         const url = entry('trip_com_flights').buildUrl(flyAndStay().trip)!;
         expect(url.startsWith('https://www.trip.com/flights/showfarefirst?')).toBe(true);
@@ -96,7 +87,7 @@ describe('partnerCandidates', () => {
 
     it('keeps catalogue order and skips entries the trip cannot use', () => {
         expect(partnerCandidates(stay()).map(c => `${c.brand}:${c.kind}`))
-            .toEqual(['Booking.com:hotel', 'Trip.com:hotel', 'GetYourGuide:activity']);
+            .toEqual(['Booking.com:hotel', 'GetYourGuide:activity']);
     });
 
     it('marks ComfortPass as a direct partner', () => {
