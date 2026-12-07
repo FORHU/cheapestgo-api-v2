@@ -1,0 +1,224 @@
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import { prisma } from '@/lib/prisma';
+import { ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
+import { BOOKING_REFERENCE_PATTERN } from '@/lib/payments/bookingReference';
+
+const brands = ['CheapestGo', 'AirangGo', 'Unattributed'] as const;
+const group = z.object({
+    brand: z.enum(brands),
+    product: z.string(),
+    supplier: z.string(),
+    segment: z.string(),
+    currency: z.string(),
+});
+const isoDay = z.string().date();
+export const reportQuery = z
+    .object({
+        report: z.enum(['revenue', 'bookings', 'suppliers', 'commission', 'refunds', 'support']),
+        from: isoDay,
+        to: isoDay,
+        brand: z.enum(['All', ...brands]).default('All'),
+        target: z.coerce.number().int().min(1).max(2147483647).optional(),
+        asOf: z.string().datetime().optional(),
+        group: z
+            .string()
+            .max(2000)
+            .transform((input, ctx) => {
+                try {
+                    return group.parse(JSON.parse(input));
+                } catch {
+                    ctx.addIssue({ code: 'custom', message: 'Invalid report group' });
+                    return z.NEVER;
+                }
+            })
+            .optional(),
+        page: z.coerce.number().int().min(1).max(10000000).default(1),
+    })
+    .refine((q) => q.from <= q.to, 'The end date must be on or after the start date');
+type Query = z.infer<typeof reportQuery>;
+type Group = z.infer<typeof group>;
+type Summary = Group & { count: number; value: string | null; base: string | null };
+interface Evidence {
+    id: string;
+    source: string;
+    reference: string;
+    at: Date;
+    status: string;
+    value: string | null;
+    base: string | null;
+}
+
+// No implicit home brand for old records. Only the platform's own minted references encode one.
+const canonicalBrand = Prisma.sql`CASE lower(trim(raw_brand))
+    WHEN 'cheapestgo' THEN 'CheapestGo' WHEN 'airanggo' THEN 'AirangGo' WHEN 'geomeego' THEN 'AirangGo'
+    ELSE CASE WHEN nullif(trim(raw_brand),'') IS NULL AND brand_ref ~ ${BOOKING_REFERENCE_PATTERN.source}
+        THEN CASE left(brand_ref,2) WHEN 'GG' THEN 'AirangGo' ELSE 'CheapestGo' END ELSE 'Unattributed' END END`;
+
+// fx_rate is locked USD per unit of the charge currency. Other currency pairs
+// have no recorded conversion here and cannot contribute a margin.
+function grossMargin(
+    gross: Prisma.Sql,
+    cost: Prisma.Sql,
+    costUnit: Prisma.Sql,
+    chargeUnit: Prisma.Sql,
+    fx: Prisma.Sql,
+) {
+    return Prisma.sql`CASE WHEN ${cost}>0 THEN ${gross} - CASE
+        WHEN upper(${costUnit})=upper(${chargeUnit}) THEN ${cost}
+        WHEN upper(${costUnit})='USD' AND ${fx}>0 THEN round(${cost}/${fx},4) END END`;
+}
+
+// Sales and their source identities are shared by financial, operational and refund reports.
+// A session's original flight price is in the session currency. A hotel supplier price can
+// be in a different currency from the card charge even when both amounts are on one row.
+const sales = Prisma.sql`
+    SELECT b.id, 'bookings' AS source, b.booking_id AS reference, b.created_at AS at,
+        b.source_brand AS raw_brand, coalesce(b.booking_reference,b.booking_id) AS brand_ref,
+        'Hotel' AS product, b.provider AS vendor, lower(b.status) AS status,
+        upper(b.currency) AS unit, coalesce(b.charged_price,b.total_price) AS gross,
+        ${grossMargin(
+            Prisma.sql`coalesce(b.charged_price,b.total_price)`,
+            Prisma.sql`b.supplier_cost`,
+            Prisma.sql`b.provider_metadata->>'supplierCurrency'`,
+            Prisma.sql`b.currency`,
+            Prisma.sql`b.fx_rate`,
+        )} AS spread,
+        CASE WHEN jsonb_typeof(b.provider_metadata->'markupAmount')='number'
+            THEN (b.provider_metadata->>'markupAmount')::numeric END AS recorded_fee
+    FROM bookings b
+    UNION ALL SELECT f.id,'flight_bookings',coalesce(nullif(f.booking_reference,''),f.pnr),f.created_at,
+        f.source_brand,f.booking_reference,'Flight',f.provider,lower(f.status),upper(f.currency),
+        coalesce(f.charged_price,f.total_price),
+        ${grossMargin(
+            Prisma.sql`coalesce(f.charged_price,f.total_price)`,
+            Prisma.sql`f.supplier_cost`,
+            Prisma.sql`coalesce(s.currency,f.supplier_currency)`,
+            Prisma.sql`f.currency`,
+            Prisma.sql`f.fx_rate`,
+        )},
+        NULL::numeric
+    FROM flight_bookings f LEFT JOIN booking_sessions s ON s.id=f.session_id
+    UNION ALL SELECT g.id,'golf_bookings',g.reference,g.created_at,NULL,g.reference,'Golf',c.name,lower(g.status),
+        upper(g.currency),g.total,g.total-g.green_fee-g.extras_total,g.service_fee
+    FROM golf_bookings g JOIN golf_courses c ON c.id=g.course_id
+    UNION ALL SELECT u.id,'unified_bookings',coalesce(u.booking_reference,u.external_id,u.id::text),u.created_at,
+        u.source_brand,u.booking_reference,initcap(u.type::text),u.provider,lower(u.status),upper(u.currency),
+        u.total_price,CASE WHEN u.supplier_cost>0 THEN u.total_price-u.supplier_cost END,u.markup_amount
+    FROM unified_bookings u WHERE
+        NOT EXISTS (SELECT 1 FROM bookings b WHERE u.type='hotel' AND
+            (b.id=u.id OR b.booking_id IN (u.booking_reference,u.external_id) OR b.booking_reference=u.booking_reference))
+        AND NOT EXISTS (SELECT 1 FROM flight_bookings f WHERE u.type='flight' AND
+            (f.id=u.id OR f.booking_reference=u.booking_reference OR f.provider_order_id=u.external_id OR f.duffel_order_id=u.external_id))`;
+
+const attempts = Prisma.sql`
+    SELECT h.id,'hotel_bookings' AS source,h.booking_reference AS reference,h.created_at AS at,NULL::text AS raw_brand,
+        h.booking_reference AS brand_ref,'Hotel' AS product,h.provider AS vendor,lower(h.status) AS status
+    FROM hotel_bookings h WHERE NOT EXISTS (SELECT 1 FROM bookings b WHERE b.booking_id=h.booking_reference
+        OR b.booking_reference=h.booking_reference OR b.payment_intent_id=h.payment_intent_id)
+        AND NOT EXISTS (SELECT 1 FROM unified_bookings u WHERE u.type='hotel'
+            AND h.booking_reference IN (u.booking_reference,u.external_id))
+    UNION ALL SELECT s.id,'booking_sessions',coalesce(s.booking_reference,s.id::text),s.created_at,NULL,
+        s.booking_reference,'Flight',s.provider,lower(CASE WHEN s.status='failed' THEN 'failed' ELSE s.lifecycle_status END)
+    FROM booking_sessions s WHERE (s.lifecycle_status IN ('FAILED','NEEDS_REVIEW') OR s.status='failed')
+        AND NOT EXISTS (SELECT 1 FROM flight_bookings f WHERE f.session_id=s.id OR f.payment_intent_id=s.payment_intent_id)
+        AND NOT EXISTS (SELECT 1 FROM unified_bookings u WHERE u.type='flight' AND u.booking_reference=s.booking_reference)`;
+
+const refunds = Prisma.sql`
+    SELECT r.id,'staff_refunds' AS source,r.booking_reference AS reference,r.created_at AS at,
+        coalesce(b.source_brand,f.source_brand) AS raw_brand,r.booking_reference AS brand_ref,
+        CASE r.booking_source WHEN 'bookings' THEN 'Hotel' WHEN 'hotel_bookings' THEN 'Hotel'
+            WHEN 'flight_bookings' THEN 'Flight' WHEN 'booking_sessions' THEN 'Flight'
+            WHEN 'golf_bookings' THEN 'Golf' ELSE 'Unknown' END AS product,
+        '' AS supplier, r.status, 'Staff · '||r.status AS segment,upper(r.currency) AS currency,
+        r.amount_minor / CASE WHEN lower(r.currency) IN (${Prisma.join([...ZERO_DECIMAL_CURRENCIES])})
+            THEN 1.0 ELSE 100.0 END AS value, NULL::numeric AS base
+    FROM staff_refunds r LEFT JOIN LATERAL (SELECT source_brand FROM bookings b
+        WHERE (r.booking_source='bookings' AND r.booking_id=b.id)
+            OR (r.booking_source='hotel_bookings' AND b.payment_intent_id=r.payment_intent_id)
+        ORDER BY b.created_at,b.id LIMIT 1) b ON true
+        LEFT JOIN LATERAL (SELECT source_brand FROM flight_bookings f
+        WHERE (r.booking_source='flight_bookings' AND r.booking_id=f.id)
+            OR (r.booking_source='booking_sessions' AND f.payment_intent_id=r.payment_intent_id)
+        ORDER BY f.created_at,f.id LIMIT 1) f ON true
+    UNION ALL SELECT r.id,'refund_logs',r.booking_id,r.requested_at,coalesce(b.source_brand,f.source_brand),
+        coalesce(b.booking_reference,f.booking_reference,g.reference,r.booking_id),
+        CASE WHEN b.id IS NOT NULL THEN 'Hotel' WHEN f.id IS NOT NULL THEN 'Flight' WHEN g.id IS NOT NULL THEN 'Golf'
+            ELSE coalesce(initcap(substring(r.status_reason from '^\\[(hotel|flight|golf)\\]')),'Unknown') END,
+        '',r.status::text,'Policy · '||r.status::text,upper(r.currency),
+        CASE WHEN r.status IN ('approved','processed') THEN r.approved_amount ELSE r.requested_amount END,NULL
+    FROM refund_logs r LEFT JOIN bookings b ON b.booking_id=r.booking_id
+        LEFT JOIN flight_bookings f ON f.id::text=r.booking_id
+        LEFT JOIN golf_bookings g ON g.reference=r.booking_id OR g.id::text=r.booking_id
+    WHERE NOT EXISTS (SELECT 1 FROM staff_refunds s WHERE s.provider_ref=r.external_ref)`;
+
+function facts(q: Query, cutoff: Date) {
+    if (q.report === 'refunds') return Prisma.sql`
+        SELECT id,source,reference,at,raw_brand,brand_ref,product,supplier,status,currency,base,
+            CASE WHEN nullif(currency,'') IS NOT NULL THEN value END AS value,
+            segment || CASE WHEN nullif(currency,'') IS NULL OR value IS NULL
+                THEN ' · amount unavailable' ELSE '' END AS segment FROM (${refunds}) r`;
+    if (q.report === 'support')
+        return Prisma.sql`
+        SELECT c.id,'support_conversations' AS source,c.reference,c.created_at AS at,c.source_brand AS raw_brand,
+            NULL::text AS brand_ref,'Support' AS product,'' AS supplier,c.status,
+            CASE WHEN first_guest.at IS NULL THEN 'No customer message'
+                WHEN first_reply.at IS NULL AND c.status='resolved' THEN 'Closed without human reply'
+                WHEN ${q.target ?? null}::int IS NULL THEN CASE WHEN first_reply.at IS NULL THEN 'Awaiting reply' ELSE 'Answered' END
+                WHEN first_reply.at IS NULL THEN CASE WHEN ${cutoff} - first_guest.at > make_interval(mins=>${q.target ?? 0}::int)
+                    THEN 'Overdue' ELSE 'Within target · waiting' END
+                WHEN first_reply.at-first_guest.at <= make_interval(mins=>${q.target ?? 0}::int)
+                    THEN 'Met target' ELSE 'Late reply' END AS segment,
+            '' AS currency, extract(epoch FROM (first_reply.at-first_guest.at))/60 AS value,NULL::numeric AS base
+        FROM support_conversations c
+        LEFT JOIN LATERAL (SELECT min(created_at) AS at FROM support_messages WHERE conversation_id=c.id
+            AND sender_type='guest' AND created_at<=${cutoff}) first_guest ON true
+        LEFT JOIN LATERAL (SELECT min(created_at) AS at FROM support_messages WHERE conversation_id=c.id
+            AND sender_type='agent' AND created_at>=first_guest.at AND created_at<=${cutoff}) first_reply ON true`;
+    if (q.report === 'bookings' || q.report === 'suppliers')
+        return Prisma.sql`
+        SELECT id,source,reference,at,raw_brand,brand_ref,product,
+            ${q.report === 'suppliers' ? Prisma.sql`coalesce(nullif(vendor,''),'Unknown')` : Prisma.sql`''`} AS supplier,
+            status,coalesce(status,'Unknown') AS segment,'' AS currency,NULL::numeric AS value,NULL::numeric AS base
+        FROM (SELECT id,source,reference,at,raw_brand,brand_ref,product,vendor,status FROM (${sales}) s
+            UNION ALL ${attempts}) records`;
+    const recognized = Prisma.sql`status IN ('confirmed','ticketed','booked','awaiting_ticket')`;
+    if (q.report === 'revenue')
+        return Prisma.sql`
+        SELECT id,source,reference,at,raw_brand,brand_ref,product,'' AS supplier,status,
+            CASE WHEN nullif(unit,'') IS NULL THEN 'Booked sales · currency unavailable' ELSE 'Booked sales' END AS segment,
+            unit AS currency,CASE WHEN nullif(unit,'') IS NOT NULL THEN gross END AS value,NULL::numeric AS base
+        FROM (${sales}) s WHERE ${recognized}`;
+    return Prisma.sql`SELECT id,source,reference,at,raw_brand,brand_ref,product,'' AS supplier,status,
+        metric || CASE WHEN amount IS NULL OR nullif(unit,'') IS NULL THEN ' · unavailable' ELSE '' END AS segment,unit AS currency,
+        CASE WHEN nullif(unit,'') IS NOT NULL THEN amount END AS value,
+        CASE WHEN metric='Gross margin' AND amount IS NOT NULL AND nullif(unit,'') IS NOT NULL THEN gross END AS base
+        FROM (${sales}) s CROSS JOIN LATERAL (VALUES
+            ('Commission',coalesce(recorded_fee,spread)),('Gross margin',spread)) m(metric,amount)
+        WHERE ${recognized}`;
+}
+
+export async function readReport(q: Query) {
+    const from = new Date(q.from);
+    const through = new Date(Date.parse(q.to) + 86400000);
+    const asOf = new Date(Math.min(Date.now(), q.asOf ? Date.parse(q.asOf) : Infinity));
+    const records = Prisma.sql`WITH records AS (SELECT id,source,reference,at,${canonicalBrand} AS brand,
+        product,supplier,status,segment,coalesce(nullif(currency,''),'') AS currency,value,base FROM (${facts(q, asOf)}) f
+        WHERE at>=${from} AND at<${through} AND at<=${asOf})
+        SELECT * FROM records WHERE ${q.brand === 'All' ? Prisma.sql`true` : Prisma.sql`brand=${q.brand}`}`;
+    if (q.group) {
+        const g = q.group;
+        const rows = await prisma.$queryRaw<Evidence[]>`SELECT id,source,reference,at,status,value::text,base::text
+            FROM (${records}) filtered WHERE brand=${g.brand} AND product=${g.product} AND supplier=${g.supplier}
+            AND segment=${g.segment} AND currency=${g.currency} ORDER BY at DESC,source,id
+            LIMIT 26 OFFSET ${(q.page - 1) * 25}`;
+        return { items: rows.slice(0, 25), hasMore: rows.length > 25, asOf };
+    }
+    const aggregate = q.report === 'support' ? Prisma.sql`avg(value)` : Prisma.sql`sum(value)`;
+    const groups = await prisma.$queryRaw<
+        Summary[]
+    >`SELECT brand,product,supplier,segment,currency,count(*)::int AS count,
+        ${aggregate}::text AS value,sum(base)::text AS base FROM (${records}) filtered
+        GROUP BY brand,product,supplier,segment,currency ORDER BY brand,product,supplier,segment,currency`;
+    return { groups, asOf };
+}

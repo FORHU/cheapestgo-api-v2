@@ -10,6 +10,7 @@ import { approveRefund, executeRefund, refundRequestBody, refundView, requestRef
 import { hasPermission } from '@/lib/auth/permissions';
 import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 import { adminRevenueService } from '@/services/adminRevenue.service';
+import { readReport, reportQuery } from '@/repositories/managementReports.repository';
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
@@ -44,6 +45,12 @@ const hotels = new HotelsService();
 const flights = new FlightsService();
 
 router.use(requireAuth);
+
+router.get('/reports', requirePermission('reports.view'), async (req, res, next) => {
+    try {
+        res.set('Cache-Control', 'no-store').json(await readReport(reportQuery.parse(req.query)));
+    } catch (err) { next(err); }
+});
 
 const refundActor = (req: Request) => ({ adminId: req.user!.sub, actorRole: req.user!.role,
     adminEmail: req.user!.email, ip: req.ip, userAgent: req.get('user-agent') });
