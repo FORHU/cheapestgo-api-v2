@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const settle = vi.hoisted(() => vi.fn());
+const recordStaffRefund = vi.hoisted(() => vi.fn());
 const constructEvent = vi.hoisted(() => vi.fn());
 const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 
@@ -22,6 +23,7 @@ vi.mock('@/lib/flights/duffelTickets', () => ({ ticketNumbersFrom: vi.fn() }));
 vi.mock('@/lib/flights/duffel', () => ({ duffelHeaders: vi.fn() }));
 vi.mock('@/lib/email/flightConfirmation', () => ({ sendFlightConfirmationEmail: vi.fn() }));
 vi.mock('@/services/flightRefundFailure', () => ({ settleFailedFlightRefund: settle }));
+vi.mock('@/services/staffRefunds.service', () => ({ recordProviderRefund: recordStaffRefund }));
 
 import router from '@/routes/webhooks.route';
 
@@ -46,8 +48,9 @@ function fakeRes() {
 
 const refund = (status: string) => ({ id: 're_1', object: 'refund', status, payment_intent: 'pi_1', amount: 24620, currency: 'usd' });
 
-async function deliver(type: string, status: string) {
-    constructEvent.mockReturnValue({ id: `evt_${type}_${status}`, type, data: { object: refund(status) } });
+async function deliver(type: string, status: string, staffRefundId?: string) {
+    const object = staffRefundId ? { ...refund(status), metadata: { staffRefundId, attempt: '1' } } : refund(status);
+    constructEvent.mockReturnValue({ id: `evt_${type}_${status}`, type, data: { object } });
     const res = fakeRes();
     await stripeHandler()({ headers: { 'stripe-signature': 'sig' }, body: Buffer.from('{}') }, res);
     return res;
@@ -59,6 +62,13 @@ beforeEach(() => {
 });
 
 describe('POST /stripe — a refund failed after it was accepted', () => {
+    it.each(['refund.created', 'refund.updated', 'refund.failed', 'charge.refund.updated'])(
+        'handles staff %s through the refund ledger', async type => {
+            const response = await deliver(type, 'failed', 'staff-refund-117');
+            expect(response.statusCode).toBe(200);
+            expect(recordStaffRefund).toHaveBeenCalledWith(expect.objectContaining({ metadata: { staffRefundId: 'staff-refund-117', attempt: '1' } }));
+            expect(settle).not.toHaveBeenCalled();
+        });
     it('settles it on refund.failed', async () => {
         const res = await deliver('refund.failed', 'failed');
 

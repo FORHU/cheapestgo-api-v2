@@ -1,7 +1,7 @@
 ﻿import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { normaliseBooking, type AdminBookingType } from '@/lib/admin/normaliseBooking';
-import { ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
+import { formatStripeAmount, ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
 import { AppError } from '@/middleware/error.middleware';
 
 export const bookingSources = [
@@ -119,6 +119,19 @@ export async function bookingHistory(source: Source, id: string) {
     if (!booking) throw new AppError(404, 'Booking not found', 'NOT_FOUND');
     const { lifecycle_id: lifecycle, reference } = booking;
     const events: HistoryEvent[] = [];
+    const attemptSource = source === 'bookings' ? 'hotel_bookings' : source === 'flight_bookings' ? 'booking_sessions' : null;
+    const attempt = lifecycle && attemptSource ? Prisma.sql`OR (r.booking_source=${attemptSource} AND r.booking_id=${lifecycle}::uuid)` : Prisma.empty;
+    const refundEvents = await prisma.$queryRaw<{ at: Date; status: string; amount_minor: bigint; currency: string;
+        reason: string; actor: string; provider_ref: string | null; failure: string | null }[]>`
+        SELECT a.created_at AS at, a.new_value->>'status' AS status, r.amount_minor, r.currency, r.reason,
+            COALESCE(a.admin_email, a.actor_role) AS actor, a.details->>'providerReference' AS provider_ref,
+            a.details->>'failure' AS failure FROM staff_refunds r JOIN admin_audit_log a ON a.target_id=r.id::text
+        WHERE a.details->>'resourceType'='staff_refund' AND ((r.booking_source=${source} AND r.booking_id=${id}::uuid) ${attempt})`;
+    for (const event of refundEvents) {
+        events.push({ at: event.at, label: `Staff refund · ${event.status}`,
+            detail: [`${formatStripeAmount(Number(event.amount_minor), event.currency)} ${event.currency}`, event.reason,
+                event.actor, event.provider_ref, event.failure].filter(Boolean).join(' · ') });
+    }
     if (lifecycle) {
         const hotel = source === 'bookings' || source === 'hotel_bookings';
         const table = hotel

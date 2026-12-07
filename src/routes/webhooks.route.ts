@@ -410,10 +410,15 @@ router.post(
                 // `refund_failed` and tells the team (BUG-1, sandbox run 2026-11-11). Older API
                 // versions send only `charge.refund.updated`, so a failed one there counts too.
                 // Thrown errors are not swallowed: a 500 makes Stripe deliver it again.
+                case 'refund.created':
+                case 'refund.updated':
                 case 'refund.failed':
                 case 'charge.refund.updated': {
                     const refund = event.data.object as Stripe.Refund;
-                    if (refund.status === 'failed') {
+                    if (refund.metadata?.staffRefundId) {
+                        const { recordProviderRefund } = await import('@/services/staffRefunds.service');
+                        await recordProviderRefund(refund);
+                    } else if (refund.status === 'failed') {
                         const { settleFailedFlightRefund } = await import('@/services/flightRefundFailure');
                         const out = await settleFailedFlightRefund(refund);
                         logger.warn('[webhooks/stripe] Refund failed after it was accepted', { refundId: refund.id, ...out });
@@ -423,17 +428,13 @@ router.post(
 
                 case 'charge.refunded': {
                     const charge = event.data.object as Stripe.Charge;
-                    if (charge.payment_intent) {
-                        await (prisma as any).bookings.updateMany({
-                            where: { payment_intent_id: charge.payment_intent as string },
-                            data: { status: 'refunded', updated_at: new Date() },
-                        }).catch(() =>
-                            prisma.$executeRaw`
-                                UPDATE bookings
-                                SET status = 'refunded', updated_at = NOW()
-                                WHERE payment_intent_id = ${charge.payment_intent as string}
-                            `
-                        );
+                    const intent = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id;
+                    if (charge.refunded && intent) {
+                        // Discretionary refunds affect the payment only. The charge-level event
+                        // can arrive before the refund is final, and never cancels the supplier.
+                        await prisma.$executeRaw`UPDATE bookings SET status='refunded', updated_at=NOW()
+                            WHERE payment_intent_id=${intent} AND NOT EXISTS (
+                                SELECT 1 FROM staff_refunds WHERE payment_intent_id=${intent} AND attempt > 0)`;
                     }
                     logger.info('[webhooks/stripe] Charge refunded', { chargeId: charge.id });
                     break;
