@@ -1159,6 +1159,14 @@ export class HotelsService {
             };
         }
         const stripeFee = extractStripeFee(capture.intent);
+        // Keep the supplier's currency and the markup actually quoted on this charge together.
+        // The card and the supplier can settle in different currencies.
+        const markup = pi.metadata?.markupAmount?.trim();
+        const reportAmounts = {
+            ...(booking.price?.currency ? { supplierCurrency: booking.price.currency } : {}),
+            ...(markup && Number.isFinite(Number(markup)) && pi.currency?.toUpperCase() === storedCurrency
+                ? { markupAmount: Number(markup) } : {}),
+        };
         if (paidReference && claimed) {
             await this.lifecycle.confirmed(paidReference, params.paymentIntentId, supplierRef, actor);
         }
@@ -1193,7 +1201,7 @@ export class HotelsService {
                     // The recorded fee rides along rather than being threaded through a
                     // second write: a booking that exists must never be jeopardised by a
                     // reporting figure, and every field of it is optional for that reason.
-                    provider_metadata: { supplierRef, hotelCode, clientReference, ...stripeFee, ...(params.board ? { board: params.board } : {}), ...(params.holderPhone ? { holderPhone: params.holderPhone } : {}) },
+                    provider_metadata: { supplierRef, hotelCode, clientReference, ...stripeFee, ...reportAmounts, ...(params.board ? { board: params.board } : {}), ...(params.holderPhone ? { holderPhone: params.holderPhone } : {}) },
                     payment_intent_id: params.paymentIntentId,
                     supplier_cost:     tgxPrice,
                     charged_price:     totalPrice,
