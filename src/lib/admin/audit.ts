@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { prisma } from '@/lib/prisma';
+import type { Prisma } from '@prisma/client';
 
 /**
  * Every privileged action, written down. The one writer (#118) — `adminSettingsService.logAction`
@@ -10,8 +11,8 @@ import { prisma } from '@/lib/prisma';
  * database that is down, which is exactly when an action is most likely to be worth recording.
  * The `admin_audit_log` row is what a console can query and filter afterwards.
  *
- * Safe to call fire-and-forget: it never throws, because an action must not fail because its
- * audit row did.
+ * Standalone callers record failures to stdout. Passing a transaction couples the audit row
+ * to the action so a failed audit write also rolls back the change.
  */
 
 export interface AuditEvent {
@@ -32,12 +33,12 @@ export interface AuditEvent {
     newValue?:      unknown;
 }
 
-export async function logAdminAction(event: AuditEvent): Promise<void> {
+export async function logAdminAction(event: AuditEvent, transaction?: Prisma.TransactionClient): Promise<void> {
     const correlationId = event.correlationId ?? randomUUID();
 
     console.log(JSON.stringify({ _event: 'admin_action', ...event, correlationId, timestamp: new Date().toISOString() }));
 
-    await prisma.admin_audit_log.create({
+    await (transaction ?? prisma).admin_audit_log.create({
         data: {
             action:         event.action,
             admin_id:       event.adminId ?? null,
@@ -52,5 +53,8 @@ export async function logAdminAction(event: AuditEvent): Promise<void> {
             previous_value: (event.previousValue ?? null) as any,
             new_value:      (event.newValue ?? null) as any,
         },
-    }).catch((err: any) => console.error('[audit] could not write admin_audit_log:', err?.message));
+    }).catch((err: Error) => {
+        if (transaction) throw err;
+        console.error('[audit] could not write admin_audit_log:', err.message);
+    });
 }

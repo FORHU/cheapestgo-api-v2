@@ -17,7 +17,8 @@
  * widened underneath (ADR-0041).
  */
 
-export const STAFF_ROLES = ['admin', 'support_agent', 'support_manager'] as const;
+export const SUPPORT_DESK_ROLES = ['admin', 'support_agent', 'support_manager'] as const;
+export const STAFF_ROLES = [...SUPPORT_DESK_ROLES, 'finance_manager', 'operations_manager'] as const;
 export const ROLES = ['user', ...STAFF_ROLES] as const;
 
 export type Role = (typeof ROLES)[number];
@@ -41,5 +42,7 @@ export function roleLabel(role: Role | null | undefined): string {
     if (role === 'admin') return 'Administrator';
     if (role === 'support_manager') return 'Support Manager';
     if (role === 'support_agent') return 'Support Agent';
+    if (role === 'finance_manager') return 'Finance Manager';
+    if (role === 'operations_manager') return 'Operations Manager';
     return 'Standard User';
 }

@@ -13,6 +13,7 @@ import {
     type InboxFilter,
 } from '@/repositories/support.repository';
 import { urgencyFromRank, isUrgency } from '@/lib/support/urgency';
+import { canReadDepartmentConversation } from '@/lib/support/departments';
 
 /**
  * A Note is written in the same box an Agent answers in, so it gets the same room — the
@@ -235,14 +236,17 @@ export class SupportService {
 
     /** A chat as an Agent sees it: the transcript, plus who it belongs to. */
     async getForAgent(actor: SupportActor, conversationId: string) {
-        await this.assertCanAnswer(actor);
+        const deskStaff = actor.role === 'admin' || await this.repo.canAnswerSupport(actor.id);
+        if (!deskStaff && !await canReadDepartmentConversation(actor.role, conversationId)) {
+            throw new AppError(403, 'You cannot read this conversation.', 'FORBIDDEN');
+        }
         const row = await this.repo.findForStaff(conversationId);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
         const messages = await this.repo.listMessages(row.id);
         return {
             conversation: { ...toPublicConversation(row), assignedAdminId: row.assigned_admin_id, assignedAdminName: row.assigned_admin_name },
             messages:     await this.withAttachments(messages),
-            canWrite:     canWriteIn(actor, row.assigned_admin_id),
+            canWrite:     deskStaff && canWriteIn(actor, row.assigned_admin_id),
         };
     }
 
@@ -391,17 +395,16 @@ export class SupportService {
         const attachment = await this.repo.findAttachment(attachmentId);
         if (!attachment) throw new AppError(404, 'Attachment not found.', 'NOT_FOUND');
 
-        if (attachment.bytesDeleted) {
-            throw new AppError(410, 'That file has passed its retention window and is no longer stored.', 'GONE');
-        }
-
         const conversation = await this.repo.findById(attachment.conversationId);
         if (!conversation) throw new AppError(404, 'Attachment not found.', 'NOT_FOUND');
 
         const isOwner = conversation.user_id === actor.id;
         const isStaff = await this.repo.canAnswerSupport(actor.id);
         // Not 403: telling a stranger that an attachment exists is itself a disclosure.
-        if (!isOwner && !isStaff) throw new AppError(404, 'Attachment not found.', 'NOT_FOUND');
+        if (!isOwner && !isStaff && !(attachment.messageId && await canReadDepartmentConversation(actor.role, conversation.id))) {
+            throw new AppError(404, 'Attachment not found.', 'NOT_FOUND');
+        }
+        if (attachment.bytesDeleted) throw new AppError(410, 'That file has passed its retention window and is no longer stored.', 'GONE');
 
         return signedUrlFor(attachment.storageKey, attachment.fileName);
     }

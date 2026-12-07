@@ -12,7 +12,7 @@
  *   can no longer open, and nothing here can restore it.
  */
 
-import { isRole, type Role } from '@/lib/auth/roles';
+import { isRole, ROLES, type Role } from '@/lib/auth/roles';
 
 export interface RoleChangeInput {
     actorId:  string;
@@ -29,7 +29,7 @@ export function validateRoleChange({ actorId, targetId, newRole }: RoleChangeInp
         return { ok: false, error: 'Missing or invalid userId' };
     }
     if (!isRole(newRole)) {
-        return { ok: false, error: 'Invalid role. Must be "user", "admin", "support_agent" or "support_manager".' };
+        return { ok: false, error: `Invalid role. Choose one of ${ROLES.join(', ')}.` };
     }
     if (targetId === actorId && newRole !== 'admin') {
         return { ok: false, error: 'Cannot demote yourself' };
