@@ -11,7 +11,7 @@
  * declares is one the server actually meets.
  */
 
-export type AdminBookingType = 'hotel' | 'flight';
+export type AdminBookingType = 'hotel' | 'flight' | 'golf';
 
 export interface AdminBooking {
     id: string;
@@ -61,6 +61,7 @@ export function dateRange(from?: string | Date | null, to?: string | Date | null
  * the one thing the column exists to answer.
  */
 function summaryOf(row: any, type: AdminBookingType): string {
+    if (type === 'golf') return row.course_name || 'Golf booking';
     if (type === 'hotel') {
         const stay = dateRange(row.check_in, row.check_out);
         // Falls back to the room, then to a plain label, so the cell is never blank — an
@@ -121,7 +122,7 @@ export function normaliseBooking(row: any, type: AdminBookingType): AdminBooking
         totalAmount: toAmount(row.charged_price ?? row.total_price),
         currency:    row.currency ?? 'PHP',
         createdAt:   row.created_at,
-        reference:   row.booking_id ?? row.pnr ?? undefined,
+        reference:   row.reference ?? row.booking_id ?? row.pnr ?? undefined,
         summary:     summaryOf(row, type),
         customerName: customerNameOf(row, type),
     };
