@@ -1169,6 +1169,32 @@ model support_assignment_events {
   @@index([conversation_id, created_at], map: "idx_support_assignment_events_conversation")
 }
 
+model staff_refunds {
+  id                 String    @id @db.Uuid
+  booking_id         String    @db.Uuid
+  booking_source     String
+  booking_reference  String
+  conversation_id    String?   @db.Uuid
+  payment_intent_id  String
+  amount_minor       BigInt
+  currency           String
+  reason             String
+  requested_by       String    @db.Uuid
+  approved_by        String?   @db.Uuid
+  executed_by        String?   @db.Uuid
+  status             String    @default("requested")
+  attempt            Int       @default(0)
+  attempt_started_at DateTime? @db.Timestamptz(6)
+  provider_ref       String?   @unique
+  failure_reason     String?
+  updated_at         DateTime  @default(now()) @db.Timestamptz(6)
+  created_at         DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([payment_intent_id], map: "staff_refunds_payment")
+  @@index([booking_source, booking_id], map: "staff_refunds_booking")
+  @@index([status, created_at, id], map: "staff_refunds_queue")
+}
+
 model support_conversation_bookings {
   conversation_id       String                @db.Uuid
   booking_reference     String

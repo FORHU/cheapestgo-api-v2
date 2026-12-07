@@ -6,6 +6,9 @@ import { requireAuth, requireRole, requirePermission } from '@/middleware/auth.m
 import { adminContentService } from '@/services/adminContent.service';
 import { adminSettingsService } from '@/services/adminSettings.service';
 import { adminStripeService } from '@/services/adminStripe.service';
+import { approveRefund, executeRefund, refundRequestBody, refundView, requestRefund } from '@/services/staffRefunds.service';
+import { hasPermission } from '@/lib/auth/permissions';
+import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 import { adminRevenueService } from '@/services/adminRevenue.service';
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
@@ -41,6 +44,51 @@ const hotels = new HotelsService();
 const flights = new FlightsService();
 
 router.use(requireAuth);
+
+const refundActor = (req: Request) => ({ adminId: req.user!.sub, actorRole: req.user!.role,
+    adminEmail: req.user!.email, ip: req.ip, userAgent: req.get('user-agent') });
+const financeRole = async (req: Request) => ['admin', 'finance_manager'].includes(req.user!.role);
+const approvePermission = requirePermission('payments.refund.approve', financeRole);
+const executePermission = requirePermission('payments.refund.execute', financeRole);
+
+router.post('/refunds', requirePermission('payments.refund.request'), async (req, res, next) => {
+    try {
+        const input = refundRequestBody.parse(req.body);
+        const permission = 'conversationId' in input.target ? 'support.conversations.reply' : 'bookings.view';
+        if (!(await hasPermission(req.user!.role, permission))) throw new AppError(403, 'Forbidden', 'FORBIDDEN');
+        res.json(await requestRefund(input, refundActor(req)));
+    } catch (err) {
+        if (err instanceof AppError && err.statusCode === 403) {
+            await logPermissionRefusal(req.user!, 'payments.refund.request', req.originalUrl, 'resource');
+        }
+        next(err);
+    }
+});
+
+router.get('/refunds', approvePermission, async (req, res, next) => {
+    try {
+        const { status, page } = z.object({
+            status: z.enum(['requested', 'approved', 'processing', 'pending', 'failed', 'complete']).default('requested'),
+            page: z.coerce.number().int().min(1).max(1000000).default(1),
+        }).parse(req.query);
+        const rows = await prisma.staff_refunds.findMany({ where: { status },
+            orderBy: [{ created_at: 'asc' }, { id: 'asc' }], skip: (page - 1) * 25, take: 26 });
+        res.set('Cache-Control', 'no-store').json({ items: rows.slice(0, 25).map(refundView), hasMore: rows.length > 25 });
+    } catch (err) { next(err); }
+});
+
+router.post('/refunds/:id/approve', approvePermission, async (req, res, next) => {
+    try {
+        res.json(await approveRefund(z.string().uuid().parse(req.params.id), refundActor(req)));
+    } catch (err) { next(err); }
+});
+
+router.post('/refunds/:id/execute', executePermission, async (req, res, next) => {
+    try {
+        const { attempt } = z.object({ attempt: z.number().int().nonnegative() }).strict().parse(req.body);
+        res.json(await executeRefund(z.string().uuid().parse(req.params.id), attempt, refundActor(req)));
+    } catch (err) { next(err); }
+});
 
 router.get('/bookings', requirePermission('bookings.view'), async (req, res, next) => {
     try {
@@ -172,9 +220,7 @@ router.delete('/staff/:userId/sessions/:sessionId', requirePermission('staff.man
 /**
  * What the team sends to cancel on a customer's behalf.
  *
- * `refundInFull` is the override from ADR-0004: it returns the whole charge regardless of the
- * recorded terms. It defaults to false, so the policy binds the team exactly as it binds the
- * customer, and giving back more is something somebody has to ask for.
+ * Older clients can send refundInFull. A discretionary balance now requires an approved refund.
  */
 const adminCancelBody = z.object({
     refundInFull:   z.boolean().optional().default(false),
@@ -815,46 +861,21 @@ router.post('/run-cron', requirePermission('system_settings.manage'), async (req
 
 /**
  * GET  /api/v2/admin/stripe          what the processor holds and has done lately
- * POST /api/v2/admin/stripe          { bookingId, reason? } — refund that booking in full
- *
- * Ported from v1 (C5). The refund is the one action in the back office that moves money out, so
- * it is logged with the admin who asked for it, and an already-refunded charge is reported
- * rather than refunded again.
+ * POST /api/v2/admin/stripe directs legacy clients to the approval workflow.
  */
 router.get('/stripe', requirePermission('payments.view'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, ...(await adminStripeService.overview()) }); }
     catch (err) { next(err); }
 });
 
-router.post('/stripe', requirePermission('payments.refund.approve'), async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const bookingId = String(req.body?.bookingId ?? '');
-        const reason = req.body?.reason === 'duplicate' || req.body?.reason === 'fraudulent'
-            ? req.body.reason
-            : 'requested_by_customer';
-
-        const result = await adminStripeService.refundBooking(bookingId, reason, { id: req.user?.sub, email: req.user?.email });
-        await adminSettingsService.logAction({
-            action: result.alreadyRefunded ? 'refund_skipped_already_refunded' : 'refund_booking',
-            adminId: req.user?.sub,
-            adminEmail: req.user?.email,
-            targetId: bookingId,
-            details: result as Record<string, unknown>,
-        });
-
-        res.json({ success: true, ...result });
-    } catch (err) { next(err); }
+router.post('/stripe', executePermission, (_req, res) => {
+    res.status(409).json({ error: 'REFUND_REQUEST_REQUIRED', message: 'Create a refund request and execute its approved ID.' });
 });
 
 // ─── Cancellations: the team on the customer's own path ───────────────────────
 //
 // ADR-0004. These call the same service method the traveller's own Cancel button calls, with an
-// `admin` on it. The policy engine, the supplier call, the refund and the lifecycle are therefore
-// the same code for both, and the only recorded differences are who asked and whether they
-// deliberately returned more than the recorded terms allow.
-//
-// Not to be confused with `POST /stripe` above, which moves money and nothing else, has no button,
-// and exists for the case where the booking record itself is too broken for this path to run.
+// `admin` on it. Discretionary refunds above the cancellation terms use the refund queue.
 
 /**
  * GET /api/v2/admin/bookings/hotel/:reference/cancel-preview — what cancelling would return.
@@ -883,6 +904,8 @@ router.post('/bookings/hotel/:reference/cancel', requirePermission('bookings.can
         if (!reference) throw new AppError(400, 'A booking reference is required.', 'VALIDATION_ERROR');
         const body = adminCancelBody.parse(req.body ?? {});
 
+        if (body.refundInFull) throw new AppError(409,
+            'Cancel under the booking terms, then request any additional refund through the refund queue.', 'REFUND_REQUEST_REQUIRED');
         const result = await hotels.cancelBooking({
             bookingRef: reference,
             // Ignored while `admin` is set: the service takes the refund's owner from the booking.
@@ -890,13 +913,12 @@ router.post('/bookings/hotel/:reference/cancel', requirePermission('bookings.can
             admin: {
                 id:           req.user?.sub ?? '',
                 email:        req.user?.email ?? 'unknown admin',
-                refundInFull: body.refundInFull,
                 reason:       body.reason,
             },
         });
 
         await adminSettingsService.logAction({
-            action:     body.refundInFull ? 'hotel_cancel_refund_override' : 'hotel_cancel',
+            action:     'hotel_cancel',
             adminId:    req.user?.sub,
             adminEmail: req.user?.email,
             targetId:   reference,
@@ -990,8 +1012,7 @@ export default router;
 // own a product. See ADR-0003, and `Payment` in CONTEXT.md for why the grain is the PaymentIntent
 // and not the booking.
 //
-// Read-only on purpose. Refunding stays where it already is, at POST /stripe above, so there is
-// exactly one route in this service that moves money.
+// Staff refund execution lives in the approval workflow above.
 
 /**
  * GET /api/v2/admin/payment-webhooks — Stripe deliveries, newest first.
