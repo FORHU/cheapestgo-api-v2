@@ -139,7 +139,7 @@ router.get('/conversations/:id', async (req: Request, res: Response, next: NextF
 });
 
 /** An Agent's own attachment — a receipt, a voucher, a form for the customer to sign. */
-router.post('/conversations/:id/attachments', upload.single('file'), async (req: Request, res: Response, next: NextFunction) => {
+router.post('/conversations/:id/attachments', requirePermission('support.conversations.reply'), upload.single('file'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         if (!attachmentsConfigured()) {
             throw new AppError(503, 'Attachments are not available right now.', 'SUPPORT_ATTACHMENTS_OFF');
@@ -165,7 +165,7 @@ router.get('/attachments/:id', async (req: Request, res: Response, next: NextFun
     } catch (err) { next(err); }
 });
 
-router.post('/conversations/:id/messages', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/conversations/:id/messages', requirePermission('support.conversations.reply'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id }   = z.object({ id: z.string().uuid() }).parse(req.params);
         const { body, attachmentIds } = z.object({

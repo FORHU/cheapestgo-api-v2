@@ -63,6 +63,17 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('department escalatio
             body: body === undefined ? undefined : JSON.stringify(body) });
     }
 
+    it('lets the default Admin inspect an inbox thread without sending a reply or uploading a reply attachment', async () => {
+        const admin = await account('admin');
+        const customer = await account('user');
+        const chat = await prisma.support_conversations.create({ data: { user_id: customer.id, status: 'waiting_human' } });
+        chats.push(chat.id);
+        const thread = `/admin/support/conversations/${chat.id}`;
+        expect((await data<{ canWrite: boolean }>(request(thread, admin.cookie))).canWrite).toBe(false);
+        expect((await request(thread + '/messages', admin.cookie, { body: 'Reply' })).status).toBe(403);
+        expect((await request(thread + '/attachments', admin.cookie, {})).status).toBe(403);
+    });
+
     it('routes private handoffs to each department, records transitions once and preserves the customer conversation', async () => {
         const [agent, manager, finance, ops, customer, admin] = await Promise.all(
             ['support_agent', 'support_manager', 'finance_manager', 'operations_manager', 'user', 'admin'].map(account));

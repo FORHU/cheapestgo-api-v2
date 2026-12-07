@@ -14,6 +14,7 @@ import {
 } from '@/repositories/support.repository';
 import { urgencyFromRank, isUrgency } from '@/lib/support/urgency';
 import { canReadDepartmentConversation } from '@/lib/support/departments';
+import { hasPermission } from '@/lib/auth/permissions';
 
 /**
  * A Note is written in the same box an Agent answers in, so it gets the same room — the
@@ -246,7 +247,7 @@ export class SupportService {
         return {
             conversation: { ...toPublicConversation(row), assignedAdminId: row.assigned_admin_id, assignedAdminName: row.assigned_admin_name },
             messages:     await this.withAttachments(messages),
-            canWrite:     deskStaff && canWriteIn(actor, row.assigned_admin_id),
+            canWrite:     deskStaff && canWriteIn(actor, row.assigned_admin_id) && await hasPermission(actor.role, 'support.conversations.reply'),
         };
     }
 

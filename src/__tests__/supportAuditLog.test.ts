@@ -21,7 +21,9 @@ vi.mock('@/lib/redis', () => ({ redis: { get: vi.fn(async () => null) } }));
 const roleOf = vi.hoisted(() => new Map<string, string>([['admin-1', 'admin'], ['agent-1', 'support_agent'], ['manager-1', 'support_manager']]));
 vi.mock('@/lib/auth/permissions', async importOriginal => ({
     ...await importOriginal<typeof import('@/lib/auth/permissions')>(),
-    hasPermission: (role: string, permission: string) => role === 'support_manager' && permission === 'support.conversations.assign',
+    hasPermission: (role: string, permission: string) =>
+        (role === 'support_manager' && permission === 'support.conversations.assign') ||
+        (role === 'support_agent' && permission === 'support.conversations.reply'),
 }));
 vi.mock('@/lib/prisma', () => ({
     prisma: { staff_sessions: { findFirst: async () => ({ id: 'session' }) }, users: { findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>

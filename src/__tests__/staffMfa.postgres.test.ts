@@ -119,9 +119,12 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
             const mine = await request('GET', '/admin/support/conversations?filter=mine', agentCookie);
             expect(await mine.json()).toMatchObject({ data: expect.arrayContaining([expect.objectContaining({ id: chat.id, assignedAdminName: agent.email })]) });
             expect(await (await request('GET', base, adminCookie)).json()).toMatchObject({ data: { conversation: { assignedAdminName: agent.email } } });
-            expect((await give(managerCookie, admin.id)).status).toBe(200);
+            expect((await give(managerCookie, admin.id)).status).toBe(400);
+            const colleague = await account('support_agent');
+            const { cookie: colleagueCookie } = await enroll(colleague.email);
+            expect((await give(managerCookie, colleague.id)).status).toBe(200);
             expect((await request('POST', `${base}/return`, agentCookie)).status).toBe(403);
-            expect((await request('POST', `${base}/return`, adminCookie)).status).toBe(200);
+            expect((await request('POST', `${base}/return`, colleagueCookie)).status).toBe(200);
             expect(await (await request('GET', base, agentCookie)).json()).toMatchObject({ data: { conversation: { assignedAdminId: null } } });
             expect((await request('POST', '/auth/logout', managerCookie)).status).toBe(200);
             expect((await request('GET', '/admin/support/agents', managerCookie)).status).toBe(401);
