@@ -9,6 +9,7 @@ import { sessionTokens } from '@/lib/auth/staffSessions';
 import { errorMiddleware } from '@/middleware/error.middleware';
 import { recordProviderRefund } from '@/services/staffRefunds.service';
 import admin from '@/routes/admin.route';
+import audit from '@/routes/admin-audit.route';
 
 vi.mock('@/lib/prisma', async () => {
     const { PrismaClient } = await import('@prisma/client');
@@ -28,7 +29,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff refund HTTP wo
     const ids = { payment: `pi_${randomUUID()}`, refund: randomUUID(), reference: `AIR-${randomUUID()}` };
     const users: string[] = [];
     let booking: string, chat: string, server: Server, origin: string;
-    let agent: string, other: string, finance: string, administrator: string;
+    let agent: string, other: string, finance: string, administrator: string, administratorId: string;
     const reason = 'Return the unused seat fee';
     async function account(role: string) {
         const user = await prisma.users.create({ data: { role, email: `${randomUUID()}@example.test` } });
@@ -61,6 +62,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff refund HTTP wo
             ['support_agent', 'support_agent', 'finance_manager', 'admin'].map(account),
         );
         [agent, other, finance, administrator] = [a.cookie, b.cookie, f.cookie, ad.cookie];
+        administratorId = ad.id;
         const customer = await prisma.users.create({ data: { email: `${randomUUID()}@example.test` } });
         users.push(customer.id);
         booking = (
@@ -88,6 +90,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff refund HTTP wo
         });
         const app = express();
         app.use(express.json(), cookieParser());
+        app.use('/admin/audit-logs', audit);
         app.use('/admin', admin);
         app.use(errorMiddleware);
         await new Promise<void>((done) => {
@@ -124,13 +127,14 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff refund HTTP wo
         expect((await call(base, agent, { ...requestBody(), amount: '40.01' })).status).toBe(409);
         expect((await call(base, agent, { ...requestBody(), currency: 'EUR' })).status).toBe(409);
         expect(provider.create).not.toHaveBeenCalled();
-        await vi.waitFor(async () =>
-            expect(
-                await prisma.admin_audit_log.count({
-                    where: { action: 'permission_refused', target_id: refundPath + '/approve' },
-                }),
-            ).toBeGreaterThan(0),
-        );
+        await vi.waitFor(async () => {
+            const refusals = await call(`/admin/audit-logs?resource=${ids.refund}&action=permission_refused`, administrator);
+            expect(await refusals.json()).toMatchObject({ items: expect.arrayContaining([
+                expect.objectContaining({ targetId: refundPath + '/approve', details: {
+                    permission: 'payments.refund.approve', reason: 'permission', role: 'support_agent',
+                } }),
+            ]) });
+        });
     });
 
     it('persists one partial refund for duplicate requests and executes only after a single approval', async () => {
@@ -187,6 +191,18 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff refund HTTP wo
             ['refund_pending', 'stripe', reason],
             ['refund_complete', 'stripe', reason],
         ]);
+        const from = logs[0].created_at.toISOString().slice(0, 10);
+        const to = logs[logs.length - 1].created_at.toISOString().slice(0, 10);
+        const search = `resource=${booking}&action=refund_execution_started&from=${from}&to=${to}`;
+        const list = await call(`/admin/audit-logs?${search}`, administrator);
+        const report = await call(`/admin/audit-logs/export?${search}`, administrator);
+        const { items } = await list.json() as { items: unknown[] };
+        expect(items).toEqual([expect.objectContaining({
+            actorRole: 'admin', adminId: administratorId, targetId: ids.refund, reason,
+            previousValue: { status: 'approved' }, newValue: { status: 'processing' },
+        })]);
+        expect(await report.json()).toEqual(items);
+        expect((await call(`/admin/audit-logs/export?${search}`, agent)).status).toBe(403);
     });
 
     it('retries an uncertain response with the same key and a confirmed failure with a new attempt', async () => {
