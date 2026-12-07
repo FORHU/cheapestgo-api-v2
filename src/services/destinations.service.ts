@@ -6,6 +6,7 @@ import { DestinationsRepository } from '@/repositories/destinations.repository';
 import { matchCityEndonym } from '@/lib/cityEndonyms';
 import { logger } from '@/lib/logger';
 import { prisma } from '@/lib/prisma';
+import { MOCK_HOTELS } from '@/lib/hotels/providers/mock/catalog';
 import { redis } from '@/lib/redis';
 
 /**
@@ -26,9 +27,7 @@ export type DestinationRung = 'country' | 'province' | 'city' | 'district' | 'po
 
 export interface AutocompleteResult {
     /**
-     * `hotel` is a named property rather than a place, and the clients already expect it:
-     * app-v2's `destination-input.tsx` routes one straight to `/property/{id}` instead of
-     * searching, which is the right answer when somebody has typed the hotel's name.
+     * `hotel` carries the catalogue ID that clients submit with the guest's dates and party.
      *
      * Deliberately NOT `poi`. A landmark or an airport comes back from Mapbox with `rung: 'poi'`
      * and its coordinates, which is everything the search needs, but it is typed `city` here —
@@ -88,7 +87,7 @@ const _inflight = new Map<string, Promise<AutocompleteResult[]>>();
  * genuinely differ.
  */
 function cacheKey(query: string, locale?: string): string {
-    return `${locale ?? 'en'}|${query.toLowerCase().trim().replace(/\s+/g, ' ')}`;
+    return `${config.HOTEL_PROVIDER ?? 'travelgatex'}|${locale ?? 'en'}|${query.toLowerCase().trim().replace(/\s+/g, ' ')}`;
 }
 
 function l1Get(key: string): AutocompleteResult[] | undefined {
@@ -119,7 +118,7 @@ function l1Set(key: string, data: AutocompleteResult[]): void {
     }
 }
 
-const redisKey = (key: string) => `dest:ac:${key}`;
+const redisKey = (key: string) => `dest:ac:v2:${key}`;
 
 async function l2Get(key: string): Promise<AutocompleteResult[] | null> {
     try {
@@ -253,7 +252,7 @@ function placeFirst(places: AutocompleteResult[], hotels: AutocompleteResult[]):
 export class DestinationsService {
     private repo = new DestinationsRepository();
 
-    private async fetchCitiesFromMapbox(query: string, locale?: string): Promise<AutocompleteResult[]> {
+    private async fetchCitiesFromMapbox(query: string, locale?: string, proximity = '126.9780,37.5665'): Promise<AutocompleteResult[]> {
         const token = config.MAPBOX_TOKEN;
         if (!token) return [];
 
@@ -267,7 +266,7 @@ export class DestinationsService {
         const types    = 'region,place,district,locality,neighborhood,poi';
         const url =
             `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(query)}.json`
-            + `?types=${types}&limit=8&language=${language}&proximity=126.9780,37.5665&access_token=${token}`;
+            + `?types=${types}&limit=8&language=${language}&proximity=${proximity}&access_token=${token}`;
 
         try {
             const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
@@ -566,37 +565,45 @@ export class DestinationsService {
     private async fetchHotelSuggestions(query: string): Promise<AutocompleteResult[]> {
         const q = query.trim();
         if (q.length < 3) return [];   // "ho" matches thousands and means nothing
+        if (config.HOTEL_PROVIDER === 'mock') {
+            const name = q.toLowerCase();
+            return MOCK_HOTELS.filter(h => h.name.toLowerCase().includes(name))
+                .sort((a, b) => Number(b.name.toLowerCase() === name) - Number(a.name.toLowerCase() === name))
+                .slice(0, 4)
+                .map(h => ({ type: 'hotel', rung: 'poi', id: h.id, title: h.name,
+                    subtitle: `${h.city}, PH`, countryCode: 'PH', lat: h.lat, lng: h.lng }));
+        }
 
         try {
-            const rows = await prisma.hotel_content.findMany({
-                // Delisted properties are excluded for the same reason every other query that
-                // *chooses* hotels excludes them: OTV has stopped selling them. Offered here, a
-                // traveller types a name, picks it, lands on /property/{id} and cannot book it.
-                // 30,298 rows carry this on the current catalogue.
-                where:   { name: { contains: q, mode: 'insensitive' }, images: { isEmpty: false }, delisted_at: null },
-                orderBy: { review_count: { sort: 'desc', nulls: 'last' } },
-                take:    4,
-                select:  { hotel_id: true, name: true, city: true, country: true, lat: true, lng: true },
-            });
+            const pattern = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+            const rows = await prisma.$queryRaw<Array<{
+                hotel_id: string; name: string; city: string | null; country: string | null;
+                lat: number | null; lng: number | null;
+            }>>`
+                SELECT hotel_id, name, city, country, lat, lng FROM hotel_content
+                WHERE delisted_at IS NULL AND name ILIKE ${pattern}
+                ORDER BY (LOWER(name) = LOWER(${q})) DESC, review_count DESC NULLS LAST, hotel_id
+                LIMIT 4
+            `;
 
-            return rows.filter(r => r.name).map(r => ({
+            return rows.map(r => ({
                 type:        'hotel' as const,
                 rung:        'poi' as const,
-                title:       r.name!,
+                title:       r.name,
                 subtitle:    [r.city, r.country].filter(Boolean).join(', ') || 'Hotel',
                 countryCode: (r.country ?? '').slice(0, 2).toUpperCase(),
                 id:          r.hotel_id,
-                lat:         r.lat || undefined,
-                lng:         r.lng || undefined,
+                lat:         r.lat ?? undefined,
+                lng:         r.lng ?? undefined,
             }));
         } catch {
             return [];
         }
     }
 
-    private async fetchAutocomplete(query: string, locale?: string): Promise<AutocompleteResult[]> {
+    private async fetchAutocomplete(query: string, locale?: string, proximity?: string): Promise<AutocompleteResult[]> {
         const [cityResults, endonym, hotelResults] = await Promise.all([
-            this.fetchCitiesFromMapbox(query, locale),
+            this.fetchCitiesFromMapbox(query, locale, proximity),
             this.endonymSuggestion(query),
             this.fetchHotelSuggestions(query),
         ]);
@@ -657,10 +664,11 @@ export class DestinationsService {
      * Mapbox, remapped through the alias dictionary and ranked by whether we have
      * hotels there. A query shorter than two characters returns nothing.
      */
-    async autocomplete(query: string, locale?: string): Promise<AutocompleteResult[]> {
+    async autocomplete(query: string, locale?: string, near?: { lat: number; lng: number }): Promise<AutocompleteResult[]> {
         if (!query || query.trim().length < 2) return [];
 
-        const key = cacheKey(query, locale);
+        const proximity = near && `${near.lng.toFixed(2)},${near.lat.toFixed(2)}`;
+        const key = `${cacheKey(query, locale)}|${proximity ?? ''}`;
 
         const local = l1Get(key);
         if (local) return local;
@@ -677,7 +685,7 @@ export class DestinationsService {
                 return shared;
             }
 
-            const data = await this.fetchAutocomplete(query.trim(), locale);
+            const data = await this.fetchAutocomplete(query.trim().replace(/\s+/g, ' '), locale, proximity);
             // An empty answer is not stored. Nothing-matched and Mapbox-was-unreachable are
             // the same empty array here, and five minutes of "no such place" bought from one
             // failed call is the more expensive of the two mistakes.

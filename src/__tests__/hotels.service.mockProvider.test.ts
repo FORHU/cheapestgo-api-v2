@@ -1,7 +1,7 @@
 // src/__tests__/hotels.service.mockProvider.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@/config', () => ({ config: { RESEND_API_KEY: '', SITE_URL: 'https://cheapestgo.com' } }));
+vi.mock('@/config', () => ({ config: { HOTEL_PROVIDER: 'mock', RESEND_API_KEY: '', SITE_URL: 'https://cheapestgo.com' } }));
 vi.mock('@/lib/hotels/search', () => ({ runTgxSearch: vi.fn() }));
 vi.mock('@/lib/hotels/travelgatex', () => ({ quoteTgx: vi.fn(), bookTgx: vi.fn(), cancelTgx: vi.fn() }));
 vi.mock('@/lib/hotels/etgContent', () => ({ ensureEtgContent: vi.fn() }));
@@ -46,6 +46,7 @@ import { prisma } from '@/lib/prisma';
 import { runTgxSearch } from '@/lib/hotels/search';
 import { bookTgx } from '@/lib/hotels/travelgatex';
 import { HotelsService } from '@/services/hotels.service';
+import { DestinationsService } from '@/services/destinations.service';
 import { MockHotelProvider } from '@/lib/hotels/providers/mock/MockHotelProvider';
 
 const NOW  = Date.parse('2026-10-14T00:00:00Z');
@@ -91,6 +92,16 @@ const confirmParams = (prebookId: string) => ({
 });
 
 describe('HotelsService with the mock provider — search and details', () => {
+    it('opens the suggested catalogue property with rates for the submitted stay', async () => {
+        const suggestions = await new DestinationsService().autocomplete('bayside grand manila');
+        const hotel = suggestions.find(row => row.type === 'hotel' && row.id === HOTEL);
+        expect(hotel?.title).toBe('Bayside Grand Manila');
+        const property = await service.getProperty(hotel!.id!, { ...STAY, adults: 2, children: 1 });
+        expect(property.content).toMatchObject({ hotel_id: HOTEL, name: hotel!.title });
+        expect(property.rooms.length).toBeGreaterThan(0);
+        expect(property.ratesFailed).toBe(false);
+    });
+
     it('searches the mock, never the supplier', async () => {
         const out: any = await service.search({
             destination: 'Manila', checkIn: STAY.checkIn, checkOut: STAY.checkOut, adults: 2,

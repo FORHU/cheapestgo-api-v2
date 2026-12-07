@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const db    = vi.hoisted(() => ({ findMany: vi.fn() }));
+const db    = vi.hoisted(() => ({ queryRaw: vi.fn() }));
 const store = vi.hoisted(() => ({ get: vi.fn(), setex: vi.fn() }));
 const geo   = vi.hoisted(() => ({ fetch: vi.fn() }));
 
-vi.mock('@/lib/prisma', () => ({ prisma: { hotel_content: { findMany: db.findMany } } }));
+vi.mock('@/lib/prisma', () => ({ prisma: { $queryRaw: db.queryRaw } }));
 vi.mock('@/lib/redis',  () => ({ redis: { get: store.get, setex: store.setex } }));
 vi.mock('@/config',     () => ({ config: { MAPBOX_TOKEN: 'test-token' } }));
 vi.mock('@/repositories/destinations.repository', () => ({
@@ -45,7 +45,7 @@ function mapbox(names: string[]) {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    db.findMany.mockResolvedValue([]);
+    db.queryRaw.mockResolvedValue([]);
     store.get.mockResolvedValue(null);
     store.setex.mockResolvedValue('OK');
     mapbox(['Testville']);
@@ -105,6 +105,15 @@ describe('the suggestion cache', () => {
         // The second one never left the process: the first warmed L1 under the same key.
         expect(store.get).not.toHaveBeenCalled();
         expect(geo.fetch).not.toHaveBeenCalled();
+    });
+
+    it('ranks place suggestions around the current map without reusing another city’s response', async () => {
+        const service = new DestinationsService();
+        await service.autocomplete('central plaza', 'en', { lat: 35.68, lng: 139.76 });
+        await service.autocomplete('central plaza', 'en', { lat: 14.59, lng: 120.98 });
+        const locations = geo.fetch.mock.calls.map(([url]) => new URL(url).searchParams.get('proximity'));
+        expect(locations).toContain('139.76,35.68');
+        expect(locations).toContain('120.98,14.59');
     });
 
     /**
