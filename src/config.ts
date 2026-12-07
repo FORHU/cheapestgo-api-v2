@@ -36,6 +36,19 @@ const schema = z.object({
     CHAT_WONDER_API_URL: z.string().default('https://chat-dev.forhu.ai'),
     CHAT_WONDER_API_KEY: z.string().optional(),
     CHAT_WONDER_MODEL: z.string().default('gpt-4o-mini'),
+    // Grokbot recommender (/api/v2/recommendations). The feature is on only when these five are set;
+    // without them the endpoint answers { ranker: 'disabled', picks: [] }.
+    XAI_API_KEY: z.string().optional(),
+    // No default on purpose: the model is always an explicit choice, never one that quietly retires.
+    XAI_MODEL: z.string().optional(),
+    TRAVELPAYOUTS_API_TOKEN: z.string().optional(),
+    // Partner ID (formerly "marker"), bottom-left of the Travelpayouts dashboard.
+    TRAVELPAYOUTS_MARKER: z.string().regex(/^\d+$/).optional(),
+    // Project id the Links API files conversions under.
+    TRAVELPAYOUTS_TRS: z.string().regex(/^\d+$/).optional(),
+    // ComfortPass runs its own partner program (it is not on Travelpayouts). This is the referral
+    // link it issues; the ComfortPass catalogue entry is skipped while it is unset.
+    COMFORTPASS_REFERRAL_URL: z.string().url().optional(),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -136,6 +149,11 @@ if (
     console.error('   TravelgateX has no sandbox: a booking made here is a real reservation at a real hotel,');
     console.error('   billed to the agency, and OTV have asked us not to make test bookings.');
     console.error('   Use HOTEL_PROVIDER=mock, or set ALLOW_LIVE_HOTEL_PROVIDER=true if you truly mean it.');
+    process.exit(1);
+}
+
+if (parsed.data.XAI_API_KEY && !parsed.data.XAI_MODEL) {
+    console.error('❌ XAI_API_KEY is set but XAI_MODEL is not. Name the Grok model the recommender should use.');
     process.exit(1);
 }
 
