@@ -1966,6 +1966,12 @@ async function _runTgxSearch(params: HotelSearchParams): Promise<HotelSearchResu
 
     // Single hotel mode
     if (hotelCode) {
+        const answer = gqlResult?.data?.hotelX?.search;
+        const warnings = answer?.warnings ?? [];
+        const confirmedEmpty = warnings.length > 0 && warnings.every((w: any) => String(w.type) === '204');
+        if (!options.length && (!answer || isSupplierTimeout(warnings) || (gqlErrors.length && !confirmedEmpty))) {
+            throw new UnansweredSearchError(String(hotelCode), 'No availability response for this property');
+        }
         const roomTypes = merchantOptions
             .sort((a, b) => (a.price.gross || a.price.net) - (b.price.gross || b.price.net))
             .map(normalizeOption);

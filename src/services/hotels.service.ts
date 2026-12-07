@@ -597,7 +597,7 @@ export class HotelsService {
               }
             : normalizedContent;
 
-        return { content: outContent, reviews: effectiveReviews, reviewItems, rooms };
+        return { content: outContent, reviews: effectiveReviews, reviewItems, rooms, ratesFailed: rawTypesOrNull === null };
     }
 
     // ââ Pre-book (validate + quote) âââââââââââââââââââââââââââââââââââââââââââ

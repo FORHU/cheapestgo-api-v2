@@ -67,11 +67,14 @@ export class HotelsController {
      */
     destinations = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const { query, locale } = z.object({
+            const { query, locale, lat, lng } = z.object({
                 query:  z.string(),
                 locale: z.string().optional(),
+                lat: z.coerce.number().min(-90).max(90).optional(),
+                lng: z.coerce.number().min(-180).max(180).optional(),
             }).parse(req.query);
-            const data = await destinations.autocomplete(query, locale);
+            const near = lat !== undefined && lng !== undefined ? { lat, lng } : undefined;
+            const data = await destinations.autocomplete(query, locale, near);
             res.json({ success: true, data });
         } catch (err) { next(err); }
     };

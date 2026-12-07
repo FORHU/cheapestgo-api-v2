@@ -45,6 +45,21 @@ beforeEach(() => {
 });
 
 describe('HotelsService.getProperty() — ETG content', () => {
+  it('keeps the property and distinguishes an unanswered rate request from a sold-out stay', async () => {
+    vi.mocked(ensureEtgContent).mockResolvedValue(null);
+    vi.mocked(runTgxSearch).mockRejectedValueOnce(new Error('supplier timeout'));
+    const stay = { checkIn: '2027-05-11', checkOut: '2027-05-14', adults: 3, children: 1 };
+    expect(await svc.getProperty('H1', stay)).toMatchObject({
+      content: { name: 'Grand' }, rooms: [], ratesFailed: true,
+    });
+    vi.mocked(runTgxSearch).mockResolvedValueOnce({ data: [{ roomTypes: [] }] } as any);
+    expect(await svc.getProperty('H1', stay)).toMatchObject({
+      content: { name: 'Grand' }, rooms: [], ratesFailed: false,
+    });
+    expect(runTgxSearch).toHaveBeenCalledWith(expect.objectContaining({
+      hotelCode: 'H1', checkin: stay.checkIn, checkout: stay.checkOut, adults: 3, children: 1,
+    }));
+  });
   it('attaches room.content and property extras when ETG content resolves', async () => {
     vi.mocked(ensureEtgContent).mockResolvedValue({
       roomGroups: [{ name: 'Standard Double Room', images: ['i1'], roomAmenities: ['tv', 'wi-fi'] }],

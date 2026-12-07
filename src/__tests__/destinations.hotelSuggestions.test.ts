@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const db = vi.hoisted(() => ({ findMany: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: { hotel_content: { findMany: db.findMany } } }));
+const db = vi.hoisted(() => ({ queryRaw: vi.fn() }));
+vi.mock('@/lib/prisma', () => ({ prisma: { $queryRaw: db.queryRaw } }));
 vi.mock('@/config', () => ({ config: { MAPBOX_TOKEN: '' } }));
 vi.mock('@/repositories/destinations.repository', () => ({
     DestinationsRepository: class { citiesWithHotels = vi.fn().mockResolvedValue([]); },
@@ -26,12 +26,12 @@ const HILTON = {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    db.findMany.mockResolvedValue([]);
+    db.queryRaw.mockResolvedValue([]);
 });
 
 describe('hotel suggestions', () => {
     it('offers a property, typed as one', async () => {
-        db.findMany.mockResolvedValue([HILTON]);
+        db.queryRaw.mockResolvedValue([HILTON]);
 
         const out = await svc.autocomplete('hilton tokyo');
         const hotel = out.find(r => r.type === 'hotel');
@@ -47,7 +47,7 @@ describe('hotel suggestions', () => {
      * but `id` means the client routes to `/property/undefined`.
      */
     it('carries the catalogue id in `id`, which is what the clients read', async () => {
-        db.findMany.mockResolvedValue([HILTON]);
+        db.queryRaw.mockResolvedValue([HILTON]);
 
         const hotel = (await svc.autocomplete('hilton tokyo')).find(r => r.type === 'hotel');
 
@@ -59,7 +59,7 @@ describe('hotel suggestions', () => {
      * there is. This is the "Hilton Tokyo" case: a name that is a hotel and nothing else.
      */
     it('leads with a property when nothing else matched', async () => {
-        db.findMany.mockResolvedValue([HILTON]);
+        db.queryRaw.mockResolvedValue([HILTON]);
 
         const out = await svc.autocomplete('hilton tokyo');
 
@@ -75,7 +75,7 @@ describe('hotel suggestions', () => {
      * decides what exists on screen, not merely what is on top of it.
      */
     it('does not bury the place a property is named after', async () => {
-        db.findMany.mockResolvedValue([
+        db.queryRaw.mockResolvedValue([
             { hotel_id: 'h-1', name: 'New York-New York Hotel & Casino', city: 'Paradise', country: 'US', lat: 36.1, lng: -115.2 },
             { hotel_id: 'h-2', name: 'New York Hotel',  city: 'Johor Bahru', country: 'MY', lat: 1.49, lng: 103.74 },
             { hotel_id: 'h-3', name: 'Hostal New York', city: 'Barcelona',   country: 'ES', lat: 41.4, lng: 2.17 },
@@ -95,7 +95,7 @@ describe('hotel suggestions', () => {
 
     it('two letters are not a hotel search', async () => {
         await svc.autocomplete('to');
-        expect(db.findMany).not.toHaveBeenCalled();
+        expect(db.queryRaw).not.toHaveBeenCalled();
     });
 
     /**
@@ -107,7 +107,7 @@ describe('hotel suggestions', () => {
      * that filter, which made autocomplete the one place they could still be offered.
      */
     it('does not offer a property that has been delisted', async () => {
-        db.findMany.mockResolvedValue([HILTON]);
+        db.queryRaw.mockResolvedValue([HILTON]);
 
         // A query of its own, because the service's response cache lives for 300 seconds in
         // module scope and outlives `clearAllMocks`. Reusing a string another test already
@@ -115,9 +115,9 @@ describe('hotel suggestions', () => {
         // is invisible in a test asserting on results, and fatal in one asserting on the query.
         await svc.autocomplete('hilton osaka');
 
-        expect(db.findMany).toHaveBeenCalledWith(
-            expect.objectContaining({ where: expect.objectContaining({ delisted_at: null }) }),
-        );
+        const [parts, pattern, exact] = db.queryRaw.mock.calls[0];
+        expect(parts.join('?')).toMatch(/WHERE delisted_at IS NULL AND name ILIKE \?[\s\S]*ORDER BY \(LOWER\(name\) = LOWER\(\?\)\) DESC,[\s\S]*LIMIT 4/);
+        expect([pattern, exact]).toEqual(['%hilton osaka%', 'hilton osaka']);
     });
 
     /**
@@ -125,7 +125,7 @@ describe('hotel suggestions', () => {
      * places when the hotel lookup is down — which is what the silent catch is for.
      */
     it('a catalogue failure does not take the rest of the list with it', async () => {
-        db.findMany.mockRejectedValue(new Error('connection terminated'));
+        db.queryRaw.mockRejectedValue(new Error('connection terminated'));
 
         const out = await svc.autocomplete('japan');
 
@@ -139,7 +139,7 @@ describe('hotel suggestions', () => {
      * anything else, so typing them `poi` would hide airports that work today.
      */
     it('only three types are offered, so no client filters a result into nothing', async () => {
-        db.findMany.mockResolvedValue([HILTON]);
+        db.queryRaw.mockResolvedValue([HILTON]);
 
         const out = await svc.autocomplete('hilton tokyo');
 
