@@ -27,7 +27,18 @@ import { parsePortfolioPage, type PortfolioHotel } from './portfolio';
 type Sql = postgres.Sql;
 
 /** The API caps a page here regardless of what is asked for. */
+/**
+ * Hotels asked for per page.
+ *
+ * Measured on production 2026-12-09: a page costs about 36 seconds whatever it contains, and
+ * the portfolio is ~1.27M hotels — 2,550 pages at 500, which is over a day of wall time. If
+ * OTV's cost is per request rather than per hotel, a larger page divides that directly, which
+ * is what [PortfolioSyncOptions.pageSize] exists to find out before anything is scheduled.
+ */
 const PAGE_SIZE = 500;
+
+/** What OTV will be asked for, bounded so a probe cannot ask for something absurd. */
+const MAX_PAGE_SIZE = 5_000;
 
 /** Only the Supplier-Owned Fields. Asking for media or descriptions costs 3-4x per hotel. */
 const PORTFOLIO_QUERY = `
@@ -51,6 +62,8 @@ query TgxPortfolio($criteria: HotelXHotelListInput!, $token: String) {
 export interface PortfolioSyncOptions {
     dryRun?:   boolean;
     maxPages?: number;
+    /** Hotels per page. Defaults to [PAGE_SIZE]; clamped to 1..MAX_PAGE_SIZE. */
+    pageSize?: number;
 }
 
 export interface PortfolioSyncResult {
@@ -75,7 +88,7 @@ export interface PortfolioSyncResult {
  * pull that returned an empty city for every hotel would otherwise hollow out the catalogue in
  * one run, silently and irreversibly.
  */
-async function writePage(sql: Sql, hotels: PortfolioHotel[]) {
+async function writePage(sql: Sql, hotels: PortfolioHotel[]): Promise<number> {
     const codes = hotels.map(h => h.code);
 
     await sql`
@@ -84,7 +97,7 @@ async function writePage(sql: Sql, hotels: PortfolioHotel[]) {
         ON CONFLICT DO NOTHING
     `;
 
-    await sql`
+    const rows = await sql<{ inserted: boolean }[]>`
         INSERT INTO hotel_content
             (hotel_id, name, country, city, address, lat, lng, star_rating,
              giata_id, images, amenities, content_source, fetched_at)
@@ -141,7 +154,13 @@ async function writePage(sql: Sql, hotels: PortfolioHotel[]) {
 
             -- Listed again, so no longer delisted. A seasonal absence needs no intervention.
             delisted_at = NULL
+        RETURNING (xmax = 0) AS inserted
     `;
+
+    // `xmax = 0` is true only for a row this statement inserted; an updated row carries the
+    // id of the transaction that touched it. Counting here is what makes `added` mean what it
+    // says — see the note on it in syncOtvPortfolio.
+    return rows.reduce((n, r) => n + (r.inserted ? 1 : 0), 0);
 }
 
 export async function syncOtvPortfolio(
@@ -150,14 +169,28 @@ export async function syncOtvPortfolio(
 ): Promise<PortfolioSyncResult> {
     const dryRun   = options.dryRun ?? false;
     const maxPages = options.maxPages ?? Infinity;
+    const pageSize = Math.min(Math.max(Math.trunc(options.pageSize ?? PAGE_SIZE), 1), MAX_PAGE_SIZE);
 
     const cfg = getTgxConfig();
     const started = Date.now();
     const minutes = () => Number(((Date.now() - started) / 60000).toFixed(1));
-    console.log(`[otv-sync] access ${cfg.accessCode}${dryRun ? ' (dry run — no writes)' : ''}`);
+    console.log(`[otv-sync] access ${cfg.accessCode} page_size=${pageSize}${dryRun ? ' (dry run — no writes)' : ''}`);
 
-    const [{ count: before }] = await sql`SELECT count(*)::int AS count FROM hotel_content`;
-    console.log(`[otv-sync] hotel_content holds ${Number(before).toLocaleString()} rows`);
+    // An estimate, deliberately, and the single biggest saving in this job.
+    //
+    // `count(*)` on `hotel_content` is a sequential scan of 1.27M rows — measured at about 8
+    // minutes on the production host — and it ran twice, once here and once after the pull, for
+    // no purpose beyond printing a number. `reltuples` is what the planner itself trusts, is
+    // within a fraction of a percent at this size, and returns immediately.
+    //
+    // `added` is no longer derived from the difference between the two, which was wrong as well
+    // as slow: a pull takes hours, and `etg-dump-sync`, the content backfill and the hotel-code
+    // upserts all write to this table meanwhile, so every row they inserted was being counted as
+    // one this job added. It is now counted where it happens, per page.
+    const [{ count: before }] = await sql<{ count: number }[]>`
+        SELECT reltuples::bigint AS count FROM pg_class WHERE relname = 'hotel_content'
+    `;
+    console.log(`[otv-sync] hotel_content holds about ${Number(before).toLocaleString()} rows`);
 
     // Unlogged and rebuilt each run: it is scratch space for one sync, worth nothing after it,
     // and not worth writing to the WAL on the way. Staged in the database rather than a Set in
@@ -168,14 +201,14 @@ export async function syncOtvPortfolio(
     }
 
     let token: string | null = null;
-    let page = 0, seen = 0;
+    let page = 0, seen = 0, added = 0;
     let complete = false;
 
     while (page < maxPages) {
         page++;
         const res: any = await tgxGraphQL(
             PORTFOLIO_QUERY,
-            { criteria: { access: cfg.accessCode, maxSize: PAGE_SIZE }, ...(token ? { token } : {}) },
+            { criteria: { access: cfg.accessCode, maxSize: pageSize }, ...(token ? { token } : {}) },
             180_000,
         );
 
@@ -184,7 +217,7 @@ export async function syncOtvPortfolio(
         const hotels = parsePortfolioPage(edges);
         seen += hotels.length;
 
-        if (hotels.length > 0 && !dryRun) await writePage(sql, hotels);
+        if (hotels.length > 0 && !dryRun) added += await writePage(sql, hotels);
 
         token = list?.token ?? null;
         if (page % 50 === 0 || !token) {
@@ -204,8 +237,9 @@ export async function syncOtvPortfolio(
         };
     }
 
-    const [{ count: after }] = await sql`SELECT count(*)::int AS count FROM hotel_content`;
-    console.log(`[otv-sync] ${Number(after) - Number(before)} new, ${seen.toLocaleString()} seen`);
+    // Not a second scan: what the table held, plus what this job actually put in it.
+    const after = Number(before) + added;
+    console.log(`[otv-sync] ${added} new, ${seen.toLocaleString()} seen`);
 
     if (!complete) {
         // The guard that matters. A pull that stopped early has not seen the rest of the
@@ -215,7 +249,7 @@ export async function syncOtvPortfolio(
                    + `skipping delisting, since an incomplete pull cannot tell absent from unseen`);
         return {
             accessCode: cfg.accessCode, dryRun, pages: page, seen,
-            before: Number(before), after: Number(after), added: Number(after) - Number(before),
+            before: Number(before), after: Number(after), added,
             delisted: 0, complete, minutes: minutes(),
         };
     }
@@ -235,7 +269,7 @@ export async function syncOtvPortfolio(
 
     return {
         accessCode: cfg.accessCode, dryRun, pages: page, seen,
-        before: Number(before), after: Number(after), added: Number(after) - Number(before),
+        before: Number(before), after: Number(after), added,
         delisted: delisted.count, complete, minutes: minutes(),
     };
 }
