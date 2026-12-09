@@ -56,8 +56,22 @@ Two things that were tried first and were **not** the fix, recorded so nobody cr
   table; it only made the doomed plan's outer scan cheaper. See the note above on whether to
   keep it.
 - **`statement_timeout = 1800000` on `cheapestgo_admin`.** This shortened the failure from two
-  days to thirty minutes. The query still never returned, so no destination was ever resolved;
-  it only stopped one broken job from starving every other one.
+  days to thirty minutes. The query still did not return, so the job resolved nothing while it
+  was broken; what the timeout bought was keeping one broken job from starving every other one.
+
+## What it cost, which is less than it looks
+
+Worth stating plainly, because the cost figures invite an overestimate. On 2026-12-09, the first
+run after the fix queued **2 cities**: `tgx_destination_cache` held 458,275 rows and the backlog
+was two. The route's own comment — "every 1-2 hours until gap is closed, then daily" — describes
+a gap that is closed.
+
+So the damage was the database contention, not missing destinations. The quadratic plan was
+spending two days of parallel workers to discover that there was almost nothing to do, and that
+is what starved the portfolio sync and made `count(*)` on `hotel_content` take nine minutes.
+
+That also means the schedule is now the waste: `0 */2 * * *` is twelve parallel scans of 1.28M
+rows a day to find zero or two cities.
 
 ## Building an index on this table
 
