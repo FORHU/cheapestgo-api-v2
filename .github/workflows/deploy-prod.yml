@@ -1,6 +1,7 @@
 name: Deploy Production
 
-# Push to `main` -> production (cheapestgo-v2-api on the production box).
+# Push to `main` -> production, both brands: cheapestgo-v2-api (4041) and airanggo-v2-api
+# (4042), which are the same image built per environment and run on the same production box.
 #
 # This file is deliberately thin. Everything a deploy actually does — resolving the
 # instance, ports, container names, SSM path and image architecture from the target
@@ -41,6 +42,40 @@ jobs:
     secrets: inherit
     # Set by the caller: a reusable workflow cannot widen permissions, and the OIDC login
     # in the called job needs id-token.
+    permissions:
+      id-token: write
+      contents: read
+
+  # The second brand. Same code and same database, its own container, port and BRAND_NAME —
+  # all read from the `production-airanggo` environment, so this job is the environment name
+  # and nothing else. The mirror of cheapestgo-app-v2's `airanggo` job.
+  #
+  # It exists because without it nothing deployed the AirangGo API at all. The environment
+  # was fully configured and reachable only by hand from deploy-dev.yml's dispatch list, so
+  # `airanggo-v2-api` sat on the image it was last dispatched with — three weeks and the
+  # whole of this week's fixes behind `cheapestgo-v2-api` by 2026-12-09. app-v2 had the same
+  # gap and went 28 commits behind before it was closed; this is that bug on the API side.
+  #
+  # Why this must land before anyone repoints nginx: airanggo.com's `/api/v2/` currently
+  # proxies to 4041, the CheapestGo container, and the brand is resolved once at process
+  # start from BRAND_NAME rather than per request from the Host header. So AirangGo sales
+  # are minted `CG-`, filed `source_brand: CheapestGo` and emailed as CheapestGo. Repointing
+  # to 4042 fixes that only once 4042 is actually current — otherwise it trades a wrong
+  # prefix for stale code, which is the worse of the two.
+  #
+  # `START_CRON=false` in that environment is deliberate and must stay false: the two brands
+  # share one database, so a second scheduler would run every job twice. Only `production`
+  # runs the cron sidecar.
+  #
+  # Runs beside `production`, not after it. deploy-dev.yml groups concurrency per
+  # environment, so neither brand queues behind or cancels the other, and a brand that fails
+  # to build does not hold back the one that built fine.
+  airanggo:
+    uses: ./.github/workflows/deploy-dev.yml
+    with:
+      environment: production-airanggo
+      ref: ${{ inputs.ref || '' }}
+    secrets: inherit
     permissions:
       id-token: write
       contents: read
