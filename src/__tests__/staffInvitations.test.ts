@@ -244,6 +244,13 @@ describe('POST /admin/staff/invitations', () => {
         expect((await json(res)).error).toBe('EMAIL_TAKEN');
     });
 
+    it('can invite an address that is a suffix of an existing account email', async () => {
+        // admin-1@example.com already exists in the fixture.
+        const res = await invite({ email: 'min-1@example.com', role: 'support_agent' });
+        expect(res.status).toBe(201);
+        expect(sentEmails.map(mail => mail.to)).toEqual(['min-1@example.com']);
+    });
+
     it('refuses a second invitation while one is already pending', async () => {
         expect((await invite({ email: 'dup@example.com', role: 'support_agent' })).status).toBe(201);
         const second = await invite({ email: 'dup@example.com', role: 'support_agent' });

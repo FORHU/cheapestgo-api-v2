@@ -17,6 +17,8 @@ import { AppError } from '@/middleware/error.middleware';
 import { bookingHistory, listAdminBookings, bookingSources } from '@/repositories/adminBookings.repository';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
+import { Prisma, type users as UserRow } from '@prisma/client';
+import { normaliseEmail } from '@/repositories/auth.repository';
 import { validateRoleChange } from '@/lib/auth/roleChange';
 import { suspendUser } from '@/lib/auth/suspension';
 import { orAccountNotFound, orAccountReferenced } from '@/lib/admin/accountNotFound';
@@ -300,13 +302,18 @@ router.get('/stats', requirePermission('dashboard.view'), async (_req: Request, 
 
 // ── GET /api/admin/users ─────────────────────────────────────────────────────
 
-router.get('/users', requirePermission('users.view'), async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/users', requirePermission('users.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const rows = await prisma.$queryRaw<any[]>`
+        const email = z.string().trim().min(1).transform(normaliseEmail).optional().parse(req.query.email);
+        // For legacy case variants, invitations prefer the normalized address, then the oldest account.
+        const selection = email === undefined
+            ? Prisma.sql`ORDER BY created_at DESC LIMIT 500`
+            : Prisma.sql`WHERE lower(email) = ${email}
+                         ORDER BY (email = ${email}) DESC, created_at ASC, id ASC LIMIT 1`;
+        const rows = await prisma.$queryRaw<Pick<UserRow, 'id' | 'email' | 'first_name' | 'last_name' | 'role' | 'banned_at' | 'created_at'>[]>`
             SELECT id, email, first_name, last_name, role, banned_at, created_at
             FROM users
-            ORDER BY created_at DESC
-            LIMIT 500
+            ${selection}
         `;
 
         const users = rows.map(u => ({
@@ -318,7 +325,7 @@ router.get('/users', requirePermission('users.view'), async (_req: Request, res:
             createdAt: u.created_at,
         }));
 
-        return res.json({ users, total: users.length });
+        return res.set('Cache-Control', 'no-store').json({ users, total: users.length });
     } catch (err) {
         next(err);
     }
