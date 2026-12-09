@@ -6,6 +6,9 @@
  */
 
 import { Router, Request, Response, NextFunction } from 'express';
+import { getSqlAdmin } from '@/lib/sqlAdmin';
+import { syncOtvPortfolio } from '@/lib/hotels/portfolio/portfolioSync';
+import { backfillHotelContent, DEFAULT_BACKFILL_LIMIT } from '@/lib/hotels/portfolio/contentBackfill';
 import zlib from 'zlib';
 import { config } from '@/config';
 import { sendMail } from '@/lib/email/mailer';
@@ -1321,6 +1324,98 @@ router.get('/etg-dump-sync', async (req: Request, res: Response, next: NextFunct
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/cron/hotel-reconciliation
 // Schedule: hourly  (0 * * * *)
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /api/v2/cron/otv-portfolio-sync
+// Schedule: nightly
+// Query: ?dry_run=true  ?skip_backfill=true  ?max_pages=N  ?limit=N|all
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Two of these must never overlap.
+ *
+ * The sync stages the codes it has seen in a table it truncates on entry, so a second run
+ * starting mid-flight would empty the first run's evidence — and the first would then conclude
+ * that everything it had already passed is missing from the portfolio and delist it.
+ *
+ * The number is carried over from v1 unchanged, and must stay that way while both generations
+ * can still reach this database: the lock only works if every runner asks for the same key.
+ * An arbitrary constant, chosen once and never derived — `hashtext` would be shorter but its
+ * value is not contractual across major versions, and a lock key that quietly changes under a
+ * database upgrade is a lock that stops locking.
+ */
+const OTV_SYNC_LOCK_KEY = 4820_1114;
+
+function portfolioLimit(raw: unknown): number {
+    if (raw === 'all') return Infinity;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : DEFAULT_BACKFILL_LIMIT;
+}
+
+/**
+ * Keeps `hotel_content` in line with what OTV will actually sell, and gives newly listed hotels
+ * their photographs. Ported from v1 (#123): it was the only job left in the v1 schedule with no
+ * counterpart here, and v1 cannot be retired while it is the only thing running it.
+ *
+ * It belongs in the sidecar rather than a workflow calling the public URL: Cloudflare cuts an
+ * origin response off at about 100 seconds and this runs for an hour or more. The sidecar
+ * reaches this process over the Docker network, so nothing in between can time it out.
+ */
+router.get('/otv-portfolio-sync', async (req: Request, res: Response, next: NextFunction) => {
+    const dryRun       = String(req.query.dry_run ?? '')       === 'true';
+    const skipBackfill = String(req.query.skip_backfill ?? '') === 'true';
+    const maxPagesRaw  = Number(req.query.max_pages);
+    const maxPages     = Number.isFinite(maxPagesRaw) && maxPagesRaw > 0 ? maxPagesRaw : undefined;
+    const limit        = portfolioLimit(req.query.limit);
+
+    // Said before anything can go wrong, so that "the job did not run" and "the job was never
+    // asked" are distinguishable in the log.
+    console.log(`[otv-sync] asked (dry_run=${dryRun} skip_backfill=${skipBackfill} limit=${limit})`);
+
+    // One connection for the whole run, holding the lock and doing the work — an advisory lock
+    // belongs to its connection, so the two cannot be separated.
+    let held: Awaited<ReturnType<ReturnType<typeof getSqlAdmin>['reserve']>> | null = null;
+    let locked = false;
+
+    try {
+        held = await getSqlAdmin().reserve();
+
+        const [{ got }] = await held<{ got: boolean }[]>`
+            SELECT pg_try_advisory_lock(${OTV_SYNC_LOCK_KEY}) AS got
+        `;
+        if (!got) {
+            console.warn('[otv-sync] another run holds the lock — standing down');
+            return res.status(409).json({ error: 'A portfolio sync is already running', running: true });
+        }
+        locked = true;
+
+        const portfolio = await syncOtvPortfolio(held, { dryRun, maxPages });
+
+        // Only after a clean sync. A sync that stopped early already refuses to delist anything,
+        // and there is no sense buying photographs on the strength of a run that did not finish.
+        if (!portfolio.complete) {
+            return res.status(500).json({ ok: false, portfolio, backfill: null });
+        }
+
+        const backfill = dryRun || skipBackfill
+            ? null
+            : await backfillHotelContent(held, { limit });
+
+        return res.json({ ok: true, portfolio, backfill });
+    } catch (err) {
+        return next(err);
+    } finally {
+        // Releasing the connection would drop the lock with it, but only once this process lets
+        // go of it. Unlocking first keeps a crashed run from leaving a lock behind for as long
+        // as the pool holds the connection open.
+        if (held) {
+            if (locked) {
+                await held`SELECT pg_advisory_unlock(${OTV_SYNC_LOCK_KEY})`.catch(() => {});
+            }
+            held.release();
+        }
+    }
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** How far back a run looks. A charge older than this is a support matter, not an alert. */

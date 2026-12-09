@@ -53,4 +53,22 @@
 # Both routes existed and neither was scheduled. seed-room-groups runs after the dump so it
 # groups the content that sync just brought in.
 0 3 * * *   curl -sf -X GET "$APP_URL/api/v2/cron/etg-dump-sync?type=incremental" -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+
+# The OTV portfolio: what TravelgateX will actually sell us, and photographs for the hotels
+# newly in it. Ported from v1 on 2026-12-09 (#123) — the last job in the v1 schedule with no
+# counterpart here, and the reason v1 could not be retired.
+#
+# 04:00, an hour after the ETG dump above, deliberately: both write hotel_content and the dump
+# is the slower of the two. They do not share a lock, so the separation is the only thing
+# keeping them off each other.
+#
+# Runs for an hour or more, which is why it is here and not in a workflow calling the public
+# URL: Cloudflare cuts an origin response off at about 100 seconds.
+#
+# By hand, on the box:
+#   curl -sf -X GET "$APP_URL/api/v2/cron/otv-portfolio-sync?dry_run=true" \
+#        -H "Authorization: Bearer $CRON_SECRET"
+#   curl -sf -X GET "$APP_URL/api/v2/cron/otv-portfolio-sync?skip_backfill=true" \
+#        -H "Authorization: Bearer $CRON_SECRET"
+0 4 * * *   curl -sf -X GET "$APP_URL/api/v2/cron/otv-portfolio-sync" -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
 30 3 * * *  curl -sf -X GET $APP_URL/api/v2/cron/seed-room-groups              -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
