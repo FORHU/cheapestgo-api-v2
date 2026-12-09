@@ -11,8 +11,10 @@ async function findAccount(client: UsersClient, email: string) {
     const wanted = normaliseEmail(email);
     const exact = await client.users.findUnique({ where: { email: wanted } });
     if (exact) return exact;
+    // Prisma uses PostgreSQL ILIKE for this comparison. Preserve literal email characters.
+    const literal = wanted.replace(/[\\%_]/g, '\\$&');
     return client.users.findFirst({
-        where:   { email: { equals: wanted, mode: 'insensitive' } },
+        where:   { email: { equals: literal, mode: 'insensitive' } },
         orderBy: { created_at: 'asc' },
     });
 }
