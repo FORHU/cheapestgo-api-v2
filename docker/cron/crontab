@@ -1,41 +1,46 @@
 # cheapestgo-api-v2 cron schedule
 # All jobs hit the API container directly over the Docker network (no external roundtrip).
-# CRON_SECRET, FUNCTIONS_SECRET, and APP_URL are injected from docker-compose environment.
+# CRON_SECRET, FUNCTIONS_SECRET, and APP_URL are injected from the container environment.
 # APP_URL must NOT have a trailing slash (e.g. http://api:4000)
+#
+# The auth header is read from /run/cron-auth, written at container start by entrypoint.sh, and
+# not interpolated here: an inline "Bearer $CRON_SECRET" put the secret in the argv of every
+# curl process, where ps could read it. Run these by hand from inside this container, not the
+# API one — the file only exists here.
 
 # ── High-frequency ────────────────────────────────────────────────────────────
-* * * * * curl -sf -X GET  $APP_URL/api/v2/cron/resume-support-translations     -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-*/5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/poll-pending-tickets           -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-*/5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/golf-booking-sweep             -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-*/10 * * * * curl -sf -X POST $APP_URL/api/v2/internal/auto-recover               -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-*/10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/cleanup-orphaned-duffel-orders -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+* * * * * curl -sf -X GET  $APP_URL/api/v2/cron/resume-support-translations     -H @/run/cron-auth -o /dev/null
+*/5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/poll-pending-tickets           -H @/run/cron-auth -o /dev/null
+*/5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/golf-booking-sweep             -H @/run/cron-auth -o /dev/null
+*/10 * * * * curl -sf -X POST $APP_URL/api/v2/internal/auto-recover               -H @/run/cron-auth -o /dev/null
+*/10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/cleanup-orphaned-duffel-orders -H @/run/cron-auth -o /dev/null
 # Releases flight card holds nobody finished; reports attempts stuck with the airline. Never calls Duffel.
-*/10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/flight-booking-sweep           -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-*/15 * * * * curl -sf -X POST $APP_URL/api/v2/internal/retry-emails               -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-*/30 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/refresh-popular-flights        -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+*/10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/flight-booking-sweep           -H @/run/cron-auth -o /dev/null
+*/15 * * * * curl -sf -X POST $APP_URL/api/v2/internal/retry-emails               -H @/run/cron-auth -o /dev/null
+*/30 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/refresh-popular-flights        -H @/run/cron-auth -o /dev/null
 
 # ── Sub-daily ─────────────────────────────────────────────────────────────────
 # One canary search an hour. It can switch stays maintenance on or off by itself, so it is
 # the one job here whose failure is visible to customers — see runSupplierHealthCheck.
 # Offset to :20 so it does not land with the jobs on the hour.
-20 *   * * * curl -sf -X GET $APP_URL/api/v2/cron/supplier-health     -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 */2  * * * curl -sf -X GET $APP_URL/api/v2/cron/fill-dest-cache     -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 */6  * * * curl -sf -X GET $APP_URL/api/v2/cron/duffel-balance-check -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 */6  * * * curl -sf -X GET $APP_URL/api/v2/cron/sync-flight-deals    -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 */12 * * * curl -sf -X GET $APP_URL/api/v2/cron/otv-credit-check     -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+20 *   * * * curl -sf -X GET $APP_URL/api/v2/cron/supplier-health     -H @/run/cron-auth -o /dev/null
+0 */2  * * * curl -sf -X GET $APP_URL/api/v2/cron/fill-dest-cache     -H @/run/cron-auth -o /dev/null
+0 */6  * * * curl -sf -X GET $APP_URL/api/v2/cron/duffel-balance-check -H @/run/cron-auth -o /dev/null
+0 */6  * * * curl -sf -X GET $APP_URL/api/v2/cron/sync-flight-deals    -H @/run/cron-auth -o /dev/null
+0 */12 * * * curl -sf -X GET $APP_URL/api/v2/cron/otv-credit-check     -H @/run/cron-auth -o /dev/null
 
 # ── Daily (UTC) ───────────────────────────────────────────────────────────────
-0 4 * * * curl -sf -X GET $APP_URL/api/v2/cron/purge-support-attachments -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 2 * * * curl -sf -X GET $APP_URL/api/v2/cron/etg-reviews-sync       -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 3 * * * curl -sf -X GET $APP_URL/api/v2/cron/cache-cleanup           -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-15 3 * * * curl -sf -X GET $APP_URL/api/v2/cron/golf-generate-tee-times -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 4 * * * curl -sf -X GET $APP_URL/api/v2/cron/cleanup-sessions        -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 5 * * * curl -sf -X GET $APP_URL/api/v2/cron/sync-hotel-deals        -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 6 * * * curl -sf -X GET $APP_URL/api/v2/cron/check-price-alerts      -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-0 7 * * * curl -sf -X GET $APP_URL/api/v2/cron/refresh-hotel-content   -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+0 4 * * * curl -sf -X GET $APP_URL/api/v2/cron/purge-support-attachments -H @/run/cron-auth -o /dev/null
+0 2 * * * curl -sf -X GET $APP_URL/api/v2/cron/etg-reviews-sync       -H @/run/cron-auth -o /dev/null
+0 3 * * * curl -sf -X GET $APP_URL/api/v2/cron/cache-cleanup           -H @/run/cron-auth -o /dev/null
+15 3 * * * curl -sf -X GET $APP_URL/api/v2/cron/golf-generate-tee-times -H @/run/cron-auth -o /dev/null
+0 4 * * * curl -sf -X GET $APP_URL/api/v2/cron/cleanup-sessions        -H @/run/cron-auth -o /dev/null
+0 5 * * * curl -sf -X GET $APP_URL/api/v2/cron/sync-hotel-deals        -H @/run/cron-auth -o /dev/null
+0 6 * * * curl -sf -X GET $APP_URL/api/v2/cron/check-price-alerts      -H @/run/cron-auth -o /dev/null
+0 7 * * * curl -sf -X GET $APP_URL/api/v2/cron/refresh-hotel-content   -H @/run/cron-auth -o /dev/null
 
 # ── Weekly (Sunday 01:00 UTC) ─────────────────────────────────────────────────
-0 1 * * 0 curl -sf -X GET $APP_URL/api/v2/cron/sync-dest-cache        -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+0 1 * * 0 curl -sf -X GET $APP_URL/api/v2/cron/sync-dest-cache        -H @/run/cron-auth -o /dev/null
 
 # ── Reconciliation (C6) ───────────────────────────────────────────────────────
 # Neither of these repairs anything; both raise a notification and stop. A reconciler that
@@ -44,15 +49,15 @@
 #
 # In v1 both jobs exist and nothing calls them — the schedules below are written in their
 # route comments and were never wired to a scheduler.
-0 * * * *   curl -sf -X GET $APP_URL/api/v2/cron/hotel-reconciliation          -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+0 * * * *   curl -sf -X GET $APP_URL/api/v2/cron/hotel-reconciliation          -H @/run/cron-auth -o /dev/null
 # Monthly, on the 4th: Duffel issues invoices by the 3rd, so the figure can be checked
 # against the real bill rather than standing alone.
-0 6 4 * *   curl -sf -X GET $APP_URL/api/v2/cron/platform-cost-reconciliation  -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+0 6 4 * *   curl -sf -X GET $APP_URL/api/v2/cron/platform-cost-reconciliation  -H @/run/cron-auth -o /dev/null
 
 # ── Hotel content (daily 03:00 UTC) ───────────────────────────────────────────
 # Both routes existed and neither was scheduled. seed-room-groups runs after the dump so it
 # groups the content that sync just brought in.
-0 3 * * *   curl -sf -X GET "$APP_URL/api/v2/cron/etg-dump-sync?type=incremental" -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+0 3 * * *   curl -sf -X GET "$APP_URL/api/v2/cron/etg-dump-sync?type=incremental" -H @/run/cron-auth -o /dev/null
 
 # The OTV portfolio: what TravelgateX will actually sell us, and photographs for the hotels
 # newly in it. Ported from v1 on 2026-12-09 (#123) — the last job in the v1 schedule with no
@@ -65,10 +70,10 @@
 # Runs for an hour or more, which is why it is here and not in a workflow calling the public
 # URL: Cloudflare cuts an origin response off at about 100 seconds.
 #
-# By hand, on the box:
+# By hand (docker exec -it cheapestgo-v2-cron sh):
 #   curl -sf -X GET "$APP_URL/api/v2/cron/otv-portfolio-sync?dry_run=true" \
-#        -H "Authorization: Bearer $CRON_SECRET"
+#        -H @/run/cron-auth
 #   curl -sf -X GET "$APP_URL/api/v2/cron/otv-portfolio-sync?skip_backfill=true" \
-#        -H "Authorization: Bearer $CRON_SECRET"
-0 4 * * *   curl -sf -X GET "$APP_URL/api/v2/cron/otv-portfolio-sync" -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
-30 3 * * *  curl -sf -X GET $APP_URL/api/v2/cron/seed-room-groups              -H "Authorization: Bearer $CRON_SECRET" -o /dev/null
+#        -H @/run/cron-auth
+0 4 * * *   curl -sf -X GET "$APP_URL/api/v2/cron/otv-portfolio-sync" -H @/run/cron-auth -o /dev/null
+30 3 * * *  curl -sf -X GET $APP_URL/api/v2/cron/seed-room-groups              -H @/run/cron-auth -o /dev/null

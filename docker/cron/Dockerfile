@@ -17,7 +17,12 @@ RUN wget -q -O /usr/local/bin/supercronic \
     && chmod +x /usr/local/bin/supercronic
 
 COPY crontab /app/crontab
-# Strip Windows CRLF line endings so supercronic can exec commands correctly
-RUN sed -i 's/\r$//' /app/crontab
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+# Strip Windows CRLF line endings so supercronic can exec commands correctly, and so the
+# entrypoint's shebang line is not `#!/bin/sh\r` — which fails as "no such file or directory".
+RUN sed -i 's/\r$//' /app/crontab /usr/local/bin/entrypoint.sh \
+    && chmod +x /usr/local/bin/entrypoint.sh
 
-CMD ["supercronic", "/app/crontab"]
+# Writes /run/cron-auth, then execs supercronic, so the credential is read from a mode-600
+# file instead of appearing in the command line of every job.
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

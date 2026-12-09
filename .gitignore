@@ -11,3 +11,9 @@ dist/
 .eslintcache
 coverage/
 build/Release
+
+# Backups of env files pulled off a box. `.env.*` above does not catch a name like
+# `ilovelawyer-prod-api-env.20261209-051521Z.bak` — one of those, a full *production* env with
+# database credentials, token secrets and a field-encryption key, was sitting untracked and
+# unignored in this repo root on 2026-12-09, one `git add -A` away from being committed.
+*.bak
