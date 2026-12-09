@@ -2,7 +2,7 @@
  * routes retain the additional administrator guard while their migration is in progress. */
 
 import { Router, Request, Response, NextFunction } from 'express';
-import { requireAuth, requireRole, requirePermission } from '@/middleware/auth.middleware';
+import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { adminContentService } from '@/services/adminContent.service';
 import { adminSettingsService } from '@/services/adminSettings.service';
 import { adminStripeService } from '@/services/adminStripe.service';
@@ -197,8 +197,11 @@ router.get('/payments/:paymentIntentId/evidence', requirePermission('payments.vi
     } catch (err) { next(err); }
 });
 
-// Remaining legacy routes also require the administrator role.
-router.use(requireRole('admin'));
+// No blanket role gate below this point (#139). Every route in this file names the permission
+// it needs, which is the whole of the console's premise: what someone may do is decided by
+// what they have been granted, not by what they are called. A route added here without a
+// permission is caught by adminRoutePermissionAudit.test.ts rather than defaulting to open —
+// which is the protection the blanket check used to provide, and the only reason it could go.
 
 router.get('/staff/:userId/sessions', requirePermission('staff.manage'), async (req, res, next) => {
     try {
@@ -495,7 +498,7 @@ router.post('/customers', requirePermission('users.manage'), async (req: Request
 
 // ── GET /api/admin/deals ─────────────────────────────────────────────────────
 
-router.get('/deals', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/deals', requirePermission('content.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const tab    = typeof req.query.tab    === 'string' ? req.query.tab    : 'vouchers';
         const search = typeof req.query.q      === 'string' ? req.query.q.trim() : '';
@@ -547,7 +550,7 @@ router.get('/deals', async (req: Request, res: Response, next: NextFunction) => 
 
 // ── POST /api/admin/deals ─────────────────────────────────────────────────────
 
-router.post('/deals', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/deals', requirePermission('content.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { action, id, ...body } = req.body as any;
         if (!action) throw new AppError(400, 'action is required', 'VALIDATION_ERROR');
@@ -599,7 +602,7 @@ router.get('/revenue', requirePermission('reports.view'), async (req: Request, r
 // ── POST /api/admin/communication/send ───────────────────────────────────────
 // Send an email blast to all users, or to a single user when userId is provided.
 
-router.post('/communication/send', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/communication/send', requirePermission('communication.send'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { subject, body: htmlBody, userId } = req.body as {
             subject: string;
@@ -650,12 +653,12 @@ router.post('/communication/send', async (req: Request, res: Response, next: Nex
 // AdminContentRepository (Layer Contract) — which is the shape the rest of this file is being
 // moved towards, slice by slice.
 
-router.get('/destinations', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/destinations', requirePermission('content.view'), async (req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, ...(await adminContentService.listDestinations(req.query)) }); }
     catch (err) { next(err); }
 });
 
-router.post('/destinations', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/destinations', requirePermission('content.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const body = req.body ?? {};
         switch (body.action) {
@@ -671,12 +674,12 @@ router.post('/destinations', async (req: Request, res: Response, next: NextFunct
     } catch (err) { next(err); }
 });
 
-router.get('/saved-trips', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/saved-trips', requirePermission('users.view'), async (req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, ...(await adminContentService.listSavedTrips(req.query)) }); }
     catch (err) { next(err); }
 });
 
-router.post('/saved-trips', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/saved-trips', requirePermission('users.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const body = req.body ?? {};
         if (body.action !== 'delete') {
@@ -686,34 +689,34 @@ router.post('/saved-trips', async (req: Request, res: Response, next: NextFuncti
     } catch (err) { next(err); }
 });
 
-router.get('/price-alerts', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/price-alerts', requirePermission('users.view'), async (req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, ...(await adminContentService.listPriceAlerts(req.query)) }); }
     catch (err) { next(err); }
 });
 
-router.post('/price-alerts', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/price-alerts', requirePermission('users.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, ...(await adminContentService.actOnPriceAlerts(req.body ?? {})) }); }
     catch (err) { next(err); }
 });
 
-router.get('/notifications', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/notifications', requirePermission('notifications.view'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json(await adminContentService.listNotifications()); }
     catch (err) { next(err); }
 });
 
-router.post('/notifications', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/notifications', requirePermission('notifications.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try { res.json(await adminContentService.actOnNotifications(req.body ?? {})); }
     catch (err) { next(err); }
 });
 
 // ─── C5: settings, search, brand view and supplier health ────────────────────
 
-router.get('/settings', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/settings', requirePermission('system_settings.manage'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, settings: await adminSettingsService.getSettings() }); }
     catch (err) { next(err); }
 });
 
-router.post('/settings', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/settings', requirePermission('system_settings.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const result = await adminSettingsService.saveSettings(req.body?.settings);
         await adminSettingsService.logAction({
@@ -726,12 +729,12 @@ router.post('/settings', async (req: Request, res: Response, next: NextFunction)
     } catch (err) { next(err); }
 });
 
-router.get('/search', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/search', requirePermission('dashboard.view'), async (req: Request, res: Response, next: NextFunction) => {
     try { res.json(await adminSettingsService.search(String(req.query.q ?? ''))); }
     catch (err) { next(err); }
 });
 
-router.get('/tgx-health', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/tgx-health', requirePermission('suppliers.view'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json(await adminSettingsService.travelgateHealth()); }
     catch (err) { next(err); }
 });
@@ -743,7 +746,7 @@ router.get('/tgx-health', async (_req: Request, res: Response, next: NextFunctio
  * Not Found. Wider than /tgx-health above: that one says whether OTV is answering, this says what
  * we have sold through them. Both read the same health check, so the two cannot disagree.
  */
-router.get('/travelgatex', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/travelgatex', requirePermission('suppliers.view'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json(await adminTravelgatexService.overview()); }
     catch (err) { next(err); }
 });
@@ -755,7 +758,7 @@ router.get('/travelgatex', async (_req: Request, res: Response, next: NextFuncti
  * which is why the probe lives in the service rather than in either route. It can switch
  * stays maintenance on or off, so the response carries the resulting flag.
  */
-router.get('/supplier-health', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/supplier-health', requirePermission('suppliers.manage'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json(await adminSettingsService.runSupplierHealthCheck()); }
     catch (err) { next(err); }
 });
@@ -772,7 +775,7 @@ router.get('/supplier-health', async (_req: Request, res: Response, next: NextFu
  */
 const ADMIN_BRANDS = ['CheapestGo', 'AirangGo', 'GeomeeGo', 'all'];
 
-router.post('/brand', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/brand', requirePermission('system_settings.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const brand = String(req.body?.brand ?? '');
         if (!ADMIN_BRANDS.includes(brand)) {
@@ -992,12 +995,12 @@ router.post('/bookings/flight/:id/cancel', requirePermission('bookings.cancel'),
  *   GET  /admin/mobile              bookings, devices, and whether a key is configured
  *   POST /admin/mobile              { action: 'rotateKey' | 'deleteDevice', id? }
  */
-router.get('/mobile', async (req, res, next) => {
+router.get('/mobile', requirePermission('system_settings.manage'), async (req, res, next) => {
     try { res.json({ success: true, ...(await adminMobileService.overview(req.query.page)) }); }
     catch (err) { next(err); }
 });
 
-router.post('/mobile', async (req, res, next) => {
+router.post('/mobile', requirePermission('system_settings.manage'), async (req, res, next) => {
     try {
         const body = req.body ?? {};
         if (body.action === 'rotateKey') {
@@ -1177,7 +1180,7 @@ const rebuildBody = z.object({
 });
 
 /** GET /api/v2/admin/reconciliation — unrecorded hotel, flight and golf payments, and unbranded bookings. */
-router.get('/reconciliation', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/reconciliation', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const q = reconciliationQuery.parse(req.query);
         const [result, missingBrand] = await Promise.all([
@@ -1190,7 +1193,7 @@ router.get('/reconciliation', async (req: Request, res: Response, next: NextFunc
 });
 
 /** GET /api/v2/admin/reconciliation/:paymentIntentId/rebuild — the pre-filled form. */
-router.get('/reconciliation/:paymentIntentId/rebuild', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/reconciliation/:paymentIntentId/rebuild', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const id = String(req.params.paymentIntentId ?? '').trim();
         if (!id) throw new AppError(400, 'A payment intent id is required.', 'VALIDATION_ERROR');
@@ -1199,7 +1202,7 @@ router.get('/reconciliation/:paymentIntentId/rebuild', async (req: Request, res:
 });
 
 /** POST /api/v2/admin/reconciliation/:paymentIntentId/rebuild — write the missing hotel booking. */
-router.post('/reconciliation/:paymentIntentId/rebuild', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/reconciliation/:paymentIntentId/rebuild', requirePermission('bookings.modify'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const id = String(req.params.paymentIntentId ?? '').trim();
         if (!id) throw new AppError(400, 'A payment intent id is required.', 'VALIDATION_ERROR');
