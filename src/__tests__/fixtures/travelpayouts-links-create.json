@@ -1,0 +1,13 @@
+{
+  "code": "success",
+  "status": 200,
+  "result": {
+    "trs": 100000,
+    "marker": 123456,
+    "shorten": true,
+    "links": [
+      { "url": "https://www.booking.com/searchresults.html?ss=Seoul", "code": "success", "partner_url": "https://tp.st/AbCdEf12", "message": "" },
+      { "url": "https://www.getyourguide.com/s/?q=Seoul", "code": "error", "partner_url": null, "message": "the partner program is not connected" }
+    ]
+  }
+}

@@ -86,3 +86,16 @@ export const photosRateLimit = rateLimit({
     legacyHeaders: false,
     message: { error: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' },
 });
+
+/**
+ * Grokbot recommendations (/recommendations). Each request can call xAI and Travelpayouts, so it is
+ * held to what a page needs — a few a minute — and keyed by address, because the route takes no
+ * session.
+ */
+export const recommendationsRateLimit = rateLimit({
+    windowMs: 60 * 1000,
+    max: isDev ? 10_000 : 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' },
+});
