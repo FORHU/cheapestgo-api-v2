@@ -64,28 +64,14 @@ function routeTable(router: unknown): RouteInfo[] {
 }
 
 /**
- * Routes #139 hasn't converted yet, as of this test. Each needs a permission name decided
- * (catalogue/content, supplier settings, or system) before it can come off this list — see
- * #139. Shrink this list as routes are converted; do not grow it to make a new route pass.
+ * Empty, and it stays empty (#139).
+ *
+ * This held the routes that had no permission yet. All of them now do, so the list has served
+ * its purpose and the test below has become a flat rule: every route in admin.route.ts names a
+ * permission. Adding to this set would re-open the gap it was built to close — a new route
+ * belongs behind a permission, not behind an exemption.
  */
-const EXEMPT = new Set([
-    'GET /deals', 'POST /deals',
-    'POST /communication/send',
-    'GET /destinations', 'POST /destinations',
-    'GET /saved-trips', 'POST /saved-trips',
-    'GET /price-alerts', 'POST /price-alerts',
-    'GET /notifications', 'POST /notifications',
-    'GET /settings', 'POST /settings',
-    'GET /search',
-    'GET /tgx-health',
-    'GET /travelgatex',
-    'GET /supplier-health',
-    'POST /brand',
-    'GET /mobile', 'POST /mobile',
-    'GET /reconciliation',
-    'GET /reconciliation/:paymentIntentId/rebuild',
-    'POST /reconciliation/:paymentIntentId/rebuild',
-]);
+const EXEMPT = new Set<string>([]);
 
 describe('admin.route.ts — every route names a permission or is a known gap (#106/#139)', () => {
     const table = routeTable(adminRouter);

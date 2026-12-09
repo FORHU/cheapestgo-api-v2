@@ -8,10 +8,15 @@ import type { AddressInfo } from 'net';
 /**
  * Staff invitation, acceptance, listing and revocation. See issue #105.
  *
- * Runs the real routers and the real `requireRole` gate; only Redis, the database and mail
- * are stood in for — the same shape `suspensionEndsSessions.test.ts` uses, so a staff account
- * created here and an account suspended there are checked against one shared understanding
- * of what `users` and `requireRole` do.
+ * Runs the real routers and the real `requirePermission` gate; only Redis, the database and
+ * mail are stood in for — the same shape `suspensionEndsSessions.test.ts` uses, so a staff
+ * account created here and an account suspended there are checked against one shared
+ * understanding of what `users` and the permission lookup do.
+ *
+ * The gate is `staff.invite` rather than `requireRole('admin')` since #139. The grant table
+ * below is mocked to match 20261127000004_role_permissions.sql for the two roles these tests
+ * sign in as, so the real lookup runs rather than being stubbed out — a permission check that
+ * is mocked away proves only that the mock was called.
  */
 
 vi.mock('@/config', () => ({
@@ -57,12 +62,21 @@ const normaliseEmail = vi.hoisted(() => (email: string) => email.trim().toLowerC
 vi.mock('@/lib/prisma', () => ({
     prisma: {
         staff_sessions: { findFirst: async () => ({ id: 'session' }) },
-        // Read by `requireRole` (via `currentRole`) for whichever account the test signs in as.
+        // Read by the permission gate (via `currentRole`) for whichever account signs in.
         users: {
             findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
                 const row = users.get(where.id);
                 return row ? { role: row.role } : null;
             }),
+        },
+        // The grants these tests need, as the migration has them: `admin` may invite staff,
+        // `support_agent` may not. Anything else holds nothing, so a role added to a test
+        // without a grant is refused rather than quietly allowed.
+        role_permissions: {
+            findMany: vi.fn(async ({ where }: { where: { role: string } }) =>
+                where.role === 'admin'
+                    ? [{ permission: 'staff.view' }, { permission: 'staff.invite' }, { permission: 'staff.manage' }]
+                    : []),
         },
     },
 }));
@@ -200,7 +214,7 @@ const tokenFromLastEmail = () => {
 };
 
 describe('POST /admin/staff/invitations', () => {
-    it('refuses anyone but admin — support_agent included', async () => {
+    it('refuses a caller without staff.invite — support_agent included', async () => {
         const res = await invite({ email: 'new-agent@example.com', role: 'support_agent' }, AGENT_TOKEN);
         expect(res.status).toBe(403);
     });

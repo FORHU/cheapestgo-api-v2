@@ -1,21 +1,30 @@
 import { Router } from 'express';
 import { StaffInvitationsController } from '@/controllers/staffInvitations.controller';
-import { requireAuth, requireRole } from '@/middleware/auth.middleware';
+import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { authRateLimit } from '@/middleware/rate-limit.middleware';
 
 const controller = new StaffInvitationsController();
 
 /**
- * Managing invitations — admin only.
+ * Managing invitations — whoever may invite staff.
  *
- * `requireRole('admin')` is standing in for a `staff.invite` permission check (#106, #107 —
- * neither exists yet). It is the correct stand-in, not a shortcut: `admin` is the only role
- * `canAdminister` names today, so it is exactly who may administer anything else in this API.
+ * `staff.invite`, not `requireRole('admin')`. The role check was always a stand-in for this
+ * permission, named as such in #106 and carried by #105/#125 until the permission existed;
+ * it does now, and #139 is where the stand-in comes out. The difference is not cosmetic: a
+ * role gate says who someone *is*, and the console's whole premise is that what they may do
+ * is decided by permission, so a support manager given `staff.invite` can invite without
+ * being made an administrator of everything else.
+ *
+ * Applied to the three routes together rather than per route: listing and revoking
+ * invitations are part of inviting, and splitting them would invent a distinction no screen
+ * makes. `admin` already holds `staff.invite` (20261127000004_role_permissions.sql), so this
+ * takes nothing away from anyone who has it today.
+ *
  * Mounted at `/admin/staff/invitations`, before `/admin`, the way `/admin/golf` and
  * `/admin/support` already are — see routes/index.ts.
  */
 export const staffInvitationsAdminRouter: Router = Router();
-staffInvitationsAdminRouter.use(requireAuth, requireRole('admin'));
+staffInvitationsAdminRouter.use(requireAuth, requirePermission('staff.invite'));
 staffInvitationsAdminRouter.post('/',          controller.invite);
 staffInvitationsAdminRouter.get('/',           controller.list);
 staffInvitationsAdminRouter.post('/:id/revoke', controller.revoke);

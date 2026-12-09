@@ -17,6 +17,13 @@ export const PERMISSIONS = [
     'staff.view', 'staff.invite', 'staff.manage', 'staff.permissions.manage',
     'audit_logs.view', 'reports.view',
     'system_settings.manage',
+    // The catalogue the storefront sells from: deals and destinations (#139).
+    'content.view', 'content.manage',
+    // The back office's own notice feed, which is neither catalogue nor customer data.
+    'notifications.view', 'notifications.manage',
+    // Mail to customers. Its own permission because the blast radius is the whole user table,
+    // not because the screen is separate — this is the one route here that reaches people.
+    'communication.send',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
