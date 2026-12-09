@@ -1,6 +1,8 @@
 import { config } from '@/config';
 import type { Deal } from '@/lib/recommendations/deals';
+import type { LinkContext } from '@/lib/recommendations/partnerCatalogue';
 import { partnerizeLink } from '@/lib/recommendations/partnerize';
+import { opensOn, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import {
     compactFacts, subIdFor, wants,
     type CandidateDraft, type Network, type RecommendationsRequest, type Surface, type Trip,
@@ -14,6 +16,7 @@ import {
  */
 export function dealCandidates(
     req: RecommendationsRequest,
+    ctx: LinkContext,
     deals: Deal[] = config.RECOMMENDATION_DEALS,
     today: string = new Date().toISOString().slice(0, 10),
 ): CandidateDraft[] {
@@ -21,7 +24,7 @@ export function dealCandidates(
     for (const deal of deals) {
         if (deal.ends && deal.ends < today) continue;   // runs through its last day
         if (!wants(req, deal.kind) || !isFor(deal, req.trip.destination)) continue;
-        const link = dealLink(deal, req.surface);
+        const link = dealLink(deal, req.surface, ctx.traveloka);
         if (!link) continue;
         out.push({
             kind: deal.kind, source: 'partner', network: link.network, title: deal.title, brand: deal.brand,
@@ -35,14 +38,18 @@ export function dealCandidates(
 }
 
 /**
- * Where a deal's card links. A Traveloka page earns through the Traveloka camref, so it is wrapped
- * in the campaign's Partnerize link, and has none while the camref is unset. Any other link is one
- * a program issued with the tracking already in it, so it is used exactly as given.
+ * Where a deal's card links. A Traveloka page earns through the visitor's Traveloka campaign, so it
+ * is wrapped in that campaign's Partnerize link. It has none while the visitor has no campaign, or
+ * when the page is on another country's storefront: that is the other country's offer, which this
+ * visitor's campaign does not pay for (travelokaMarkets.ts). Any other link is one a program issued
+ * with the tracking already in it, so it is used exactly as given.
  */
-export function dealLink(deal: Deal, surface: Surface): { url: string; network: Network } | null {
+export function dealLink(
+    deal: Deal, surface: Surface, traveloka: TravelokaCampaign | null,
+): { url: string; network: Network } | null {
     if (!isTravelokaPage(deal.url)) return { url: deal.url, network: 'direct' };
-    const camref = config.TRAVELOKA_INDONESIA_CAMREF;
-    return camref ? { url: partnerizeLink(camref, subIdFor(surface), deal.url), network: 'partnerize' } : null;
+    if (!traveloka || !opensOn(deal.url, traveloka)) return null;
+    return { url: partnerizeLink(traveloka.camref, subIdFor(surface), deal.url), network: 'partnerize' };
 }
 
 function isTravelokaPage(url: string): boolean {

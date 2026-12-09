@@ -1,7 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 const cfg = vi.hoisted(() => ({
-    TRAVELOKA_INDONESIA_CAMREF: '1100lTest' as string | undefined,
     RECOMMENDATION_DEALS: [] as unknown[],
 }));
 vi.mock('@/config', () => ({ config: cfg }));
@@ -9,6 +8,7 @@ vi.mock('@/config', () => ({ config: cfg }));
 import { parseDeals, type Deal } from '@/lib/recommendations/deals';
 import { dealCandidates } from '@/lib/recommendations/candidates/deals';
 import { RecommendationsRequest } from '@/lib/recommendations/types';
+import type { LinkContext } from '@/lib/recommendations/partnerCatalogue';
 
 const TOUR_PAGE = 'https://www.traveloka.com/en-id/activities/indonesia/product/nusa-penida-day-trip-1234';
 const KLOOK_LINK = 'https://affiliate.klook.com/redirect?aid=1&k_site=https%3A%2F%2Fwww.klook.com%2Factivity%2F1%2F';
@@ -85,12 +85,11 @@ describe('dealCandidates', () => {
         });
     const bali = (extra: Record<string, unknown> = {}) => tripTo({ city: 'Bali', countryCode: 'ID' }, extra);
 
-    beforeEach(() => {
-        cfg.TRAVELOKA_INDONESIA_CAMREF = '1100lTest';
-    });
+    /** A visitor in Indonesia, on the campaign of the storefront TOUR_PAGE is on. */
+    const ID_CTX: LinkContext = { traveloka: { market: 'ID', site: 'https://www.traveloka.com/en-id', camref: '1100lTest' } };
 
     it("wraps a Traveloka page in the campaign's Partnerize link, its pubref the surface", () => {
-        const [c] = dealCandidates(bali(), [deal()], TODAY);
+        const [c] = dealCandidates(bali(), ID_CTX, [deal()], TODAY);
         expect(c).toMatchObject({
             kind: 'activity', source: 'partner', network: 'partnerize',
             title: 'Nusa Penida day trip', brand: 'Traveloka', price: null,
@@ -102,20 +101,34 @@ describe('dealCandidates', () => {
     });
 
     it('uses any other link exactly as issued', () => {
-        const [c] = dealCandidates(bali(), [deal({ brand: 'Klook', url: KLOOK_LINK })], TODAY);
+        const [c] = dealCandidates(bali(), ID_CTX, [deal({ brand: 'Klook', url: KLOOK_LINK })], TODAY);
         expect(c).toMatchObject({ network: 'direct', brand: 'Klook', target: { type: 'external', url: KLOOK_LINK } });
     });
 
-    it('leaves out a Traveloka page while the camref is unset, but not a link used as issued', () => {
-        cfg.TRAVELOKA_INDONESIA_CAMREF = undefined;
-        const out = dealCandidates(bali(), [deal(), deal({ brand: 'Klook', url: KLOOK_LINK })], TODAY);
+    it('leaves out a Traveloka page while the visitor has no campaign, but not a link used as issued', () => {
+        const out = dealCandidates(bali(), { traveloka: null }, [deal(), deal({ brand: 'Klook', url: KLOOK_LINK })], TODAY);
         expect(out.map(c => c.brand)).toEqual(['Klook']);
     });
 
+    it("leaves out another storefront's Traveloka page, which the visitor's campaign does not pay for", () => {
+        const korea: LinkContext = { traveloka: { market: 'KR', site: 'https://www.traveloka.com/ko-kr', camref: 'kr1' } };
+        const out = dealCandidates(bali(), korea, [deal(), deal({ brand: 'Klook', url: KLOOK_LINK })], TODAY);
+        expect(out.map(c => c.brand)).toEqual(['Klook']);
+    });
+
+    it("wraps a Traveloka page that names no storefront in the visitor's own campaign", () => {
+        const korea: LinkContext = { traveloka: { market: 'KR', site: 'https://www.traveloka.com/ko-kr', camref: 'kr1' } };
+        const promo = 'https://www.traveloka.com/promotion/year-end';
+        const [c] = dealCandidates(bali(), korea, [deal({ url: promo })], TODAY);
+        expect(c.target).toEqual({
+            type: 'external', url: `https://prf.hn/click/camref:kr1/pubref:grok_property/destination:${encodeURIComponent(promo)}`,
+        });
+    });
+
     it('offers a deal through its last day and not after; one with no end date always', () => {
-        expect(dealCandidates(bali(), [deal({ ends: TODAY })], TODAY)).toHaveLength(1);
-        expect(dealCandidates(bali(), [deal({ ends: '2026-12-07' })], TODAY)).toEqual([]);
-        expect(dealCandidates(bali(), [deal({ ends: undefined })], TODAY)).toHaveLength(1);
+        expect(dealCandidates(bali(), ID_CTX, [deal({ ends: TODAY })], TODAY)).toHaveLength(1);
+        expect(dealCandidates(bali(), ID_CTX, [deal({ ends: '2026-12-07' })], TODAY)).toEqual([]);
+        expect(dealCandidates(bali(), ID_CTX, [deal({ ends: undefined })], TODAY)).toHaveLength(1);
     });
 
     it.each([
@@ -124,26 +137,26 @@ describe('dealCandidates', () => {
         ['its airport code', { cities: ['DPS'] }, { city: 'Denpasar', iata: 'DPS' }],
         ['anywhere, when the deal names no place', { cities: undefined }, { city: 'Seoul', countryCode: 'KR' }],
     ])('is for a trip to %s', (_, where, destination) => {
-        expect(dealCandidates(tripTo(destination), [deal(where as Partial<Deal>)], TODAY)).toHaveLength(1);
+        expect(dealCandidates(tripTo(destination), ID_CTX, [deal(where as Partial<Deal>)], TODAY)).toHaveLength(1);
     });
 
     it('is not for a trip elsewhere', () => {
         const seoul = tripTo({ city: 'Seoul', countryCode: 'KR', iata: 'SEL' });
-        expect(dealCandidates(seoul, [deal({ countries: ['ID'] })], TODAY)).toEqual([]);
+        expect(dealCandidates(seoul, ID_CTX, [deal({ countries: ['ID'] })], TODAY)).toEqual([]);
     });
 
     it('honours what the page wants', () => {
-        expect(dealCandidates(bali({ want: ['esim'] }), [deal()], TODAY)).toEqual([]);
+        expect(dealCandidates(bali({ want: ['esim'] }), ID_CTX, [deal()], TODAY)).toEqual([]);
     });
 
     it('carries what the card shows (end date, code, terms) and tells Grok it is a deal', () => {
-        const [c] = dealCandidates(bali(), [deal({ code: 'CHEAPGO10', terms: 'Min. spend IDR 500,000' })], TODAY);
+        const [c] = dealCandidates(bali(), ID_CTX, [deal({ code: 'CHEAPGO10', terms: 'Min. spend IDR 500,000' })], TODAY);
         expect(c.deal).toEqual({ endsOn: '2026-12-31', code: 'CHEAPGO10', terms: 'Min. spend IDR 500,000' });
         expect(c.facts).toEqual({ deal: true, promoCode: true });
     });
 
     it('carries nulls for what a plain tracking link leaves out', () => {
-        const [c] = dealCandidates(bali(), [deal({ ends: undefined })], TODAY);
+        const [c] = dealCandidates(bali(), ID_CTX, [deal({ ends: undefined })], TODAY);
         expect(c.deal).toEqual({ endsOn: null, code: null, terms: null });
         expect(c.facts).toEqual({ deal: true });
     });

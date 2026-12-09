@@ -59,12 +59,18 @@ export function unquote(value: string): string {
 const describeIssue = (issue: z.ZodIssue) =>
     (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message);
 
-/** Every RECOMMENDATION_DEAL_* variable in `env`, parsed; what could not be, as one line each. */
-export function parseDeals(env: Record<string, string | undefined>): { deals: Deal[]; problems: string[] } {
-    const deals: Deal[] = [];
+/**
+ * Every `<prefix><NAME>` variable in `env`, its value one line of JSON checked against `schema`,
+ * ordered by name (numbers by value); what could not be read, as one line each. Deals use it, and
+ * so do Traveloka's banners (banners.ts), which are written the same way.
+ */
+export function readJsonVariables<S extends z.ZodTypeAny>(
+    env: Record<string, string | undefined>, prefix: string, schema: S,
+): { values: Array<z.output<S> & { key: string }>; problems: string[] } {
+    const values: Array<z.output<S> & { key: string }> = [];
     const problems: string[] = [];
     const keys = Object.keys(env)
-        .filter(key => key.startsWith(DEAL_ENV_PREFIX) && key.length > DEAL_ENV_PREFIX.length)
+        .filter(key => key.startsWith(prefix) && key.length > prefix.length)
         .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 
     for (const key of keys) {
@@ -78,12 +84,18 @@ export function parseDeals(env: Record<string, string | undefined>): { deals: De
             problems.push(`${key} left out: its value is not valid JSON. Put it on one line in single quotes; if it has a #, type any apostrophe as ’`);
             continue;
         }
-        const parsed = DealSchema.safeParse(input);
+        const parsed = schema.safeParse(input);
         if (!parsed.success) {
             problems.push(`${key} left out: ${parsed.error.issues.map(describeIssue).join('; ')}`);
             continue;
         }
-        deals.push({ ...parsed.data, key });
+        values.push({ ...parsed.data, key });
     }
-    return { deals, problems };
+    return { values, problems };
+}
+
+/** Every RECOMMENDATION_DEAL_* variable in `env`, parsed; what could not be, as one line each. */
+export function parseDeals(env: Record<string, string | undefined>): { deals: Deal[]; problems: string[] } {
+    const { values, problems } = readJsonVariables(env, DEAL_ENV_PREFIX, DealSchema);
+    return { deals: values, problems };
 }

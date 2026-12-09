@@ -361,6 +361,28 @@ jobs:
           # person using the environment does.
           TRAVELGATEX_API_KEY: ${{ secrets.TRAVELGATEX_API_KEY || vars.TRAVELGATEX_API_KEY }}
           TRAVELGATEX_CODE: ${{ secrets.TRAVELGATEX_CODE || vars.TRAVELGATEX_CODE }}
+          # Grokbot, the trip recommender (POST /api/v2/recommendations). On once one partner
+          # program here is set, off on a host with none (it answers ranker "disabled"). The xAI
+          # key and the Travelpayouts token are credentials: set them as secrets. The rest are
+          # identifiers that appear in every link they make: variables. The camrefs are one per
+          # Traveloka Partnerize campaign; the visitor's country picks one (travelokaMarkets.ts).
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY || vars.XAI_API_KEY }}
+          XAI_MODEL: ${{ secrets.XAI_MODEL || vars.XAI_MODEL }}
+          TRAVELPAYOUTS_API_TOKEN: ${{ secrets.TRAVELPAYOUTS_API_TOKEN || vars.TRAVELPAYOUTS_API_TOKEN }}
+          TRAVELPAYOUTS_MARKER: ${{ secrets.TRAVELPAYOUTS_MARKER || vars.TRAVELPAYOUTS_MARKER }}
+          TRAVELPAYOUTS_TRS: ${{ secrets.TRAVELPAYOUTS_TRS || vars.TRAVELPAYOUTS_TRS }}
+          TRAVELPAYOUTS_PROGRAMS: ${{ secrets.TRAVELPAYOUTS_PROGRAMS || vars.TRAVELPAYOUTS_PROGRAMS }}
+          COMFORTPASS_REFERRAL_URL: ${{ secrets.COMFORTPASS_REFERRAL_URL || vars.COMFORTPASS_REFERRAL_URL }}
+          TRAVELOKA_CAMREF: ${{ secrets.TRAVELOKA_CAMREF || vars.TRAVELOKA_CAMREF }}
+          TRAVELOKA_INDONESIA_CAMREF: ${{ secrets.TRAVELOKA_INDONESIA_CAMREF || vars.TRAVELOKA_INDONESIA_CAMREF }}
+          TRAVELOKA_MALAYSIA_CAMREF: ${{ secrets.TRAVELOKA_MALAYSIA_CAMREF || vars.TRAVELOKA_MALAYSIA_CAMREF }}
+          TRAVELOKA_KOREA_CAMREF: ${{ secrets.TRAVELOKA_KOREA_CAMREF || vars.TRAVELOKA_KOREA_CAMREF }}
+          TRAVELOKA_AUSTRALIA_CAMREF: ${{ secrets.TRAVELOKA_AUSTRALIA_CAMREF || vars.TRAVELOKA_AUSTRALIA_CAMREF }}
+          # TRAVELOKA_HOTEL_GEO_<CITY>, RECOMMENDATION_DEAL_<NAME> and TRAVELOKA_BANNER_<NAME> are one
+          # variable per city, deal or banner, so they cannot be listed by name: every variable is
+          # handed over as JSON, and the script keeps those three families. Variables only; none is
+          # a credential.
+          GROKBOT_VARS: ${{ toJSON(vars) }}
         run: |
           set -euo pipefail
           umask 077
@@ -467,6 +489,34 @@ jobs:
           add TRANSLATION_BASE_URL             "${TRANSLATION_BASE_URL:-}"
           add TRAVELGATEX_API_KEY              "${TRAVELGATEX_API_KEY:-}"
           add TRAVELGATEX_CODE                 "${TRAVELGATEX_CODE:-}"
+
+          # Grokbot (see the env block above).
+          add XAI_API_KEY                      "${XAI_API_KEY:-}"
+          add XAI_MODEL                        "${XAI_MODEL:-}"
+          add TRAVELPAYOUTS_API_TOKEN          "${TRAVELPAYOUTS_API_TOKEN:-}"
+          add TRAVELPAYOUTS_MARKER             "${TRAVELPAYOUTS_MARKER:-}"
+          add TRAVELPAYOUTS_TRS                "${TRAVELPAYOUTS_TRS:-}"
+          add TRAVELPAYOUTS_PROGRAMS           "${TRAVELPAYOUTS_PROGRAMS:-}"
+          add COMFORTPASS_REFERRAL_URL         "${COMFORTPASS_REFERRAL_URL:-}"
+          add TRAVELOKA_CAMREF                 "${TRAVELOKA_CAMREF:-}"
+          add TRAVELOKA_INDONESIA_CAMREF       "${TRAVELOKA_INDONESIA_CAMREF:-}"
+          add TRAVELOKA_MALAYSIA_CAMREF        "${TRAVELOKA_MALAYSIA_CAMREF:-}"
+          add TRAVELOKA_KOREA_CAMREF           "${TRAVELOKA_KOREA_CAMREF:-}"
+          add TRAVELOKA_AUSTRALIA_CAMREF       "${TRAVELOKA_AUSTRALIA_CAMREF:-}"
+
+          # Each TRAVELOKA_HOTEL_GEO_*, RECOMMENDATION_DEAL_* and TRAVELOKA_BANNER_* variable, as
+          # KEY=value. A value over more than one line would break the env file, so it is left out
+          # with a warning (a deal or banner is one line of JSON anyway). An empty one is left out
+          # like any unset value.
+          GROKBOT_JSON="${GROKBOT_VARS:-}"
+          [ -n "$GROKBOT_JSON" ] || GROKBOT_JSON='{}'
+          GROKBOT_FAMILIES='^(TRAVELOKA_HOTEL_GEO_|RECOMMENDATION_DEAL_|TRAVELOKA_BANNER_)'
+          printf '%s' "$GROKBOT_JSON" | jq -r --arg re "$GROKBOT_FAMILIES" '
+            to_entries[] | select(.key | test($re)) | select(.value | contains("\n"))
+            | "::warning::\(.key) left out of the env file: its value spans more than one line"'
+          printf '%s' "$GROKBOT_JSON" | jq -r --arg re "$GROKBOT_FAMILIES" '
+            to_entries[] | select(.key | test($re)) | select(.value != "")
+            | select(.value | contains("\n") | not) | "\(.key)=\(.value)"' >> env.tmp
 
           aws ssm put-parameter \
             --name "${{ steps.cfg.outputs.env_param }}" \

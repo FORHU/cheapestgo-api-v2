@@ -1,28 +1,35 @@
 /**
  * Manual check of the Grokbot recommender. Needs the usual api-v2 .env (config validates on import).
  *
- * Usage: npm run recommendations-smoke
+ * Usage: npm run recommendations-smoke [-- <country>]
  *
  * 1. Prints the URL every partner catalogue entry builds for a sample Seoul trip. Needs no keys.
  *    Open each one: it must land on that partner's search for Seoul, those dates and two adults.
  *    ComfortPass must land on its site with the referral code kept. SKIP means the trip lacks what
- *    the entry needs, or a direct program's env var is unset. Open Traveloka's links in a normal
- *    browser: Traveloka shows automated ones a bot check. Its hotel link opens its hotel page
- *    unless TRAVELOKA_HOTEL_GEO_SEOUL is set.
+ *    the entry needs, or a direct program's env var is unset. Traveloka's links are printed once
+ *    per campaign that has a camref, on that campaign's storefront: each must open the same page on
+ *    that storefront. Open them in a normal browser: Traveloka shows automated ones a bot check.
+ *    Its hotel link opens its hotel page unless TRAVELOKA_HOTEL_GEO_SEOUL is set.
  * 2. Prints a Traveloka hotel search for each city given a TRAVELOKA_HOTEL_GEO_* variable, for the
- *    sample's 4 nights. Open each: it must search hotels in that city on those dates, 4 nights,
- *    1 room, 2 adults. Showing 4 rooms means `spec` holds nights and rooms the other way round
- *    (partnerCatalogue.ts).
- * 3. With TRAVELOKA_INDONESIA_CAMREF set: prints Traveloka's Partnerize tracking links. Open one: it
- *    must land on the same page as its plain URL in step 1, and the click shows in Partnerize.
- * 4. Prints every deal set with a RECOMMENDATION_DEAL_* variable, with the link its card opens.
- *    Open each: it must land on the deal's page. A variable that did not parse is listed at the
- *    top, by config.ts, with what is wrong with it.
- * 5. With the three Travelpayouts values set (a real call): converts a link for each Travelpayouts
+ *    sample's 4 nights, on the first campaign's storefront. Open each: it must search hotels in
+ *    that city on those dates, 4 nights, 1 room, 2 adults. Showing 4 rooms means `spec` holds
+ *    nights and rooms the other way round (partnerCatalogue.ts).
+ * 3. For each Traveloka campaign with a camref: prints its Partnerize tracking links. Open one: it
+ *    must land on the same page as its plain URL in step 1, and the click shows in that campaign
+ *    in Partnerize.
+ * 4. Prints every deal set with a RECOMMENDATION_DEAL_* variable, with the link its card opens for
+ *    each Traveloka campaign's visitors. Open each: it must land on the deal's page. A Traveloka
+ *    page on one country's storefront is offered only to that country's visitors. A variable that
+ *    did not parse is listed at the top, by config.ts, with what is wrong with it.
+ * 5. For each Traveloka campaign with a camref: which TRAVELOKA_BANNER_* banner each page slot
+ *    shows its visitors. Open each click link: it must land on Traveloka, and the click shows in
+ *    that campaign in Partnerize. A banner no visitor would see is listed with why.
+ * 6. With the three Travelpayouts values set (a real call): converts a link for each Travelpayouts
  *    program, Aviasales included, and prints OK or FAIL. FAIL means the account has not joined that
  *    program: leave it out of TRAVELPAYOUTS_PROGRAMS, and name every OK one.
- * 6. With at least one partner program or deal set: runs one full recommendation and prints the
- *    answer. With XAI_API_KEY and XAI_MODEL set it is a real xAI call (a fraction of a cent);
+ * 7. With at least one partner program or deal set: runs one full recommendation, as a visitor
+ *    from <country> if given (e.g. KR; none is a visitor with no country: the global campaign),
+ *    and prints the answer. With XAI_API_KEY and XAI_MODEL set it is a real xAI call (a fraction of a cent);
  *    without them, the fallback ranking.
  */
 import 'dotenv/config';
@@ -32,6 +39,8 @@ import { partnerCandidates } from '@/lib/recommendations/candidates/partners';
 import { dealLink } from '@/lib/recommendations/candidates/deals';
 import { toAffiliateLinks } from '@/lib/recommendations/affiliate';
 import { travelpayoutsConfigured, travelpayoutsJoined } from '@/lib/recommendations/configured';
+import { travelokaCampaign, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
+import { BANNER_SLOTS, bannerFor } from '@/lib/recommendations/banners';
 import { RecommendationsRequest } from '@/lib/recommendations/types';
 import { recommend, recommenderEnabled } from '@/services/recommendations.service';
 import { redis } from '@/lib/redis';
@@ -52,31 +61,50 @@ const SAMPLE = RecommendationsRequest.parse({
     ] },
 });
 
+/** Each Traveloka campaign with a camref, once: ZZ is a country no campaign covers, so the global one. */
+const CAMPAIGNS: TravelokaCampaign[] = [...new Map(
+    ['ID', 'MY', 'KR', 'AU', 'ZZ'].flatMap(country => {
+        const campaign = travelokaCampaign(country);
+        return campaign ? [[campaign.market, campaign] as const] : [];
+    }),
+).values()];
+
 async function main() {
     console.log('1) Partner links for a sample Seoul trip — open each and check where it lands:');
-    const entries = PARTNER_CATALOGUE.map(entry => ({ entry, url: entry.buildUrl(SAMPLE.trip) }));
+    const entries = PARTNER_CATALOGUE.map(entry => ({ entry, url: entry.network === 'partnerize' ? null : entry.buildUrl(SAMPLE.trip) }));
     for (const { entry, url } of entries) {
-        console.log(`   ${entry.brand} (${entry.kind}, ${entry.network}): ${url ?? 'SKIP'}`);
+        if (entry.network !== 'partnerize') {
+            console.log(`   ${entry.brand} (${entry.kind}, ${entry.network}): ${url ?? 'SKIP'}`);
+            continue;
+        }
+        if (CAMPAIGNS.length === 0) console.log(`   ${entry.brand} (${entry.kind}): SKIP, no TRAVELOKA_*CAMREF set`);
+        for (const campaign of CAMPAIGNS) {
+            console.log(`   ${entry.brand} (${entry.kind}, ${campaign.market} storefront): ${entry.buildUrl(SAMPLE.trip, campaign.site) ?? 'SKIP'}`);
+        }
     }
 
     console.log(`\n2) Traveloka hotel searches (TRAVELOKA_HOTEL_GEO_*) — each must show ${SAMPLE.trip.checkIn} to ${SAMPLE.trip.checkOut}: 4 nights, 1 room, 2 adults:`);
-    const travelokaHotels = PARTNER_CATALOGUE.find(e => e.key === 'traveloka_hotels')!;
+    const travelokaHotels = PARTNER_CATALOGUE.find(e => e.key === 'traveloka_hotels');
+    if (travelokaHotels?.network !== 'partnerize') throw new Error('traveloka_hotels is not a Partnerize entry');
+    const firstSite = CAMPAIGNS[0]?.site;
     if (config.TRAVELOKA_HOTEL_GEOS.size === 0) {
         console.log('   SKIP: no TRAVELOKA_HOTEL_GEO_ variable parsed (any that failed are listed at the top).');
+    } else if (!firstSite) {
+        console.log('   SKIP: no TRAVELOKA_*CAMREF set.');
     } else {
         for (const [place, geoId] of config.TRAVELOKA_HOTEL_GEOS) {
             // KUALA_LUMPUR → Kuala Lumpur, the name Traveloka's search box shows
             const city = place.toLowerCase().split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-            console.log(`   ${place} (geo id ${geoId}): ${travelokaHotels.buildUrl({ ...SAMPLE.trip, destination: { city } })}`);
+            console.log(`   ${place} (geo id ${geoId}): ${travelokaHotels.buildUrl({ ...SAMPLE.trip, destination: { city } }, firstSite)}`);
         }
     }
 
     console.log('\n3) Traveloka through Partnerize — each must land where its plain URL above does:');
-    if (!config.TRAVELOKA_INDONESIA_CAMREF) {
-        console.log('   SKIP: set TRAVELOKA_INDONESIA_CAMREF.');
-    } else {
-        for (const c of partnerCandidates(SAMPLE).filter(c => c.network === 'partnerize')) {
-            if (c.target.type === 'external') console.log(`   ${c.brand} (${c.kind}): ${c.target.url}`);
+    if (CAMPAIGNS.length === 0) console.log('   SKIP: set TRAVELOKA_CAMREF or a TRAVELOKA_<COUNTRY>_CAMREF.');
+    for (const campaign of CAMPAIGNS) {
+        console.log(`   ${campaign.market} campaign:`);
+        for (const c of partnerCandidates(SAMPLE, { traveloka: campaign }).filter(c => c.network === 'partnerize')) {
+            if (c.target.type === 'external') console.log(`     ${c.brand} (${c.kind}): ${c.target.url}`);
         }
     }
 
@@ -87,15 +115,47 @@ async function main() {
         const today = new Date().toISOString().slice(0, 10);
         for (const deal of config.RECOMMENDATION_DEALS) {
             const where = [...(deal.cities ?? []), ...(deal.countries ?? [])].join(', ') || 'any trip';
-            const link = dealLink(deal, 'hotel_search');
-            const shown = deal.ends && deal.ends < today ? `ENDED ${deal.ends}, not shown`
-                : link ? link.url
-                : 'SKIP: a Traveloka page needs TRAVELOKA_INDONESIA_CAMREF';
-            console.log(`   ${deal.key} — ${deal.brand} (${deal.kind}; ${where}${deal.ends ? `; until ${deal.ends}` : ''}): ${shown}`);
+            console.log(`   ${deal.key} — ${deal.brand} (${deal.kind}; ${where}${deal.ends ? `; until ${deal.ends}` : ''}):`);
+            if (deal.ends && deal.ends < today) {
+                console.log(`     ENDED ${deal.ends}, not shown`);
+                continue;
+            }
+            // A link used as issued is the same for every visitor; a Traveloka page depends on the campaign.
+            for (const campaign of CAMPAIGNS.length > 0 ? CAMPAIGNS : [null]) {
+                const link = dealLink(deal, 'hotel_search', campaign);
+                const who = campaign ? `${campaign.market} visitors` : 'every visitor';
+                const shown = link ? link.url
+                    : campaign ? 'not offered: the page is on another storefront'
+                    : 'SKIP: a Traveloka page needs a TRAVELOKA_*CAMREF';
+                console.log(`     ${who}: ${shown}`);
+                if (link?.network === 'direct') break;
+            }
         }
     }
 
-    console.log('\n5) Travelpayouts conversion — has the account joined each program?');
+    console.log('\n5) Traveloka banners — what each page slot shows each campaign\'s visitors:');
+    if (config.TRAVELOKA_BANNERS.length === 0) {
+        console.log('   SKIP: no TRAVELOKA_BANNER_* variable set.');
+    } else if (CAMPAIGNS.length === 0) {
+        console.log('   SKIP: a banner needs its campaign\'s TRAVELOKA_*CAMREF.');
+    } else {
+        for (const campaign of CAMPAIGNS) {
+            for (const slot of BANNER_SLOTS) {
+                const banner = bannerFor(slot, campaign, config.TRAVELOKA_BANNERS);
+                const shown = banner ? `${banner.image.alt} (${banner.image.width}×${banner.image.height}) → ${banner.href}` : 'none';
+                console.log(`   ${campaign.market} visitors, ${slot}: ${shown}`);
+            }
+        }
+        for (const banner of config.TRAVELOKA_BANNERS) {
+            const campaign = CAMPAIGNS.find(c => c.market === banner.market);
+            if (!campaign) console.log(`   NOT SHOWN: ${banner.key}, as no ${banner.market} camref is set`);
+            else if (!bannerFor(banner.slots[0], campaign, [banner])) {
+                console.log(`   NOT SHOWN: ${banner.key}, as its link names another campaign's camref`);
+            }
+        }
+    }
+
+    console.log('\n6) Travelpayouts conversion — has the account joined each program?');
     if (!travelpayoutsConfigured()) {
         console.log('   SKIP: set TRAVELPAYOUTS_API_TOKEN, TRAVELPAYOUTS_MARKER and TRAVELPAYOUTS_TRS.');
     } else {
@@ -111,12 +171,14 @@ async function main() {
         }
     }
 
-    console.log('\n6) Full recommendation:');
+    console.log('\n7) Full recommendation:');
     if (!recommenderEnabled()) {
-        console.log('   SKIP: set at least one partner program (Travelpayouts, TRAVELOKA_INDONESIA_CAMREF or COMFORTPASS_REFERRAL_URL) or a RECOMMENDATION_DEAL_ variable.');
+        console.log('   SKIP: set at least one partner program (Travelpayouts, a TRAVELOKA_*CAMREF or COMFORTPASS_REFERRAL_URL) or a RECOMMENDATION_DEAL_ variable.');
         return;
     }
-    console.log(JSON.stringify(await recommend(SAMPLE), null, 2));
+    const country = process.argv[2];
+    console.log(`   as a visitor from ${country ?? 'nowhere known'}:`);
+    console.log(JSON.stringify(await recommend(SAMPLE, country), null, 2));
 }
 
 main()

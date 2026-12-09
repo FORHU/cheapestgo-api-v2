@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { MOCK_SCENARIOS } from '@/lib/hotels/providers/mock/scenarios';
 import { parseDeals } from '@/lib/recommendations/deals';
+import { parseBanners } from '@/lib/recommendations/banners';
 import { parseHotelGeos } from '@/lib/recommendations/hotelGeos';
+
+/** A Partnerize campaign's camref, the `camref:` part of its tracking link. Empty counts as unset. */
+const camref = z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the camref only, e.g. 1100lAbc').optional();
 
 const schema = z.object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -58,10 +62,15 @@ const schema = z.object({
     // ComfortPass runs its own partner program (it is not on Travelpayouts). This is the referral
     // link it issues; the ComfortPass catalogue entry is skipped while it is unset.
     COMFORTPASS_REFERRAL_URL: z.string().url().optional(),
-    // Traveloka Indonesia's Partnerize campaign: the `camref:` part of its tracking link
-    // (Partnerize → Tracking). The Traveloka catalogue entries are skipped while it is unset; an
-    // empty value counts as unset.
-    TRAVELOKA_INDONESIA_CAMREF: z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the camref only, e.g. 1100lAbc').optional(),
+    // Traveloka's Partnerize campaigns (Partnerize → Tracking, the `camref:` part of each tracking
+    // link). A country's campaign serves visitors in that country, on its storefront; the global
+    // one, everyone else, on the international site (travelokaMarkets.ts). Unset: that country's
+    // visitors get the global campaign, and with no global camref, no Traveloka links.
+    TRAVELOKA_CAMREF: camref,
+    TRAVELOKA_INDONESIA_CAMREF: camref,
+    TRAVELOKA_MALAYSIA_CAMREF: camref,
+    TRAVELOKA_KOREA_CAMREF: camref,
+    TRAVELOKA_AUSTRALIA_CAMREF: camref,
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -181,8 +190,14 @@ for (const problem of deals.problems) console.warn(`⚠️  ${problem}`);
 const hotelGeos = parseHotelGeos(process.env);
 for (const problem of hotelGeos.problems) console.warn(`⚠️  ${problem}`);
 
+// Traveloka's banners: one TRAVELOKA_BANNER_<NAME> variable each (lib/recommendations/banners.ts),
+// written and read like deals.
+const banners = parseBanners(process.env);
+for (const problem of banners.problems) console.warn(`⚠️  ${problem}`);
+
 export const config = {
     ...parsed.data,
     RECOMMENDATION_DEALS: deals.deals,
     TRAVELOKA_HOTEL_GEOS: hotelGeos.geos as ReadonlyMap<string, string>,
+    TRAVELOKA_BANNERS: banners.banners,
 };

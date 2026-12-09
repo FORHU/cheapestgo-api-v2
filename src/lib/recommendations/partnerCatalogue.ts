@@ -1,5 +1,6 @@
 import { config } from '@/config';
 import { placeKey } from '@/lib/recommendations/hotelGeos';
+import type { TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
 
 /**
@@ -8,9 +9,9 @@ import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
  * `network: 'travelpayouts'` — `buildUrl` returns the partner's plain URL and the service converts
  * it with the Links API. It only earns once the account has joined that program in the
  * Travelpayouts dashboard; until then the conversion is refused and the pick dropped.
- * `network: 'partnerize'` — `buildUrl` returns the partner's plain URL, and the candidate carries
- * the campaign's Partnerize tracking link to it (partnerize.ts), built with no API call. The entry
- * is skipped while its `camref()` is unset.
+ * `network: 'partnerize'` — `buildUrl` returns the partner's plain URL on the storefront of the
+ * entry's `campaign`, and the candidate carries that campaign's Partnerize tracking link to it
+ * (partnerize.ts), built with no API call. The entry is skipped while there is no campaign.
  * `network: 'direct'` — the program runs its own partnership; `buildUrl` returns a URL that already
  * carries the referral code, and the service sends it as is.
  *
@@ -19,23 +20,33 @@ import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
  * the viewer's language. Every URL here is checked by eye with `npm run recommendations-smoke`.
  */
 type EntryBase = {
-    key:      string;
-    brand:    string;
-    kind:     PickKind;
-    buildUrl: (trip: Trip) => string | null;
+    key:   string;
+    brand: string;
+    kind:  PickKind;
 };
+
+/** What a request's links go out under: the visitor's Traveloka campaign (travelokaMarkets.ts). */
+export interface LinkContext {
+    traveloka: TravelokaCampaign | null;
+}
+
 export type PartnerEntry =
-    | (EntryBase & { network: Exclude<Network, 'partnerize'> })
-    | (EntryBase & { network: 'partnerize'; camref: () => string | undefined });
+    | (EntryBase & { network: Exclude<Network, 'partnerize'>; buildUrl: (trip: Trip) => string | null })
+    | (EntryBase & {
+        network:  'partnerize';
+        /** The campaign whose camref tracks the link and whose storefront it opens; null skips the entry. */
+        campaign: (ctx: LinkContext) => Pick<TravelokaCampaign, 'site' | 'camref'> | null;
+        buildUrl: (trip: Trip, site: string) => string | null;
+    });
 
 /**
- * Traveloka Indonesia, the approved Partnerize campaign, in English; its storefront prices in rupiah.
- * Traveloka does not publish its URL parameters: these follow the URLs its own site produces. Not
- * yet checked by eye, because Traveloka shows automated browsers a bot check: open each link the
- * smoke script prints in a normal browser.
+ * Traveloka, on the storefront of the visitor's campaign (travelokaMarkets.ts): `site` is its root,
+ * e.g. https://www.traveloka.com/en-my. Traveloka does not publish its URL parameters: these follow
+ * the URLs its own site produces, and assume each storefront has the same paths. Not yet checked by
+ * eye, because Traveloka shows automated browsers a bot check: open each link the smoke script
+ * prints in a normal browser.
  */
-const TRAVELOKA_ID = 'https://www.traveloka.com/en-id';
-const travelokaIdCamref = () => config.TRAVELOKA_INDONESIA_CAMREF;
+const fromTravelokaCampaign = ({ traveloka }: LinkContext) => traveloka;
 /** 2027-01-10 → 10-01-2027, the date order of Traveloka's URLs. */
 const dayMonthYear = (day: string) => day.split('-').reverse().join('-');
 const countryName = (code: string) => new Intl.DisplayNames(['en'], { type: 'region' }).of(code);
@@ -61,15 +72,15 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
         brand: 'Traveloka',
         kind: 'hotel',
         network: 'partnerize',
-        camref: travelokaIdCamref,
-        buildUrl: (trip) => {
+        campaign: fromTravelokaCampaign,
+        buildUrl: (trip, site) => {
             const geoId = travelokaGeoId(trip.destination);
-            if (!geoId || !trip.checkIn || !trip.checkOut) return `${TRAVELOKA_ID}/hotel`;
+            if (!geoId || !trip.checkIn || !trip.checkOut) return `${site}/hotel`;
             const spec = [
                 dayMonthYear(trip.checkIn), dayMonthYear(trip.checkOut), nightsBetween(trip.checkIn, trip.checkOut), 1,
                 'HOTEL_GEO', geoId, encodeURIComponent(trip.destination.city.replace(/\./g, '')), trip.adults,
             ].join('.');
-            return `${TRAVELOKA_ID}/hotel/search?spec=${spec}`;
+            return `${site}/hotel/search?spec=${spec}`;
         },
     },
     {
@@ -80,12 +91,12 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
         brand: 'Traveloka',
         kind: 'flight',
         network: 'partnerize',
-        camref: travelokaIdCamref,
-        buildUrl: (trip) => {
+        campaign: fromTravelokaCampaign,
+        buildUrl: (trip, site) => {
             const from = trip.origin?.iata;
             const to = trip.destination.iata;
-            if (!from || !to || !trip.departDate) return `${TRAVELOKA_ID}/flight`;
-            const url = new URL(`${TRAVELOKA_ID}/flight/fullsearch`);
+            if (!from || !to || !trip.departDate) return `${site}/flight`;
+            const url = new URL(`${site}/flight/fullsearch`);
             url.searchParams.set('ap', `${from}.${to}`);
             url.searchParams.set('dt', `${dayMonthYear(trip.departDate)}.${trip.returnDate ? dayMonthYear(trip.returnDate) : 'NA'}`);
             url.searchParams.set('ps', `${trip.adults}.${trip.children ?? 0}.0`);
@@ -165,9 +176,9 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
         brand: 'Traveloka',
         kind: 'activity',
         network: 'partnerize',
-        camref: travelokaIdCamref,
-        buildUrl: (trip) => {
-            const url = new URL(`${TRAVELOKA_ID}/activities/search`);
+        campaign: fromTravelokaCampaign,
+        buildUrl: (trip, site) => {
+            const url = new URL(`${site}/activities/search`);
             url.searchParams.set('q', trip.destination.city);
             return url.toString();
         },
@@ -179,10 +190,10 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
         brand: 'Traveloka',
         kind: 'esim',
         network: 'partnerize',
-        camref: travelokaIdCamref,
-        buildUrl: (trip) => {
+        campaign: fromTravelokaCampaign,
+        buildUrl: (trip, site) => {
             const { city, countryCode } = trip.destination;
-            const url = new URL(`${TRAVELOKA_ID}/activities/search`);
+            const url = new URL(`${site}/activities/search`);
             url.searchParams.set('q', `eSIM ${(countryCode && countryName(countryCode)) || city}`);
             return url.toString();
         },
@@ -194,7 +205,7 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
         brand: 'Traveloka',
         kind: 'transfer',
         network: 'partnerize',
-        camref: travelokaIdCamref,
-        buildUrl: () => `${TRAVELOKA_ID}/airport-transfer`,
+        campaign: fromTravelokaCampaign,
+        buildUrl: (_trip, site) => `${site}/airport-transfer`,
     },
 ];

@@ -11,9 +11,14 @@ const cfg = vi.hoisted(() => ({
     TRAVELPAYOUTS_MARKER: '123456',
     TRAVELPAYOUTS_TRS: '100000',
     COMFORTPASS_REFERRAL_URL: 'https://comfortpass.travel/?ref=cheapestgo' as string | undefined,
+    TRAVELOKA_CAMREF: undefined as string | undefined,
     TRAVELOKA_INDONESIA_CAMREF: '1100lTest' as string | undefined,
+    TRAVELOKA_MALAYSIA_CAMREF: undefined as string | undefined,
+    TRAVELOKA_KOREA_CAMREF: undefined as string | undefined,
+    TRAVELOKA_AUSTRALIA_CAMREF: undefined as string | undefined,
     TRAVELOKA_HOTEL_GEOS: new Map<string, string>(),
     RECOMMENDATION_DEALS: [] as unknown[],
+    TRAVELOKA_BANNERS: [] as unknown[],
 }));
 const m = vi.hoisted(() => ({
     aviasales: vi.fn(), grok: vi.fn(), links: vi.fn(), cacheGet: vi.fn(), cacheSet: vi.fn(),
@@ -25,7 +30,7 @@ vi.mock('@/lib/recommendations/candidates/aviasales', () => ({ aviasalesCandidat
 vi.mock('@/lib/recommendations/grok', () => ({ rankWithGrok: m.grok }));
 vi.mock('@/lib/recommendations/affiliate', () => ({ toAffiliateLinks: m.links }));
 
-import { recommend } from '@/services/recommendations.service';
+import { partnerBanner, recommend } from '@/services/recommendations.service';
 import { RecommendationsRequest, type CandidateDraft } from '@/lib/recommendations/types';
 
 const AVIASALES_FARE: CandidateDraft = {
@@ -72,9 +77,14 @@ beforeEach(() => {
     cfg.XAI_API_KEY = 'xai-key';
     cfg.TRAVELPAYOUTS_API_TOKEN = 'tp-token';
     cfg.COMFORTPASS_REFERRAL_URL = COMFORTPASS;
+    cfg.TRAVELOKA_CAMREF = undefined;
     cfg.TRAVELOKA_INDONESIA_CAMREF = CAMREF;
+    cfg.TRAVELOKA_MALAYSIA_CAMREF = undefined;
+    cfg.TRAVELOKA_KOREA_CAMREF = undefined;
+    cfg.TRAVELOKA_AUSTRALIA_CAMREF = undefined;
     cfg.TRAVELOKA_HOTEL_GEOS = new Map();
     cfg.RECOMMENDATION_DEALS = [];
+    cfg.TRAVELOKA_BANNERS = [];
     m.cacheGet.mockResolvedValue(null);
     m.cacheSet.mockResolvedValue(undefined);
     m.aviasales.mockResolvedValue([AVIASALES_FARE]);
@@ -86,7 +96,7 @@ describe('recommend', () => {
         cfg.TRAVELPAYOUTS_API_TOKEN = undefined;
         cfg.COMFORTPASS_REFERRAL_URL = undefined;
         cfg.TRAVELOKA_INDONESIA_CAMREF = undefined;
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res).toMatchObject({ ranker: 'disabled', picks: [] });
         expect(m.aviasales).not.toHaveBeenCalled();
         expect(m.grok).not.toHaveBeenCalled();
@@ -94,7 +104,7 @@ describe('recommend', () => {
 
     it('ranks with the fallback, without calling Grok, while xAI is not configured', async () => {
         cfg.XAI_API_KEY = undefined;
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res.ranker).toBe('fallback');
         // the fare holds the partner flight place, so Traveloka's flight search waits
         expect(res.picks.map(label)).toEqual(['Cheap Hotel', 'Aviasales:flight', 'Traveloka:hotel', 'GetYourGuide:activity']);
@@ -106,7 +116,7 @@ describe('recommend', () => {
         cfg.TRAVELPAYOUTS_API_TOKEN = undefined;
         cfg.COMFORTPASS_REFERRAL_URL = undefined;
         m.aviasales.mockResolvedValue([]);   // what aviasalesCandidates answers without Travelpayouts
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res.ranker).toBe('fallback');
         expect(res.picks.map(label)).toEqual(['Cheap Hotel', 'Traveloka:hotel', 'Traveloka:flight', 'Traveloka:activity']);
         for (const pick of res.picks.slice(1)) {
@@ -122,7 +132,7 @@ describe('recommend', () => {
     it('shows a deal for the trip ahead of the general link of its kind, with what its card needs', async () => {
         cfg.XAI_API_KEY = undefined;
         cfg.RECOMMENDATION_DEALS = [SEOUL_DEAL];
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         // the deal takes the activity place GetYourGuide's general link held without it
         expect(res.picks.map(p => p.title)).toEqual(['Cheap Hotel', '5J MNL → SEL', 'Lotte World, 15% off', 'Traveloka']);
         const deal = res.picks[2];
@@ -144,7 +154,7 @@ describe('recommend', () => {
         cfg.TRAVELOKA_INDONESIA_CAMREF = undefined;
         cfg.RECOMMENDATION_DEALS = [{ ...SEOUL_DEAL, brand: 'Klook', url: KLOOK_LINK }];
         m.aviasales.mockResolvedValue([]);
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res.ranker).toBe('fallback');
         expect(res.picks.map(label)).toEqual(['Cheap Hotel', 'Klook:activity']);
         expect(res.picks[1].target).toEqual({ type: 'external', url: KLOOK_LINK });
@@ -157,7 +167,7 @@ describe('recommend', () => {
             { id: 'c2', reason: 'Cheapest stay on the list.' },
             { id: 'c8', reason: 'Day tours from the centre.' },
         ]);
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res.ranker).toBe('grok');
         expect(res.picks.map(p => p.title)).toEqual(['Booking.com', 'Cheap Hotel', 'GetYourGuide']);
         expect(res.picks[0]).toMatchObject({ source: 'partner', sponsored: true, price: null, reason: 'More choice near Myeongdong.' });
@@ -169,7 +179,7 @@ describe('recommend', () => {
 
     it("passes a direct partner's referral link through without converting it", async () => {
         m.grok.mockResolvedValue([{ id: 'c9', reason: 'Skip the queues at Manila.' }, { id: 'c2', reason: 'Cheapest stay.' }]);
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res.picks[0]).toMatchObject({
             brand: 'ComfortPass', kind: 'airport_service', source: 'partner', sponsored: true,
             target: { type: 'external', url: COMFORTPASS },
@@ -179,15 +189,17 @@ describe('recommend', () => {
 
     it('caches a Grok answer for ten minutes', async () => {
         m.grok.mockResolvedValue([{ id: 'c2', reason: 'Cheapest.' }]);
-        const res = await recommend(request());
-        // v2: picks gained `deal`, so an answer cached in v1's shape is never served
-        expect(m.cacheSet).toHaveBeenCalledWith(expect.stringMatching(/^grok:rec:v2:/), res, 600);
+        const res = await recommend(request(), 'ID');
+        // v3 keys by the visitor's Traveloka market, so no answer cached without one is served
+        expect(m.cacheSet).toHaveBeenCalledWith(expect.stringMatching(/^grok:rec:v3:ID:/), res, 600);
     });
 
     it('answers from the cache with a fresh requestId', async () => {
-        m.cacheGet.mockResolvedValue({ requestId: 'old', ranker: 'grok', picks: [] });
-        const res = await recommend(request());
+        m.cacheGet.mockResolvedValue({ requestId: 'old', ranker: 'grok', picks: [], market: { country: 'XX', traveloka: 'ID' } });
+        const res = await recommend(request(), 'ID');
         expect(res.requestId).not.toBe('old');
+        // the cached answer was for another visitor on the same campaign; this one sees their own country
+        expect(res.market).toEqual({ country: 'ID', traveloka: 'ID' });
         expect(m.grok).not.toHaveBeenCalled();
     });
 
@@ -195,13 +207,13 @@ describe('recommend', () => {
         m.grok.mockResolvedValue([{ id: 'c6', reason: 'a' }, { id: 'c2', reason: 'b' }, { id: 'c8', reason: 'c' }]);
         m.links.mockImplementation(async (urls: string[]) =>
             new Map(urls.filter(u => u.includes('booking.com')).map(u => [u, `aff:${u}`] as const)));
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res.picks.map(p => p.title)).toEqual(['Booking.com', 'Cheap Hotel']);
     });
 
     it('falls back, uncached and without reasons, when Grok fails', async () => {
         m.grok.mockRejectedValue(new Error('xAI answered 503'));
-        const res = await recommend(request());
+        const res = await recommend(request(), 'ID');
         expect(res.ranker).toBe('fallback');
         // cheapest own hotel, the Aviasales fare, then the first unpriced partner offer of each kind
         expect(res.picks.map(p => p.title)).toEqual(['Cheap Hotel', '5J MNL → SEL', 'Traveloka', 'GetYourGuide']);
@@ -211,15 +223,118 @@ describe('recommend', () => {
 
     it('keeps one CheapestGo pick when Grok chose only partners', async () => {
         m.grok.mockResolvedValue([{ id: 'c6', reason: 'a' }, { id: 'c3', reason: 'b' }, { id: 'c8', reason: 'c' }]);
-        const res = await recommend(request({ limit: 3 }));
+        const res = await recommend(request({ limit: 3 }), 'ID');
         expect(res.picks.map(p => p.title)).toEqual(['Booking.com', '5J MNL → SEL', 'Dear Hotel']);
         expect(res.picks[2].reason).toBeNull();
     });
 
     it('does not call Grok when there is nothing to rank', async () => {
         m.aviasales.mockResolvedValue([]);
-        const res = await recommend(request({ want: ['insurance'], ownResults: undefined }));
+        const res = await recommend(request({ want: ['insurance'], ownResults: undefined }), 'ID');
         expect(res).toMatchObject({ ranker: 'grok', picks: [] });
         expect(m.grok).not.toHaveBeenCalled();
+    });
+});
+
+describe("recommend: the visitor's Traveloka campaign", () => {
+    /** Traveloka alone, ranked by the fallback, so every partner pick is a Traveloka link. */
+    const travelokaOnly = () => {
+        cfg.XAI_API_KEY = undefined;
+        cfg.TRAVELPAYOUTS_API_TOKEN = undefined;
+        cfg.COMFORTPASS_REFERRAL_URL = undefined;
+        m.aviasales.mockResolvedValue([]);
+    };
+    const partnerUrls = (res: Awaited<ReturnType<typeof recommend>>) => res.picks
+        .filter(p => p.source === 'partner')
+        .map(p => (p.target.type === 'external' ? decodeURIComponent(p.target.url) : ''));
+
+    it("sends a visitor in Malaysia to the Malaysian campaign, on Traveloka's Malaysian storefront", async () => {
+        travelokaOnly();
+        cfg.TRAVELOKA_MALAYSIA_CAMREF = 'my1';
+        const res = await recommend(request(), 'MY');
+        expect(res.market).toEqual({ country: 'MY', traveloka: 'MY' });
+        expect(partnerUrls(res)).toHaveLength(3);
+        for (const url of partnerUrls(res)) {
+            expect(url).toMatch(/^https:\/\/prf\.hn\/click\/camref:my1\/pubref:grok_hotel_search\/destination:https:\/\/www\.traveloka\.com\/en-my\//);
+        }
+    });
+
+    it('sends a visitor no country campaign covers to the global campaign, on the international site', async () => {
+        travelokaOnly();
+        cfg.TRAVELOKA_INDONESIA_CAMREF = undefined;
+        cfg.TRAVELOKA_CAMREF = 'gl1';   // and the recommender is on with this alone
+        const res = await recommend(request(), 'PH');
+        expect(res.market).toEqual({ country: 'PH', traveloka: 'global' });
+        expect(partnerUrls(res).length).toBeGreaterThan(0);
+        for (const url of partnerUrls(res)) expect(url).toMatch(/camref:gl1\/.*destination:https:\/\/www\.traveloka\.com\/en-en\//);
+    });
+
+    it('gives a visitor no Traveloka picks when neither their country nor the global campaign is set', async () => {
+        const res = await recommend(request(), 'PH');
+        expect(res.market).toEqual({ country: 'PH', traveloka: null });
+        expect(res.picks.map(p => p.brand)).not.toContain('Traveloka');
+    });
+
+    it('treats a request without the country header as a visitor no country campaign covers', async () => {
+        travelokaOnly();
+        cfg.TRAVELOKA_CAMREF = 'gl1';
+        const res = await recommend(request());
+        expect(res.market).toEqual({ country: null, traveloka: 'global' });
+    });
+
+    it("keys the cached answer by the visitor's campaign, so one country's links never reach another's visitors", async () => {
+        cfg.TRAVELOKA_MALAYSIA_CAMREF = 'my1';
+        m.grok.mockResolvedValue([{ id: 'c2', reason: 'Cheapest.' }]);
+        await recommend(request(), 'MY');
+        await recommend(request(), 'PH');
+        const keys = m.cacheGet.mock.calls.map(([key]) => String(key));
+        expect(keys[0]).toMatch(/^grok:rec:v3:MY:/);
+        expect(keys[1]).toMatch(/^grok:rec:v3:none:/);
+        expect(keys[0].replace(':MY:', ':')).toBe(keys[1].replace(':none:', ':'));
+    });
+});
+
+/** Banners as config.ts hands them over, parsed from TRAVELOKA_BANNER_* variables. */
+const bannerOf = (market: string, camref: string, alt: string) => ({
+    key: `TRAVELOKA_BANNER_${market}`, market, slots: ['landing', 'hotel_search'],
+    href: `https://prf.hn/click/camref:${camref}/creativeref:1`, image: `https://prf.hn/display/camref:${camref}/creativeref:1`,
+    width: 728, height: 90, alt,
+});
+
+describe('partnerBanner', () => {
+    beforeEach(() => {
+        cfg.TRAVELOKA_MALAYSIA_CAMREF = 'my1';
+        cfg.TRAVELOKA_CAMREF = 'gl1';
+        cfg.TRAVELOKA_BANNERS = [bannerOf('MY', 'my1', 'Malaysia'), bannerOf('global', 'gl1', 'Global')];
+    });
+
+    it("gives a visitor their own campaign's banner, and says whose it is", () => {
+        expect(partnerBanner('landing', 'my')).toEqual({
+            banner: {
+                href: 'https://prf.hn/click/camref:my1/creativeref:1',
+                image: { src: 'https://prf.hn/display/camref:my1/creativeref:1', width: 728, height: 90, alt: 'Malaysia' },
+            },
+            market: { country: 'MY', traveloka: 'MY' },
+        });
+    });
+
+    it('gives a visitor elsewhere, or of unknown country, the global banner', () => {
+        expect(partnerBanner('landing', 'PH').banner?.image.alt).toBe('Global');
+        expect(partnerBanner('hotel_search').banner?.image.alt).toBe('Global');
+        expect(partnerBanner('hotel_search').market).toEqual({ country: null, traveloka: 'global' });
+    });
+
+    it('gives nothing for a slot no banner names, or while the visitor has no campaign', () => {
+        expect(partnerBanner('flight_search', 'MY').banner).toBeNull();
+        cfg.TRAVELOKA_CAMREF = undefined;
+        expect(partnerBanner('landing', 'PH')).toEqual({ banner: null, market: { country: 'PH', traveloka: null } });
+    });
+
+    it('works while the recommender itself is off', () => {
+        cfg.TRAVELPAYOUTS_API_TOKEN = undefined;
+        cfg.COMFORTPASS_REFERRAL_URL = undefined;
+        cfg.TRAVELOKA_INDONESIA_CAMREF = undefined;
+        cfg.TRAVELOKA_MALAYSIA_CAMREF = undefined;
+        expect(partnerBanner('landing', 'MY').banner?.image.alt).toBe('Global');
     });
 });

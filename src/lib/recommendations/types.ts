@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { TravelokaMarket } from '@/lib/recommendations/travelokaMarkets';
 
 /**
  * What a pick can be. Hotels and flights come from CheapestGo and from partners; the rest are
@@ -125,7 +126,15 @@ export type RecommendedPick = {
     sponsored: boolean;
     deal:      PickDeal | null;
 };
-export type RecommendationsResponse = { requestId: string; ranker: Ranker; picks: RecommendedPick[] };
+/**
+ * Who the answer was for: the visitor's country as Cloudflare reported it (null without the header),
+ * and the Traveloka campaign that country got (null when there is none). Not cached: two visitors
+ * on the same campaign share a cached answer, and each sees their own country here.
+ */
+export type RecommendationsMarket = { country: string | null; traveloka: TravelokaMarket | null };
+export type RecommendationsResponse = {
+    requestId: string; ranker: Ranker; picks: RecommendedPick[]; market: RecommendationsMarket;
+};
 
 export function wants(req: { want?: PickKind[] }, kind: PickKind): boolean {
     return !req.want || req.want.includes(kind);
