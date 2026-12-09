@@ -154,6 +154,37 @@ async function writePage(sql: Sql, hotels: PortfolioHotel[]): Promise<number> {
 
             -- Listed again, so no longer delisted. A seasonal absence needs no intervention.
             delisted_at = NULL
+
+        -- Only rows this page actually changes.
+        --
+        -- Without this, every one of 1.27M hotels is rewritten on every run: DO UPDATE writes
+        -- a new row version whether or not a column differs, and each one costs an index entry
+        -- in every index on the table and a WAL record to go with it. A portfolio barely moves
+        -- between nights — a handful of hotels appear, a handful leave — so nearly all of that
+        -- work was being done to store what was already there. Measured on production
+        -- 2026-12-09: 30 seconds a 500-row page, against about one second for the same page
+        -- read and discarded.
+        --
+        -- delisted_at leads deliberately. A hotel that is back must be relisted even when
+        -- nothing else about it has changed, and that is the one case where every other test
+        -- here is false.
+        --
+        -- Each column is guarded the way the SET above treats it, not merely compared: a null
+        -- from the supplier is absence of news and leaves what we hold, so it must not count as
+        -- a difference. The same for a zero category and a zero coordinate.
+        WHERE hotel_content.delisted_at IS NOT NULL
+           OR (EXCLUDED.name     IS NOT NULL AND hotel_content.name     IS DISTINCT FROM EXCLUDED.name)
+           OR (EXCLUDED.country  IS NOT NULL AND hotel_content.country  IS DISTINCT FROM EXCLUDED.country)
+           OR (EXCLUDED.city     IS NOT NULL AND hotel_content.city     IS DISTINCT FROM EXCLUDED.city)
+           OR (EXCLUDED.address  IS NOT NULL AND hotel_content.address  IS DISTINCT FROM EXCLUDED.address)
+           OR (EXCLUDED.giata_id IS NOT NULL AND hotel_content.giata_id IS DISTINCT FROM EXCLUDED.giata_id)
+           OR (EXCLUDED.star_rating > 0
+               AND hotel_content.star_rating IS DISTINCT FROM EXCLUDED.star_rating)
+           -- The ADR-0024 repair: a supplier coordinate replaces a geocoded one, or fills a gap.
+           OR (EXCLUDED.lat <> 0 AND EXCLUDED.lng <> 0
+               AND hotel_content.osm_geocoded_at IS NOT NULL)
+           OR (EXCLUDED.lat <> 0 AND hotel_content.lat = 0)
+           OR (EXCLUDED.lng <> 0 AND hotel_content.lng = 0)
         RETURNING (xmax = 0) AS inserted
     `;
 
