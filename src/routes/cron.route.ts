@@ -927,13 +927,31 @@ router.get('/fill-dest-cache', async (req: Request, res: Response, next: NextFun
         const minHotels = parseInt((req.query.min_hotels as string) ?? '5', 10);
         const t0        = Date.now();
 
-        // Cities in hotel_content with enough hotels but no dest code, ordered by hotel count
+        // Cities in hotel_content with enough hotels but no dest code, ordered by hotel count.
+        //
+        // NOT EXISTS, deliberately. This used a `NOT IN` subquery over `tgx_destination_cache`,
+        // and that is what made this job run for two days on 2026-12-08 before it was cancelled
+        // by hand. PostgreSQL never rewrites a `NOT IN` subquery as an
+        // anti-join; it hashes the subquery result when that fits work_mem and otherwise falls
+        // back to a Materialize node rescanned once per outer row. The cache passed 458k rows, the
+        // hash stopped fitting, and the plan quietly became ~267k x 458k comparisons — EXPLAIN put
+        // it at a cost of 4.9 billion. NOT EXISTS is a real anti-join node, so the planner can
+        // hash or merge it and spill to disk instead of degrading to a nested loop.
+        //
+        // Identical in meaning here because `city_key` is the primary key and so never NULL — the
+        // three-valued logic that makes the two forms differ cannot arise.
+        //
+        // Neither the lower(city) index nor the statement_timeout fixed this. The index is what
+        // the scan below uses; the timeout only shortened the failure from two days to thirty
+        // minutes. The query still never returned, so no destination was ever resolved.
         const rows = await prisma.$queryRaw<{ city: string; cnt: bigint }[]>`
             SELECT lower(hc.city) AS city, count(*) AS cnt
             FROM hotel_content hc
             WHERE hc.city IS NOT NULL
               AND hc.city != ''
-              AND lower(hc.city) NOT IN (SELECT city_key FROM tgx_destination_cache)
+              AND NOT EXISTS (
+                  SELECT 1 FROM tgx_destination_cache c WHERE c.city_key = lower(hc.city)
+              )
             GROUP BY lower(hc.city)
             HAVING count(*) >= ${minHotels}
             ORDER BY count(*) DESC
