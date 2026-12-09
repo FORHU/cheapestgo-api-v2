@@ -67,6 +67,27 @@ export interface GolfPayments {
     refund(id: string, amount: number, idempotencyKey: string): Promise<void>;
 }
 
+/**
+ * Stripe does not have this payment, and never will.
+ *
+ * It is the answer when the id was deleted, and also when it belongs to a different account —
+ * a sandbox intent read with a live key reads exactly the same way. Either reading says the
+ * same thing: there is no authorisation here, so there is no money to release or capture. That
+ * is a fact about the payment rather than a transport failure, so it is reported, not thrown.
+ *
+ * CG-J4013H is why this exists. A production golf hold was minted against the sandbox account
+ * on 2026-11-12 (see `project_stripe_account_ids`: `CJsDyAXJ3J` is sandbox, production is
+ * `C6cOjdwOIC`). Every sweep since then called `retrieve`, caught the throw, counted a failure
+ * and left the hold open — so the tee time stayed off sale for 27 days and the next pass did
+ * the same thing again. A permanent condition retried on a 5-minute loop never resolves.
+ */
+const isMissing = (err: unknown): boolean =>
+    (err as { code?: string } | null)?.code === 'resource_missing'
+    || (err as { statusCode?: number } | null)?.statusCode === 404;
+
+/** Not one of Stripe's own PaymentIntent statuses, deliberately — see [isMissing]. */
+export const INTENT_MISSING = 'missing';
+
 export const stripePayments: GolfPayments = {
     async create({ amount, currency, description, metadata, idempotencyKey }) {
         const intent = await stripe.paymentIntents.create({
@@ -80,8 +101,16 @@ export const stripePayments: GolfPayments = {
         return { id: intent.id, clientSecret: intent.client_secret! };
     },
     async retrieve(id) {
-        const intent = await stripe.paymentIntents.retrieve(id);
-        return { status: intent.status, clientSecret: intent.client_secret };
+        try {
+            const intent = await stripe.paymentIntents.retrieve(id);
+            return { status: intent.status, clientSecret: intent.client_secret };
+        } catch (err) {
+            if (!isMissing(err)) throw err;
+            // No client secret, so `start` stops trying to resume the hold and prices a fresh
+            // one — which is what the customer needs. Before this, a hold whose intent had gone
+            // threw a 500 and the tee time could not be booked again at all.
+            return { status: INTENT_MISSING, clientSecret: null };
+        }
     },
     async capture(id, idempotencyKey) {
         try {
@@ -97,6 +126,13 @@ export const stripePayments: GolfPayments = {
             await stripe.paymentIntents.cancel(id);
             return 'released';
         } catch (err) {
+            // Nothing to cancel is already the end state this asks for. Saying `released` here
+            // is what lets the sweep close the booking instead of counting a failure forever;
+            // the hold and the decline paths both go through this one call.
+            if (isMissing(err)) {
+                console.warn(`[golf] payment ${id} is not in this Stripe account — nothing to release`);
+                return 'released';
+            }
             const intent = await stripe.paymentIntents.retrieve(id).catch(() => null);
             if (intent?.status === 'canceled') return 'released';
             if (intent?.status === 'succeeded') return 'captured';
