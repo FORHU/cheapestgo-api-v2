@@ -1,6 +1,11 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
-const cfg = vi.hoisted(() => ({ TRAVELPAYOUTS_API_TOKEN: 'tp-token' }));
+const cfg = vi.hoisted(() => ({
+    TRAVELPAYOUTS_API_TOKEN: 'tp-token',
+    TRAVELPAYOUTS_MARKER: '123456',
+    TRAVELPAYOUTS_TRS: '100000' as string | undefined,
+    TRAVELPAYOUTS_PROGRAMS: undefined as string | undefined,
+}));
 vi.mock('@/config', () => ({ config: cfg }));
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
@@ -24,6 +29,7 @@ function answer(body: unknown, status = 200) {
     return fetchMock;
 }
 
+beforeEach(() => { cfg.TRAVELPAYOUTS_TRS = '100000'; cfg.TRAVELPAYOUTS_PROGRAMS = undefined; });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('aviasalesCandidates', () => {
@@ -37,6 +43,12 @@ describe('aviasalesCandidates', () => {
             price: { amount: 182, currency: 'USD', basis: 'from' },
             target: { type: 'external', url: 'https://www.aviasales.com/search/MNL1001SEL17011?t=5J17999' },
         });
+    });
+
+    it('asks Aviasales when TRAVELPAYOUTS_PROGRAMS names it', async () => {
+        cfg.TRAVELPAYOUTS_PROGRAMS = 'Trip.com, Aviasales';
+        answer(fares);
+        expect(await aviasalesCandidates(request())).toHaveLength(3);
     });
 
     it("asks for the trip's route, dates and currency, with the token in a header", async () => {
@@ -58,6 +70,10 @@ describe('aviasalesCandidates', () => {
         ['no origin airport', () => request({ origin: { city: 'Manila' } })],
         ['no departure date', () => request({ departDate: undefined, returnDate: undefined })],
         ['flights not wanted', () => request({}, { want: ['hotel'] })],
+        // Its fares would link through Travelpayouts, which cannot convert them without all three values.
+        ['Travelpayouts not fully configured', () => { cfg.TRAVELPAYOUTS_TRS = undefined; return request(); }],
+        // The account lists the programs it has joined, and Aviasales is not among them.
+        ['Aviasales left out of TRAVELPAYOUTS_PROGRAMS', () => { cfg.TRAVELPAYOUTS_PROGRAMS = 'Trip.com'; return request(); }],
     ])('does not call Aviasales with %s', async (_label, build) => {
         const fetchMock = answer(fares);
         expect(await aviasalesCandidates(build())).toEqual([]);

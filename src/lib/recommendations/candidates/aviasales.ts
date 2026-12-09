@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { config } from '@/config';
 import { logger } from '@/lib/logger';
+import { travelpayoutsJoined } from '@/lib/recommendations/configured';
 import { compactFacts, wants, type CandidateDraft, type RecommendationsRequest } from '@/lib/recommendations/types';
 
 const ENDPOINT   = 'https://api.travelpayouts.com/aviasales/v3/prices_for_dates';
@@ -28,6 +29,9 @@ export async function aviasalesCandidates(req: RecommendationsRequest): Promise<
     const { trip } = req;
     const origin = trip.origin?.iata;
     const destination = trip.destination.iata;
+    // Without all three Travelpayouts values, or with Aviasales left out of the programs joined,
+    // its fares' links could not be converted.
+    if (!travelpayoutsJoined('Aviasales')) return [];
     if (!wants(req, 'flight') || !origin || !destination || !trip.departDate) return [];
 
     const url = new URL(ENDPOINT);

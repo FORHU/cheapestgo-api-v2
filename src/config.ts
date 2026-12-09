@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { MOCK_SCENARIOS } from '@/lib/hotels/providers/mock/scenarios';
+import { parseDeals } from '@/lib/recommendations/deals';
+import { parseHotelGeos } from '@/lib/recommendations/hotelGeos';
 
 const schema = z.object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -36,8 +38,11 @@ const schema = z.object({
     CHAT_WONDER_API_URL: z.string().default('https://chat-dev.forhu.ai'),
     CHAT_WONDER_API_KEY: z.string().optional(),
     CHAT_WONDER_MODEL: z.string().default('gpt-4o-mini'),
-    // Grokbot recommender (/api/v2/recommendations). The feature is on only when these five are set;
-    // without them the endpoint answers { ranker: 'disabled', picks: [] }.
+    // Grokbot recommender (/api/v2/recommendations). It is on once at least one partner program
+    // below is set (all three Travelpayouts values, the Traveloka camref, or the ComfortPass link)
+    // or one RECOMMENDATION_DEAL_* variable parses (read below the schema: their names vary); with
+    // none, the endpoint answers { ranker: 'disabled', picks: [] }. xAI is optional: without
+    // XAI_API_KEY and XAI_MODEL the picks come from the fixed fallback ranking, with no reasons.
     XAI_API_KEY: z.string().optional(),
     // No default on purpose: the model is always an explicit choice, never one that quietly retires.
     XAI_MODEL: z.string().optional(),
@@ -46,9 +51,17 @@ const schema = z.object({
     TRAVELPAYOUTS_MARKER: z.string().regex(/^\d+$/).optional(),
     // Project id the Links API files conversions under.
     TRAVELPAYOUTS_TRS: z.string().regex(/^\d+$/).optional(),
+    // The Travelpayouts programs the account has joined, named as its dashboard lists them and
+    // comma-separated: "Aviasales, Trip.com". Only these are offered (lib/recommendations/configured.ts).
+    // Unset or empty: every program is tried, and a link one refuses costs its pick.
+    TRAVELPAYOUTS_PROGRAMS: z.string().optional(),
     // ComfortPass runs its own partner program (it is not on Travelpayouts). This is the referral
     // link it issues; the ComfortPass catalogue entry is skipped while it is unset.
     COMFORTPASS_REFERRAL_URL: z.string().url().optional(),
+    // Traveloka Indonesia's Partnerize campaign: the `camref:` part of its tracking link
+    // (Partnerize → Tracking). The Traveloka catalogue entries are skipped while it is unset; an
+    // empty value counts as unset.
+    TRAVELOKA_INDONESIA_CAMREF: z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the camref only, e.g. 1100lAbc').optional(),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -157,4 +170,19 @@ if (parsed.data.XAI_API_KEY && !parsed.data.XAI_MODEL) {
     process.exit(1);
 }
 
-export const config = parsed.data;
+// Grokbot deals and other tracking links: one RECOMMENDATION_DEAL_<NAME> variable each
+// (lib/recommendations/deals.ts). One that does not parse is left out with a warning, and the API
+// still starts: the recommender is optional, bookings are not.
+const deals = parseDeals(process.env);
+for (const problem of deals.problems) console.warn(`⚠️  ${problem}`);
+
+// Traveloka's hotel search geo ids: one TRAVELOKA_HOTEL_GEO_<CITY> variable each
+// (lib/recommendations/hotelGeos.ts). Left out with a warning when a value holds no id, like deals.
+const hotelGeos = parseHotelGeos(process.env);
+for (const problem of hotelGeos.problems) console.warn(`⚠️  ${problem}`);
+
+export const config = {
+    ...parsed.data,
+    RECOMMENDATION_DEALS: deals.deals,
+    TRAVELOKA_HOTEL_GEOS: hotelGeos.geos as ReadonlyMap<string, string>,
+};

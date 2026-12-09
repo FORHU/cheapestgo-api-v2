@@ -20,17 +20,25 @@ const partner = (id: string, kind: Candidate['kind']): Candidate => ({
 const ALL = [
     own('h-dear', 'hotel', 140), own('h-cheap', 'hotel', 60), own('f1', 'flight', 300),
     fare('a-dear', 250), fare('a-cheap', 182),
-    partner('booking', 'hotel'), partner('gyg', 'activity'), partner('klook', 'activity'),
+    partner('booking', 'hotel'), partner('trip-flights', 'flight'), partner('gyg', 'activity'), partner('klook', 'activity'),
 ];
 
 describe('rankFallback', () => {
-    it('takes the cheapest own hotel, own flight and partner fare, then one partner per kind not yet shown', () => {
+    it('takes the cheapest own hotel, own flight and partner fare, then the first partner offer of each kind no partner holds', () => {
+        // the fare holds the partner flight place, so the unpriced flight link is left out
         expect(rankFallback(ALL, 6)).toEqual([
             { id: 'h-cheap', reason: null },
             { id: 'f1', reason: null },
             { id: 'a-cheap', reason: null },
+            { id: 'booking', reason: null },
             { id: 'gyg', reason: null },
         ]);
+    });
+
+    it("shows a partner's hotel and flight beside CheapestGo's own", () => {
+        expect(rankFallback([
+            own('h1', 'hotel', 60), own('f1', 'flight', 300), partner('traveloka-hotels', 'hotel'), partner('traveloka-flights', 'flight'),
+        ], 4).map(r => r.id)).toEqual(['h1', 'f1', 'traveloka-hotels', 'traveloka-flights']);
     });
 
     it('stops at the limit', () => {

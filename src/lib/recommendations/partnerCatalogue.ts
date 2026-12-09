@@ -1,4 +1,5 @@
 import { config } from '@/config';
+import { placeKey } from '@/lib/recommendations/hotelGeos';
 import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
 
 /**
@@ -7,6 +8,9 @@ import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
  * `network: 'travelpayouts'` — `buildUrl` returns the partner's plain URL and the service converts
  * it with the Links API. It only earns once the account has joined that program in the
  * Travelpayouts dashboard; until then the conversion is refused and the pick dropped.
+ * `network: 'partnerize'` — `buildUrl` returns the partner's plain URL, and the candidate carries
+ * the campaign's Partnerize tracking link to it (partnerize.ts), built with no API call. The entry
+ * is skipped while its `camref()` is unset.
  * `network: 'direct'` — the program runs its own partnership; `buildUrl` returns a URL that already
  * carries the referral code, and the service sends it as is.
  *
@@ -14,15 +18,81 @@ import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
  * env var is unset. A partner pick's title is its brand; the UI writes the sentence around it, in
  * the viewer's language. Every URL here is checked by eye with `npm run recommendations-smoke`.
  */
-export type PartnerEntry = {
+type EntryBase = {
     key:      string;
     brand:    string;
     kind:     PickKind;
-    network:  Network;
     buildUrl: (trip: Trip) => string | null;
 };
+export type PartnerEntry =
+    | (EntryBase & { network: Exclude<Network, 'partnerize'> })
+    | (EntryBase & { network: 'partnerize'; camref: () => string | undefined });
+
+/**
+ * Traveloka Indonesia, the approved Partnerize campaign, in English; its storefront prices in rupiah.
+ * Traveloka does not publish its URL parameters: these follow the URLs its own site produces. Not
+ * yet checked by eye, because Traveloka shows automated browsers a bot check: open each link the
+ * smoke script prints in a normal browser.
+ */
+const TRAVELOKA_ID = 'https://www.traveloka.com/en-id';
+const travelokaIdCamref = () => config.TRAVELOKA_INDONESIA_CAMREF;
+/** 2027-01-10 → 10-01-2027, the date order of Traveloka's URLs. */
+const dayMonthYear = (day: string) => day.split('-').reverse().join('-');
+const countryName = (code: string) => new Intl.DisplayNames(['en'], { type: 'region' }).of(code);
+/** Nights from one YYYY-MM-DD day to another. */
+const nightsBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+/** The destination's Traveloka geo id, by city name or else airport code (hotelGeos.ts). */
+const travelokaGeoId = ({ city, iata }: Trip['destination']) =>
+    config.TRAVELOKA_HOTEL_GEOS.get(placeKey(city)) ?? (iata ? config.TRAVELOKA_HOTEL_GEOS.get(iata) : undefined);
 
 export const PARTNER_CATALOGUE: PartnerEntry[] = [
+    // Hotels and flights first, Traveloka's ahead of the Travelpayouts ones: a Partnerize link is
+    // final when built, while Travelpayouts refuses to convert a link until the account has joined
+    // that program, and the service then drops the pick with nothing in its place. The fallback
+    // ranker keeps the first offer of each kind.
+    {
+        // Traveloka's hotel search names the place by its own numeric geo id, not by a city name,
+        // so it opens prefilled only for a city given one (TRAVELOKA_HOTEL_GEO_<CITY>, hotelGeos.ts).
+        // Elsewhere, and for a stay without dates, the link opens Traveloka's hotel page. `spec` is
+        // check-in.check-out.nights.rooms.HOTEL_GEO.<geo id>.<place>.adults, the place encoded and
+        // without dots, which separate the fields. Children are left out: the links this follows had
+        // none, so where they go is unknown.
+        key: 'traveloka_hotels',
+        brand: 'Traveloka',
+        kind: 'hotel',
+        network: 'partnerize',
+        camref: travelokaIdCamref,
+        buildUrl: (trip) => {
+            const geoId = travelokaGeoId(trip.destination);
+            if (!geoId || !trip.checkIn || !trip.checkOut) return `${TRAVELOKA_ID}/hotel`;
+            const spec = [
+                dayMonthYear(trip.checkIn), dayMonthYear(trip.checkOut), nightsBetween(trip.checkIn, trip.checkOut), 1,
+                'HOTEL_GEO', geoId, encodeURIComponent(trip.destination.city.replace(/\./g, '')), trip.adults,
+            ].join('.');
+            return `${TRAVELOKA_ID}/hotel/search?spec=${spec}`;
+        },
+    },
+    {
+        // Unpriced, like Trip.com flights. `ap` is origin.destination, `dt` the departure and return
+        // dates (NA one way), `ps` adults.children.infants. A trip without a flight (no route or no
+        // departure day, as on a hotel's page) gets Traveloka's flight page.
+        key: 'traveloka_flights',
+        brand: 'Traveloka',
+        kind: 'flight',
+        network: 'partnerize',
+        camref: travelokaIdCamref,
+        buildUrl: (trip) => {
+            const from = trip.origin?.iata;
+            const to = trip.destination.iata;
+            if (!from || !to || !trip.departDate) return `${TRAVELOKA_ID}/flight`;
+            const url = new URL(`${TRAVELOKA_ID}/flight/fullsearch`);
+            url.searchParams.set('ap', `${from}.${to}`);
+            url.searchParams.set('dt', `${dayMonthYear(trip.departDate)}.${trip.returnDate ? dayMonthYear(trip.returnDate) : 'NA'}`);
+            url.searchParams.set('ps', `${trip.adults}.${trip.children ?? 0}.0`);
+            url.searchParams.set('sc', 'ECONOMY');
+            return url.toString();
+        },
+    },
     {
         key: 'booking',
         brand: 'Booking.com',
@@ -89,5 +159,42 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
         kind: 'airport_service',
         network: 'direct',
         buildUrl: (trip) => (config.COMFORTPASS_REFERRAL_URL && trip.departDate ? config.COMFORTPASS_REFERRAL_URL : null),
+    },
+    {
+        key: 'traveloka_activities',
+        brand: 'Traveloka',
+        kind: 'activity',
+        network: 'partnerize',
+        camref: travelokaIdCamref,
+        buildUrl: (trip) => {
+            const url = new URL(`${TRAVELOKA_ID}/activities/search`);
+            url.searchParams.set('q', trip.destination.city);
+            return url.toString();
+        },
+    },
+    {
+        // Traveloka sells eSIMs as activities (the campaign's 20% rate covers the GoHub and Billion
+        // Connect ones), so this is an activities search for the destination country.
+        key: 'traveloka_esim',
+        brand: 'Traveloka',
+        kind: 'esim',
+        network: 'partnerize',
+        camref: travelokaIdCamref,
+        buildUrl: (trip) => {
+            const { city, countryCode } = trip.destination;
+            const url = new URL(`${TRAVELOKA_ID}/activities/search`);
+            url.searchParams.set('q', `eSIM ${(countryCode && countryName(countryCode)) || city}`);
+            return url.toString();
+        },
+    },
+    {
+        // The product page: Traveloka's per-city pages (/airport-transfer/to/bali) use its own slugs
+        // (Turkey is `turki`), which a city name cannot be turned into.
+        key: 'traveloka_transfer',
+        brand: 'Traveloka',
+        kind: 'transfer',
+        network: 'partnerize',
+        camref: travelokaIdCamref,
+        buildUrl: () => `${TRAVELOKA_ID}/airport-transfer`,
     },
 ];

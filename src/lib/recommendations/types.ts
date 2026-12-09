@@ -7,9 +7,13 @@ import { z } from 'zod';
 export const PICK_KINDS = ['hotel', 'flight', 'activity', 'esim', 'insurance', 'transfer', 'airport_service'] as const;
 export type PickKind = (typeof PICK_KINDS)[number];
 
-/** Where the asking page is. Becomes the Travelpayouts `sub_id`, so conversions split by surface. */
+/**
+ * Where the asking page is. Becomes the sub id of every partner link (the Travelpayouts `sub_id`,
+ * the Partnerize `pubref`), so conversions split by surface.
+ */
 export const SURFACES = ['hotel_search', 'flight_search', 'property', 'confirmation', 'chat'] as const;
 export type Surface = (typeof SURFACES)[number];
+export const subIdFor = (surface: Surface): string => `grok_${surface}`;
 
 const day   = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'expected YYYY-MM-DD');
 const iata  = z.string().trim().regex(/^[A-Za-z]{3}$/, 'expected a 3-letter IATA code').transform(s => s.toUpperCase());
@@ -73,20 +77,24 @@ export type Trip = RecommendationsRequest['trip'];
 /** Whose product a pick is. */
 export type Source = 'cheapestgo' | 'partner';
 /**
- * How a partner link earns: converted by the Travelpayouts Links API, or a direct program's own
- * referral link used as issued.
+ * How a partner link earns:
+ *   - `travelpayouts`: converted by the Travelpayouts Links API once the picks are chosen;
+ *   - `partnerize`: wrapped in the campaign's Partnerize tracking link, built here with no API call;
+ *   - `direct`: a program's own referral link, used as issued.
  */
-export type Network = 'travelpayouts' | 'direct';
+export type Network = 'travelpayouts' | 'partnerize' | 'direct';
 export type Price  = { amount: number; currency: string; basis: 'nightly' | 'total' | 'from' };
 export type Target =
     | { type: 'hotel'; hotelId: string }
     | { type: 'flight_offer'; offerId: string }
     | { type: 'external'; url: string };
 export type Facts = Record<string, string | number | boolean>;
+/** What a deal's card shows besides its title (a RECOMMENDATION_DEAL_* variable, deals.ts). */
+export type PickDeal = { endsOn: string | null; code: string | null; terms: string | null };
 
 /**
  * One option Grok may choose. For Travelpayouts partners, `target.url` is the unconverted partner
- * URL; for direct partners it already carries the referral code.
+ * URL; for Partnerize and direct partners it is already the tracked link.
  */
 export type Candidate = {
     id:      string;
@@ -98,6 +106,7 @@ export type Candidate = {
     facts:   Facts;
     price:   Price | null;
     target:  Target;
+    deal?:   PickDeal;         // only on a deal; Grok sees `facts.deal` instead
 };
 /** A candidate before the service numbers it. */
 export type CandidateDraft = Omit<Candidate, 'id'>;
@@ -114,6 +123,7 @@ export type RecommendedPick = {
     price:     Price | null;
     target:    Target;
     sponsored: boolean;
+    deal:      PickDeal | null;
 };
 export type RecommendationsResponse = { requestId: string; ranker: Ranker; picks: RecommendedPick[] };
 
