@@ -1366,6 +1366,10 @@ router.get('/otv-portfolio-sync', async (req: Request, res: Response, next: Next
     const maxPagesRaw  = Number(req.query.max_pages);
     const maxPages     = Number.isFinite(maxPagesRaw) && maxPagesRaw > 0 ? maxPagesRaw : undefined;
     const limit        = portfolioLimit(req.query.limit);
+    // A probe knob, not a tuning dial: `PAGE_SIZE` is the scheduled value and this exists so a
+    // larger page can be measured against the live portfolio without a deploy per attempt.
+    const pageSizeRaw  = Number(req.query.page_size);
+    const pageSize     = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? pageSizeRaw : undefined;
 
     // Said before anything can go wrong, so that "the job did not run" and "the job was never
     // asked" are distinguishable in the log.
@@ -1388,7 +1392,7 @@ router.get('/otv-portfolio-sync', async (req: Request, res: Response, next: Next
         }
         locked = true;
 
-        const portfolio = await syncOtvPortfolio(held, { dryRun, maxPages });
+        const portfolio = await syncOtvPortfolio(held, { dryRun, maxPages, pageSize });
 
         // Only after a clean sync. A sync that stopped early already refuses to delist anything,
         // and there is no sense buying photographs on the strength of a run that did not finish.
