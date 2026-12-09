@@ -24,12 +24,19 @@
 # the one job here whose failure is visible to customers — see runSupplierHealthCheck.
 # Offset to :20 so it does not land with the jobs on the hour.
 20 *   * * * curl -sf -X GET $APP_URL/api/v2/cron/supplier-health     -H @/run/cron-auth -o /dev/null
-0 */2  * * * curl -sf -X GET $APP_URL/api/v2/cron/fill-dest-cache     -H @/run/cron-auth -o /dev/null
 0 */6  * * * curl -sf -X GET $APP_URL/api/v2/cron/duffel-balance-check -H @/run/cron-auth -o /dev/null
 0 */6  * * * curl -sf -X GET $APP_URL/api/v2/cron/sync-flight-deals    -H @/run/cron-auth -o /dev/null
 0 */12 * * * curl -sf -X GET $APP_URL/api/v2/cron/otv-credit-check     -H @/run/cron-auth -o /dev/null
 
 # ── Daily (UTC) ───────────────────────────────────────────────────────────────
+# Moved off `0 */2 * * *` on 2026-12-09. That cadence came from the route comment — "every
+# 1-2 hours until gap is closed, then daily" — and the gap is closed: the first run after the
+# NOT EXISTS fix queued 2 cities against a cache of 458,275. Twelve parallel scans of 1.28M rows
+# a day to find nothing is the whole cost of this job now.
+#
+# 08:00, after the 04:00 portfolio sync and the 07:00 content refresh, so it reads a catalogue
+# that is already up to date for the day.
+0 8 * * * curl -sf -X GET $APP_URL/api/v2/cron/fill-dest-cache       -H @/run/cron-auth -o /dev/null
 0 4 * * * curl -sf -X GET $APP_URL/api/v2/cron/purge-support-attachments -H @/run/cron-auth -o /dev/null
 0 2 * * * curl -sf -X GET $APP_URL/api/v2/cron/etg-reviews-sync       -H @/run/cron-auth -o /dev/null
 0 3 * * * curl -sf -X GET $APP_URL/api/v2/cron/cache-cleanup           -H @/run/cron-auth -o /dev/null
