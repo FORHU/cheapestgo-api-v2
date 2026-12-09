@@ -87,3 +87,30 @@ describe('the cron schedule and the cron routes agree', () => {
         expect(Array.isArray(routed().filter(j => !have.has(j)))).toBe(true);
     });
 });
+
+/**
+ * A separate concern from the schedule, in this file because it is the same kind of defect: a
+ * scheduled job that fails where nobody is watching.
+ *
+ * `fill-dest-cache` ran for two days on 2026-12-08 and resolved nothing. The cause was
+ * `NOT IN (SELECT ...)`, which PostgreSQL will not rewrite as an anti-join — it hashes the
+ * subquery while that fits work_mem and otherwise rescans a Materialize node once per outer
+ * row. The cache grew past 458k rows, the hash stopped fitting, and the plan silently became
+ * quadratic. Nothing about the SQL looks wrong, which is exactly why it needs a guard: the
+ * obvious "simplification" back to `NOT IN` reads as tidier and costs two days.
+ *
+ * Asserted as text because the query is raw SQL in a route handler and the behaviour under test
+ * is the planner's, which no amount of mocking reproduces. See
+ * docs/runbooks/hotel-content-city-index.md.
+ */
+describe('fill-dest-cache keeps the anti-join the planner can optimise', () => {
+    const route = () => repo('src/routes/cron.route.ts');
+
+    it('excludes cached cities with NOT EXISTS', () => {
+        expect(route()).toMatch(/NOT EXISTS \(\s*SELECT 1 FROM tgx_destination_cache/);
+    });
+
+    it('has no NOT IN subquery anywhere in the cron routes', () => {
+        expect(route()).not.toMatch(/NOT IN\s*\(\s*SELECT/i);
+    });
+});
