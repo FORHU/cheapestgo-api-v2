@@ -915,7 +915,8 @@ router.get('/sync-dest-cache', async (_req: Request, res: Response, next: NextFu
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/cron/fill-dest-cache
-// Schedule: every 1-2 hours until gap is closed, then daily
+// Schedule: daily at 08:00 UTC. Was every two hours "until the gap is closed"; it closed —
+// the first run after the NOT EXISTS fix queued 2 cities against a cache of 458,275.
 // Fills missing entries: cities in hotel_content with no dest code yet,
 // resolved one-by-one via TGX destinationSearcher.
 // Query params: limit (default 100, max 500), min_hotels (default 5)
