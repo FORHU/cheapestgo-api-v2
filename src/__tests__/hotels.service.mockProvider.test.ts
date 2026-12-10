@@ -193,6 +193,40 @@ describe('HotelsService with the mock provider — confirm', () => {
         expect(bookTgx).not.toHaveBeenCalled();
     });
 
+    /**
+     * CG-EK8YNF, 2026-12-03. A ₱20,014 room on a card charged $313.19: the supplier's figure
+     * is the larger number by the exchange rate alone, which is not a price change. Comparing
+     * the two stranded a confirmed reservation at NEEDS_REVIEW and left the money uncaptured
+     * until the authorisation was hours from expiring.
+     */
+    it('does not read a currency difference as a price change', async () => {
+        authorised();
+        const q: any = await preBook();
+        const realBook = mock.book.bind(mock);
+        vi.spyOn(mock, 'book').mockImplementation(async (input: any) => ({
+            ...(await realBook(input)), price: { net: 20014, gross: 20014, currency: 'PHP' },
+        }));
+
+        const out: any = await service.confirmBooking({ ...confirmParams(q.data.prebookId), quotedPrice: 375.07 });
+
+        expect(out.success).toBe(true);
+        expect(stripe.paymentIntents.capture).toHaveBeenCalled();
+    });
+
+    it('still refuses a price move priced in the currency the card is charged in', async () => {
+        authorised();
+        const q: any = await preBook();
+        const realBook = mock.book.bind(mock);
+        vi.spyOn(mock, 'book').mockImplementation(async (input: any) => ({
+            ...(await realBook(input)), price: { net: 500, gross: 500, currency: 'USD' },
+        }));
+
+        const out: any = await service.confirmBooking({ ...confirmParams(q.data.prebookId), quotedPrice: 264 });
+
+        expect(out).toMatchObject({ errorCode: 'price_changed', oldPrice: 264, newPrice: 500 });
+        expect(stripe.paymentIntents.capture).not.toHaveBeenCalled();
+    });
+
     it('passes both guests to the supplier with the ages it always used', async () => {
         authorised();
         const q: any = await preBook();

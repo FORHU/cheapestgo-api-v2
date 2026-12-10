@@ -1,9 +1,9 @@
 name: Monitoring request
 on:
   push:
-    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/lib/monitoring/**', 'src/routes/admin-monitoring.route.ts', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
   pull_request:
-    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/lib/monitoring/**', 'src/routes/admin-monitoring.route.ts', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
 jobs:
   request:
     runs-on: ubuntu-latest

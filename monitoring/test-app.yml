@@ -1,7 +1,7 @@
 name: cg-monitor-acceptance
 services:
   api:
-    image: cg-monitor-test-api:local
+    image: ${MONITOR_API_IMAGE:-cg-monitor-test-api:local}
     ports: ['127.0.0.1:14000:4000']
     networks: [default, ingest]
     group_add: ['19091']
@@ -11,6 +11,7 @@ services:
     environment:
       NODE_ENV: test
       BRAND_NAME: AirangGo
+      CRON_SECRET: local-cron-fixture
       DATABASE_URL: postgresql://postgres:local-only@db/postgres
       JWT_SECRET: ci-stub-not-a-secret
       JWT_REFRESH_SECRET: ci-stub-not-a-secret

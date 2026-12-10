@@ -19,7 +19,16 @@ export async function createNotification(
     description: string,
     type: NotificationType = 'alert',
 ): Promise<void> {
-    await prisma.notifications.create({
-        data: { title, description, type, user_id: null } as any,
-    }).catch((err: any) => console.error('[notify] could not create notification:', err?.message));
+    // try/catch as well as .catch: `.catch` only covers a rejected insert. Reaching
+    // `prisma.notifications` at all can throw synchronously — an unavailable client, a model
+    // the generated client does not have — and that threw straight through the "never throws"
+    // promise into the caller. The callers are the booking money paths, so a notification that
+    // cannot be written has to stay a logged non-event rather than become the failure.
+    try {
+        await prisma.notifications.create({
+            data: { title, description, type, user_id: null } as any,
+        });
+    } catch (err: any) {
+        console.error('[notify] could not create notification:', err?.message);
+    }
 }

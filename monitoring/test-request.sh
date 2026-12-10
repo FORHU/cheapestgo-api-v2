@@ -24,6 +24,14 @@ export MONITOR_CONTAINERS="cg-monitor-acceptance-api-1,$TEST_DB_CONTAINER" MONIT
 curl -fsS "$API_BASE_URL/api/v2/health/ready"
 python3 monitoring/infrastructure.py
 python3 monitoring/verify-infrastructure.py 1
+
+# Exercise the Staff Console contract against the same TLS services with isolated test accounts.
+"${app[@]}" exec -T db psql -Xq -v ON_ERROR_STOP=1 -U postgres < db/baseline.sql
+for migration in db/migrations/{20261127000004_role_permissions,20261127000005_audit_log_fields,20261203000001_staff_mfa_sessions,20261203000002_support_manager,20261204000001_support_escalations,20261210000003_monitoring_access}.sql; do
+    sed '/^-- migrate:down/,$d' "$migration" | "${app[@]}" exec -T db psql -Xq -v ON_ERROR_STOP=1 -U postgres
+done
+python3 monitoring/verify-console.py
+
 "${app[@]}" stop db
 sleep 6
 test "$(curl -s -o /dev/null -w '%{http_code}' "$API_BASE_URL/api/v2/health/ready")" = 503

@@ -16,6 +16,9 @@ processors:
     decision_wait: 2s
     num_traces: 4096
     policies:
+      - name: failed-requests
+        type: status_code
+        status_code: {status_codes: [ERROR]}
       - name: representative
         type: probabilistic
         probabilistic: {sampling_percentage: "${env:TRACE_SAMPLE_PERCENT}"}
