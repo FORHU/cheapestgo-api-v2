@@ -1,5 +1,6 @@
 import express, { Express } from 'express';
 import cookieParser from 'cookie-parser';
+import { instrumentRequests } from '@/lib/observability/request';
 import helmet from 'helmet';
 import cors from 'cors';
 import { config } from '@/config';
@@ -25,6 +26,7 @@ const app: Express = express();
 // becomes 2 — req.ip would otherwise be the CDN's address and the shared bucket is back.
 app.set('trust proxy', 1);
 
+app.use(instrumentRequests([['/api/v2/webhooks', webhookRoutes], ['/api/v2', routes], ['/api/internal', internalRouter]]));
 app.use(helmet());
 
 // SITE_URL is always allowed. It is the frontend this API exists to serve, and
@@ -49,6 +51,7 @@ app.use(cors({
         return cb(null, false);
     },
     credentials: true,
+    exposedHeaders: ['X-Request-ID'],
 }));
 
 app.use((req, res, next) => {

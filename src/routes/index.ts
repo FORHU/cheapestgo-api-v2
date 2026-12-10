@@ -1,5 +1,5 @@
 import { databaseReady } from '@/lib/observability/readiness';
-import { startHealthRequest, finishHealthRequest } from '@/lib/observability/exporter';
+import { mount } from '@/lib/observability/request';
 import { Router } from 'express';
 import authRoutes          from './auth.route';
 import flightRoutes        from './flights.route';
@@ -33,9 +33,6 @@ import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './sta
 const router: Router = Router();
 
 router.get('/health', (_req, res) => {
-    const context = startHealthRequest();
-    res.set('X-Request-ID', context.requestId);
-    res.once('finish', () => finishHealthRequest(context));
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
@@ -44,18 +41,18 @@ router.get('/health/ready', async (_req, res) => {
     res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' });
 });
 
-router.use('/auth',           authRoutes);
-router.use('/auth/staff',     staffInvitationsPublicRouter);
-router.use('/flights',        flightRoutes);
-router.use('/hotels',         hotelRoutes);
-router.use('/bookings',       bookingRoutes);
-router.use('/exchange-rates', exchangeRatesRoutes);
-router.use('/airports',       airportsRoutes);
-router.use('/users',          usersRoutes);
-router.use('/cron',           cronRoutes);
-router.use('/internal',       internalRoutes);
-router.use('/vouchers',       voucherRoutes);
-router.use('/golf',           golfRoutes);
+mount(router, '/auth',           authRoutes);
+mount(router, '/auth/staff',     staffInvitationsPublicRouter);
+mount(router, '/flights',        flightRoutes);
+mount(router, '/hotels',         hotelRoutes);
+mount(router, '/bookings',       bookingRoutes);
+mount(router, '/exchange-rates', exchangeRatesRoutes);
+mount(router, '/airports',       airportsRoutes);
+mount(router, '/users',          usersRoutes);
+mount(router, '/cron',           cronRoutes);
+mount(router, '/internal',       internalRoutes);
+mount(router, '/vouchers',       voucherRoutes);
+mount(router, '/golf',           golfRoutes);
 // Before '/admin', so that router's guard and routes never get the first look at these.
 //
 // `/admin` carries `requireRole('admin')` as a path-less `router.use`, so it matches every path
@@ -69,23 +66,23 @@ router.use('/golf',           golfRoutes);
 // itself — see admin-support.route.ts and admin-audit.route.ts.
 //
 // Anything added here goes ABOVE `/admin`, and `admin.mount.order.test.ts` is what says so.
-router.use('/admin/golf',              adminGolfRoutes);
-router.use('/admin/support',           adminSupportRoutes);
-router.use('/admin/audit-logs',        adminAuditRoutes);
-router.use('/admin/staff/invitations', staffInvitationsAdminRouter);
-router.use('/admin',                   adminRoutes);
-router.use('/photos',         photosRoutes);
-router.use('/chat',           chatRoutes);
-router.use('/recommendations', recommendationsRoutes);
-router.use('/mobile',         mobileRoutes);
-router.use('/weather',        weatherRoutes);
-router.use('/invoices',       invoicesRoutes);
-router.use('/price-alerts',   priceAlertsRoutes);
-router.use('/saved-trips',    savedTripsRoutes);
-router.use('/support',        supportRoutes);
-router.use('/autocomplete',   autocompleteRoutes);
-router.use('/google',         googleRoutes);
-router.use('/email',          emailRoutes);
+mount(router, '/admin/golf',              adminGolfRoutes);
+mount(router, '/admin/support',           adminSupportRoutes);
+mount(router, '/admin/audit-logs',        adminAuditRoutes);
+mount(router, '/admin/staff/invitations', staffInvitationsAdminRouter);
+mount(router, '/admin',                   adminRoutes);
+mount(router, '/photos',         photosRoutes);
+mount(router, '/chat',           chatRoutes);
+mount(router, '/recommendations', recommendationsRoutes);
+mount(router, '/mobile',         mobileRoutes);
+mount(router, '/weather',        weatherRoutes);
+mount(router, '/invoices',       invoicesRoutes);
+mount(router, '/price-alerts',   priceAlertsRoutes);
+mount(router, '/saved-trips',    savedTripsRoutes);
+mount(router, '/support',        supportRoutes);
+mount(router, '/autocomplete',   autocompleteRoutes);
+mount(router, '/google',         googleRoutes);
+mount(router, '/email',          emailRoutes);
 
 // NOTE: /webhooks is mounted directly on the Express app (in app.ts) BEFORE
 // the global JSON body parser, so it does NOT appear here.
