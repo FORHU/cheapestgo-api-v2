@@ -7,8 +7,8 @@ import type { CompareKind, CompareRequest, CompareResponse } from '@/lib/recomme
 const KIND: Record<CompareRequest['surface'], CompareKind> = { hotel_search: 'hotel', flight_search: 'flight' };
 
 /**
- * POST /api/v2/recommendations/compare: each provider's cheapest offer of the page's kind, ranked
- * by price, and the partners that publish no price as links (rankOffers, compare.ts), from the same
+ * POST /api/v2/recommendations/compare: our cheapest offer of the page's kind and each priced partner
+ * offer (every Aviasales fare for the date), ranked by price, and the partners that publish no price as links (rankOffers, compare.ts), from the same
  * candidates as the strip (gatherCandidates, recommendations.service.ts).
  * Spec: cheapestgo-app-v2/docs/superpowers/specs/2026-12-10-price-comparison-design.md
  *

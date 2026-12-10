@@ -6,7 +6,7 @@ import type { Candidate, CompareKind, RankPrice } from '@/lib/recommendations/ty
  */
 export const BRAND_ORDER: readonly string[] = ['Traveloka', 'Booking.com', 'Trip.com'];
 
-/** The most rows and links one answer carries: more than the providers there are today. */
+/** The most rows and links one answer carries: our cheapest fare and up to four Aviasales fares fit. */
 export const MAX_OFFERS = 5;
 export const MAX_COMPARE = 4;
 
@@ -38,7 +38,8 @@ export function rankPrice(c: Candidate, travellers: number): RankPrice | null {
 
 /**
  * The price comparison for one kind (spec: 2026-12-10-price-comparison-design.md):
- *   - `offers`: each provider's cheapest priced offer, cheapest first, CheapestGo's first on a tie;
+ *   - `offers`: CheapestGo's cheapest priced offer, and every priced partner offer as its own row
+ *     (each Aviasales fare for the searched date), cheapest first, CheapestGo's first on a tie;
  *   - `compare`: partners with no price, one link per brand in BRAND_ORDER. The sort is stable, so
  *     a deal (gathered before the catalogue) stays ahead of its brand's general link. A brand that
  *     already has a priced row is not offered again.
@@ -47,7 +48,8 @@ export function rankPrice(c: Candidate, travellers: number): RankPrice | null {
 export function rankOffers(
     candidates: Candidate[], kind: CompareKind, travellers: number,
 ): { offers: RankedOffer[]; compare: Candidate[] } {
-    const cheapest = new Map<string, RankedOffer>();
+    let own: RankedOffer | null = null;
+    const priced: RankedOffer[] = [];
     const unpriced: Candidate[] = [];
     for (const c of candidates) {
         if (c.kind !== kind) continue;
@@ -56,12 +58,13 @@ export function rankOffers(
             if (c.source === 'partner') unpriced.push(c);
             continue;
         }
-        const held = cheapest.get(providerOf(c));
-        if (!held || price.amount < held.rankPrice.amount) cheapest.set(providerOf(c), { candidate: c, rankPrice: price });
+        if (c.source === 'partner') priced.push({ candidate: c, rankPrice: price });
+        // The page lists all our own offers already: the comparison needs only the cheapest.
+        else if (!own || price.amount < own.rankPrice.amount) own = { candidate: c, rankPrice: price };
     }
 
     const ownFirst = (o: RankedOffer) => (o.candidate.source === 'cheapestgo' ? 0 : 1);
-    const offers = [...cheapest.values()]
+    const offers = [...(own ? [own] : []), ...priced]
         .sort((a, b) => a.rankPrice.amount - b.rankPrice.amount || ownFirst(a) - ownFirst(b))
         .slice(0, MAX_OFFERS);
 

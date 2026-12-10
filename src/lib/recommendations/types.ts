@@ -96,6 +96,11 @@ export type Target =
 export type Facts = Record<string, string | number | boolean>;
 /** What a deal's card shows besides its title (a RECOMMENDATION_DEAL_* variable, deals.ts). */
 export type PickDeal = { endsOn: string | null; code: string | null; terms: string | null };
+/**
+ * What a flight row shows under its title: when it leaves (local airport time, as the source gave
+ * it), how many stops, and how long the outbound flight takes when the source says.
+ */
+export type FlightDetails = { departAt: string; stops: number; durationMinutes: number | null };
 
 /**
  * One option a builder gathered. For Travelpayouts partners, `target.url` is the unconverted
@@ -113,6 +118,7 @@ export type Candidate = {
     price:   Price | null;
     target:  Target;
     deal?:   PickDeal;         // only on a deal
+    flight?: FlightDetails;    // only on a flight with its details
 };
 /** A candidate before the service numbers it. */
 export type CandidateDraft = Omit<Candidate, 'id'>;
@@ -127,6 +133,7 @@ export type RecommendedPick = {
     target:    Target;
     sponsored: boolean;
     deal:      PickDeal | null;
+    flight:    FlightDetails | null;
 };
 /**
  * Who the answer was for: the visitor's country as Cloudflare reported it (null without the header),
@@ -157,7 +164,7 @@ export type ComparedOffer = RecommendedPick & { rankPrice: RankPrice };
 export type CompareResponse = {
     requestId: string;
     kind:      CompareKind;
-    /** Priced, cheapest first, one per provider. */
+    /** Priced, cheapest first: CheapestGo's cheapest, and each partner fare (rankOffers, compare.ts). */
     offers:    ComparedOffer[];
     /** Partners with no price, one per brand, in BRAND_ORDER (compare.ts). */
     compare:   RecommendedPick[];

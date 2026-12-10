@@ -37,6 +37,7 @@ export function toPick(c: Candidate): RecommendedPick {
     return {
         kind: c.kind, source: c.source, title: c.title, brand: c.brand,
         price: c.price, target: c.target, sponsored: c.source === 'partner', deal: c.deal ?? null,
+        flight: c.flight ?? null,
     };
 }
 

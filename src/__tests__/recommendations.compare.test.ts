@@ -68,13 +68,14 @@ describe('rankPrice', () => {
 });
 
 describe('rankOffers', () => {
-    it("ranks each provider's cheapest priced offer, cheapest first", () => {
+    it("ranks our cheapest offer with every partner fare, cheapest first", () => {
         const { offers } = rankOffers([
-            ownFlight('f-dear', 900), ownFlight('f-cheap', 600), fare('a-dear', 250), fare('a-cheap', 182),
+            ownFlight('f-dear', 900), ownFlight('f-cheap', 600), fare('a-dear', 350), fare('a-cheap', 182),
         ], 'flight', 2);
-        // ours: 600 for two is 300 each; Aviasales' cheapest is 182
-        expect(ids(offers)).toEqual(['a-cheap', 'f-cheap']);
-        expect(offers.map(o => o.rankPrice.amount)).toEqual([182, 300]);
+        // ours: 600 for two is 300 each, and only our cheapest is compared (the page lists the rest);
+        // each Aviasales fare is a row of its own
+        expect(ids(offers)).toEqual(['a-cheap', 'f-cheap', 'a-dear']);
+        expect(offers.map(o => o.rankPrice.amount)).toEqual([182, 300, 350]);
     });
 
     it('puts our offer first on a tie', () => {

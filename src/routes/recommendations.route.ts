@@ -34,7 +34,7 @@ router.post('/', recommendationsRateLimit, async (req: Request, res: Response, n
 
 /**
  * POST /api/v2/recommendations/compare — the price comparison on the hotel and flight search
- * pages: each provider's cheapest offer, ranked by price, and the partners with no price as links.
+ * pages: our cheapest offer and each partner fare, ranked by price, and the partners with no price as links.
  * Spec: cheapestgo-app-v2/docs/superpowers/specs/2026-12-10-price-comparison-design.md
  */
 router.post('/compare', recommendationsRateLimit, async (req: Request, res: Response, next: NextFunction) => {

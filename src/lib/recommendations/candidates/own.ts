@@ -25,6 +25,7 @@ export function ownCandidates(req: CandidateRequest): CandidateDraft[] {
             out.push({
                 kind: 'flight', source: 'cheapestgo', network: null, title: f.carrier, brand: null,
                 facts: compactFacts({ stops: f.stops, durationMinutes: f.durationMinutes, departAt: f.departAt }),
+                flight: { departAt: f.departAt, stops: f.stops, durationMinutes: f.durationMinutes },
                 price: { amount: f.total, currency, basis: 'total' },
                 target: { type: 'flight_offer', offerId: f.offerId },
             });

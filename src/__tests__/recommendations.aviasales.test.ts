@@ -38,8 +38,10 @@ describe('aviasalesCandidates', () => {
         const out = await aviasalesCandidates(request());
         expect(out).toHaveLength(3);
         expect(out[0]).toEqual({
-            kind: 'flight', source: 'partner', network: 'travelpayouts', title: '5J MNL → SEL', brand: 'Aviasales',
+            kind: 'flight', source: 'partner', network: 'travelpayouts', title: '5J188 MNL → SEL', brand: 'Aviasales',
             facts: { stops: 0, durationMinutes: 510, departAt: '2027-01-10T00:35:00+08:00', returnAt: '2027-01-17T07:00:00+09:00' },
+            // The outbound flight's length, not the round trip's
+            flight: { departAt: '2027-01-10T00:35:00+08:00', stops: 0, durationMinutes: 255 },
             price: { amount: 182, currency: 'USD', basis: 'from' },
             target: { type: 'external', url: 'https://www.aviasales.com/search/MNL1001SEL17011?t=5J17999' },
         });
@@ -62,6 +64,7 @@ describe('aviasalesCandidates', () => {
         expect(params.get('return_at')).toBe('2027-01-17');
         expect(params.get('one_way')).toBe('false');
         expect(params.get('currency')).toBe('usd');
+        expect(params.get('limit')).toBe('4');
         expect((init.headers as Record<string, string>)['X-Access-Token']).toBe('tp-token');
         expect(String(url)).not.toContain('tp-token');
     });
@@ -78,6 +81,14 @@ describe('aviasalesCandidates', () => {
         const fetchMock = answer(fares);
         expect(await aviasalesCandidates(build())).toEqual([]);
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('names a fare by its airline alone, and takes the whole length, when Aviasales gives no more', async () => {
+        const { flight_number: _n, duration_to: _d, ...bare } = fares.data[0];
+        answer({ ...fares, data: [bare] });
+        const [c] = await aviasalesCandidates(request());
+        expect(c.title).toBe('5J MNL → SEL');
+        expect(c.flight).toEqual({ departAt: '2027-01-10T00:35:00+08:00', stops: 0, durationMinutes: 510 });
     });
 
     it('drops the price of fares quoted in another currency', async () => {

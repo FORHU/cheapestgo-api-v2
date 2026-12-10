@@ -28,6 +28,7 @@ describe('ownCandidates', () => {
         expect(c).toEqual({
             kind: 'flight', source: 'cheapestgo', network: null, title: 'Korean Air', brand: null,
             facts: { stops: 0, durationMinutes: 250, departAt: '2027-01-10T09:00' },
+            flight: { departAt: '2027-01-10T09:00', stops: 0, durationMinutes: 250 },
             price: { amount: 420000, currency: 'KRW', basis: 'total' },
             target: { type: 'flight_offer', offerId: 'off_1' },
         });

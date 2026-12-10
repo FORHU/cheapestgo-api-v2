@@ -60,6 +60,7 @@ describe('toPick', () => {
         expect(toPick(partner)).toEqual({
             kind: 'hotel', source: 'partner', title: 'Traveloka', brand: 'Traveloka', price: null,
             target: { type: 'external', url: 'https://prf.hn/click/camref:x' }, sponsored: true, deal: null,
+            flight: null,
         });
     });
 
@@ -74,6 +75,11 @@ describe('toPick', () => {
     it('carries a deal', () => {
         const deal = { endsOn: '2026-12-31', code: 'CG10', terms: null };
         expect(toPick({ ...partner, deal }).deal).toEqual(deal);
+    });
+
+    it("carries a flight's details", () => {
+        const flight = { departAt: '2027-01-10T00:35:00+08:00', stops: 1, durationMinutes: 470 };
+        expect(toPick({ ...partner, kind: 'flight', flight }).flight).toEqual(flight);
     });
 });
 
