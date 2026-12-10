@@ -1,5 +1,5 @@
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
-﻿/**
+/**
  * TravelgateX GraphQL client — Express/Node port of the monolith client.
  * Handles auth, GraphQL requests, Quote, Book, and Cancel operations.
  */
