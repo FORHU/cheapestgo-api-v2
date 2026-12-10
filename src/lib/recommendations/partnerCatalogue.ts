@@ -4,7 +4,7 @@ import type { TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
 
 /**
- * The partner programs the price comparison links to.
+ * The partner programs the strip and the price comparison link to.
  *
  * `network: 'travelpayouts'` — `buildUrl` returns the partner's plain URL and the service converts
  * it with the Links API. It only earns once the account has joined that program in the
@@ -13,11 +13,11 @@ import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
  * entry's `campaign`, and the candidate carries that campaign's Partnerize tracking link to it
  * (partnerize.ts), built with no API call. The entry is skipped while there is no campaign.
  * `network: 'direct'` — the program runs its own partnership; `buildUrl` returns a URL that already
- * carries the referral code, and the service sends it as is. No entry is direct today; a deal can
- * be (candidates/deals.ts).
+ * carries the referral code, and the service sends it as is.
  *
- * `buildUrl` returns null when the trip lacks something the partner needs. A partner's title is its
- * brand. Every URL here is checked by eye with `npm run recommendations-smoke`.
+ * `buildUrl` returns null when the trip lacks something the partner needs, or a direct program's
+ * env var is unset. A partner pick's title is its brand; the UI writes the sentence around it, in
+ * the viewer's language. Every URL here is checked by eye with `npm run recommendations-smoke`.
  */
 type EntryBase = {
     key:   string;
@@ -49,6 +49,7 @@ export type PartnerEntry =
 const fromTravelokaCampaign = ({ traveloka }: LinkContext) => traveloka;
 /** 2027-01-10 → 10-01-2027, the date order of Traveloka's URLs. */
 const dayMonthYear = (day: string) => day.split('-').reverse().join('-');
+const countryName = (code: string) => new Intl.DisplayNames(['en'], { type: 'region' }).of(code);
 /** Nights from one YYYY-MM-DD day to another. */
 const nightsBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 /** The destination's Traveloka geo id, by city name or else airport code (hotelGeos.ts). */
@@ -56,9 +57,11 @@ const travelokaGeoId = ({ city, iata }: Trip['destination']) =>
     config.TRAVELOKA_HOTEL_GEOS.get(placeKey(city)) ?? (iata ? config.TRAVELOKA_HOTEL_GEOS.get(iata) : undefined);
 
 export const PARTNER_CATALOGUE: PartnerEntry[] = [
-    // Traveloka's ahead of the Travelpayouts ones: a Partnerize link is final when built, while
-    // Travelpayouts refuses to convert a link until the account has joined that program, and the
-    // service then drops it. The comparison shows its links in BRAND_ORDER (compare.ts), not this order.
+    // Hotels and flights first, Traveloka's ahead of the Travelpayouts ones: a Partnerize link is
+    // final when built, while Travelpayouts refuses to convert a link until the account has joined
+    // that program, and the service then drops the pick with nothing in its place. The strip's
+    // ranker keeps the first offer of each kind; the comparison shows its links in
+    // BRAND_ORDER (compare.ts), not this order.
     {
         // Traveloka's hotel search names the place by its own numeric geo id, not by a city name,
         // so it opens prefilled only for a city given one (TRAVELOKA_HOTEL_GEO_<CITY>, hotelGeos.ts).
@@ -147,5 +150,63 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
             url.searchParams.set('curr', trip.currency);
             return url.toString();
         },
+    },
+    {
+        key: 'getyourguide',
+        brand: 'GetYourGuide',
+        kind: 'activity',
+        network: 'travelpayouts',
+        buildUrl: (trip) => {
+            const url = new URL('https://www.getyourguide.com/s/');
+            url.searchParams.set('q', trip.destination.city);
+            return url.toString();
+        },
+    },
+    {
+        // Not on Travelpayouts: ComfortPass (comfortpass.travel) runs its own partner program. The
+        // link is the referral URL it issues, used as given (its landing page). Fast track and
+        // lounges are at the departure airport, so it is only offered for trips with a flight.
+        key: 'comfortpass',
+        brand: 'ComfortPass',
+        kind: 'airport_service',
+        network: 'direct',
+        buildUrl: (trip) => (config.COMFORTPASS_REFERRAL_URL && trip.departDate ? config.COMFORTPASS_REFERRAL_URL : null),
+    },
+    {
+        key: 'traveloka_activities',
+        brand: 'Traveloka',
+        kind: 'activity',
+        network: 'partnerize',
+        campaign: fromTravelokaCampaign,
+        buildUrl: (trip, site) => {
+            const url = new URL(`${site}/activities/search`);
+            url.searchParams.set('q', trip.destination.city);
+            return url.toString();
+        },
+    },
+    {
+        // Traveloka sells eSIMs as activities (the campaign's 20% rate covers the GoHub and Billion
+        // Connect ones), so this is an activities search for the destination country.
+        key: 'traveloka_esim',
+        brand: 'Traveloka',
+        kind: 'esim',
+        network: 'partnerize',
+        campaign: fromTravelokaCampaign,
+        buildUrl: (trip, site) => {
+            const { city, countryCode } = trip.destination;
+            const url = new URL(`${site}/activities/search`);
+            url.searchParams.set('q', `eSIM ${(countryCode && countryName(countryCode)) || city}`);
+            return url.toString();
+        },
+    },
+    {
+        // The product page: Traveloka's per-city pages (/airport-transfer/to/bali) use its own slugs
+        // (Turkey is `turki`), which a city name cannot be turned into.
+        key: 'traveloka_transfer',
+        brand: 'Traveloka',
+        kind: 'transfer',
+        network: 'partnerize',
+        campaign: fromTravelokaCampaign,
+        buildUrl: (_trip, site) => `${site}/airport-transfer`,
     },
 ];

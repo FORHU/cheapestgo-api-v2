@@ -43,7 +43,7 @@ describe('RecommendationsRequest', () => {
 
 describe('wants', () => {
     it('wants every kind when the request names none', () => {
-        expect(wants({}, 'flight')).toBe(true);
+        expect(wants({}, 'airport_service')).toBe(true);
     });
 
     it('wants only the kinds the request names', () => {

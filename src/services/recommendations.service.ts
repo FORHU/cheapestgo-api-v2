@@ -15,6 +15,7 @@ import type { Candidate, RecommendationsMarket, RecommendedPick } from '@/lib/re
 export function recommenderEnabled(): boolean {
     return travelpayoutsConfigured()
         || anyTravelokaCampaign()
+        || Boolean(config.COMFORTPASS_REFERRAL_URL)
         || config.RECOMMENDATION_DEALS.length > 0;
 }
 

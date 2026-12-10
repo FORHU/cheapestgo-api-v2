@@ -5,7 +5,8 @@
  *
  * 1. Prints the URL every partner catalogue entry builds for a sample Seoul trip. Needs no keys.
  *    Open each one: it must land on that partner's search for Seoul, those dates and two adults.
- *    SKIP means the trip lacks what the entry needs. Traveloka's links are printed once
+ *    ComfortPass must land on its site with the referral code kept. SKIP means the trip lacks what
+ *    the entry needs, or a direct program's env var is unset. Traveloka's links are printed once
  *    per campaign that has a camref, on that campaign's storefront: each must open the same page on
  *    that storefront. Open them in a normal browser: Traveloka shows automated ones a bot check.
  *    Its hotel link opens its hotel page unless TRAVELOKA_HOTEL_GEO_SEOUL is set.

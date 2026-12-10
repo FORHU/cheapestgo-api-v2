@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const cfg = vi.hoisted(() => ({
+    COMFORTPASS_REFERRAL_URL: undefined as string | undefined,
     TRAVELOKA_HOTEL_GEOS: new Map<string, string>(),
     TRAVELPAYOUTS_API_TOKEN: undefined as string | undefined,
     TRAVELPAYOUTS_MARKER: undefined as string | undefined,
@@ -13,6 +14,7 @@ import { partnerCandidates } from '@/lib/recommendations/candidates/partners';
 import { PARTNER_CATALOGUE, type LinkContext, type PartnerEntry } from '@/lib/recommendations/partnerCatalogue';
 import { RecommendationsRequest } from '@/lib/recommendations/types';
 
+const REFERRAL = 'https://comfortpass.travel/?ref=cheapestgo';
 const CAMREF = '1100lTest';
 const TRAVELOKA = 'https://www.traveloka.com/en-id';
 /** A visitor in Indonesia: the request's link context, as the service builds it. */
@@ -41,7 +43,7 @@ const flyAndStay = (extra: Record<string, unknown> = {}) => RecommendationsReque
 });
 
 const entry = (key: string) => PARTNER_CATALOGUE.find(e => e.key === key)!;
-/** A Travelpayouts entry: its URL needs only the trip. */
+/** A Travelpayouts or direct entry: its URL needs only the trip. */
 const plain = (key: string) => {
     const e = entry(key);
     if (e.network === 'partnerize') throw new Error(`${key} is a Partnerize entry`);
@@ -54,11 +56,10 @@ const traveloka = (key: string) => {
     return e;
 };
 const params = (url: string) => Object.fromEntries(new URL(url).searchParams);
-const tracked = (url: string, camref = CAMREF, pubref = 'grok_property') =>
-    `https://prf.hn/click/camref:${camref}/pubref:${pubref}/destination:${encodeURIComponent(url)}`;
 
 /** Every program configured; a test that needs one missing unsets it. */
 beforeEach(() => {
+    cfg.COMFORTPASS_REFERRAL_URL = REFERRAL;
     cfg.TRAVELOKA_HOTEL_GEOS = new Map([['SEOUL', SEOUL_GEO]]);
     cfg.TRAVELPAYOUTS_API_TOKEN = 'tp-token';
     cfg.TRAVELPAYOUTS_MARKER = '123456';
@@ -67,12 +68,6 @@ beforeEach(() => {
 });
 
 describe('PARTNER_CATALOGUE', () => {
-    it('holds hotel and flight searches only, Traveloka ahead of the Travelpayouts programs', () => {
-        expect(PARTNER_CATALOGUE.map(e => `${e.key}:${e.kind}`)).toEqual([
-            'traveloka_hotels:hotel', 'traveloka_flights:flight', 'booking:hotel', 'trip_com_flights:flight',
-        ]);
-    });
-
     it('builds a Booking.com search for the city, dates, party and currency', () => {
         const url = plain('booking').buildUrl(stay().trip)!;
         expect(url.startsWith('https://www.booking.com/searchresults.html?')).toBe(true);
@@ -93,6 +88,23 @@ describe('PARTNER_CATALOGUE', () => {
 
     it('offers no Trip.com flight search for a trip without a flight', () => {
         expect(plain('trip_com_flights').buildUrl(stay().trip)).toBeNull();
+    });
+
+    it('builds a GetYourGuide search for the city', () => {
+        expect(plain('getyourguide').buildUrl(stay().trip)).toBe('https://www.getyourguide.com/s/?q=Seoul');
+    });
+
+    it('uses the ComfortPass referral link as issued for a trip with a flight', () => {
+        expect(plain('comfortpass').buildUrl(flyAndStay().trip)).toBe(REFERRAL);
+    });
+
+    it('offers no ComfortPass link for a trip without a flight', () => {
+        expect(plain('comfortpass').buildUrl(stay().trip)).toBeNull();
+    });
+
+    it('offers no ComfortPass link until its referral URL is configured', () => {
+        cfg.COMFORTPASS_REFERRAL_URL = undefined;
+        expect(plain('comfortpass').buildUrl(flyAndStay().trip)).toBeNull();
     });
 
     it('builds a Traveloka hotel search for the city, from its geo id, with the dates, nights and adults', () => {
@@ -138,36 +150,62 @@ describe('PARTNER_CATALOGUE', () => {
     it("opens Traveloka's flight page for a trip without a flight", () => {
         expect(traveloka('traveloka_flights').buildUrl(stay().trip, TRAVELOKA)).toBe(`${TRAVELOKA}/flight`);
     });
+
+    it('builds a Traveloka activities search for the city', () => {
+        expect(traveloka('traveloka_activities').buildUrl(stay().trip, TRAVELOKA)).toBe(`${TRAVELOKA}/activities/search?q=Seoul`);
+    });
+
+    it('searches Traveloka eSIMs by destination country, in English', () => {
+        const trip = { ...stay().trip, destination: { city: 'Seoul', countryCode: 'KR' } };
+        const url = traveloka('traveloka_esim').buildUrl(trip, TRAVELOKA)!;
+        expect(url.startsWith(`${TRAVELOKA}/activities/search?`)).toBe(true);
+        expect(params(url)).toEqual({ q: 'eSIM South Korea' });
+    });
+
+    it('searches Traveloka eSIMs by city when the country is unknown', () => {
+        expect(params(traveloka('traveloka_esim').buildUrl(stay().trip, TRAVELOKA)!)).toEqual({ q: 'eSIM Seoul' });
+    });
+
+    it("links Traveloka airport transfers to the product's own page", () => {
+        expect(traveloka('traveloka_transfer').buildUrl(stay().trip, TRAVELOKA)).toBe(`${TRAVELOKA}/airport-transfer`);
+    });
 });
 
 describe('partnerCandidates', () => {
     it('makes one unpriced partner candidate per wanted entry, titled by brand', () => {
-        expect(partnerCandidates(stay({ want: ['hotel'] }), { traveloka: null })).toEqual([{
-            kind: 'hotel', source: 'partner', network: 'travelpayouts', title: 'Booking.com', brand: 'Booking.com',
+        expect(partnerCandidates(stay({ want: ['activity'] }), ID_CTX)[0]).toEqual({
+            kind: 'activity', source: 'partner', network: 'travelpayouts', title: 'GetYourGuide', brand: 'GetYourGuide',
             facts: {}, price: null,
-            target: { type: 'external', url: plain('booking').buildUrl(stay().trip) },
-        }]);
+            target: { type: 'external', url: 'https://www.getyourguide.com/s/?q=Seoul' },
+        });
     });
 
     it('keeps catalogue order and skips entries the trip cannot use', () => {
         expect(partnerCandidates(stay(), ID_CTX).map(c => `${c.brand}:${c.kind}`)).toEqual([
-            'Traveloka:hotel', 'Traveloka:flight', 'Booking.com:hotel',
+            'Traveloka:hotel', 'Traveloka:flight', 'Booking.com:hotel', 'GetYourGuide:activity',
+            'Traveloka:activity', 'Traveloka:esim', 'Traveloka:transfer',
         ]);
     });
 
     it("tracks a Traveloka link through Partnerize, with the page's sub id as pubref", () => {
-        const [c] = partnerCandidates(stay({ want: ['flight'] }), ID_CTX);
+        const [c] = partnerCandidates(stay({ want: ['transfer'] }), ID_CTX);
         expect(c).toEqual({
-            kind: 'flight', source: 'partner', network: 'partnerize', title: 'Traveloka', brand: 'Traveloka',
+            kind: 'transfer', source: 'partner', network: 'partnerize', title: 'Traveloka', brand: 'Traveloka',
             facts: {}, price: null,
-            target: { type: 'external', url: tracked(`${TRAVELOKA}/flight`) },
+            target: {
+                type: 'external',
+                url: `https://prf.hn/click/camref:${CAMREF}/pubref:grok_property/destination:${encodeURIComponent(`${TRAVELOKA}/airport-transfer`)}`,
+            },
         });
     });
 
     it("opens a Traveloka link on the visitor's campaign storefront, tracked by that campaign's camref", () => {
         const malaysia: LinkContext = { traveloka: { market: 'MY', site: 'https://www.traveloka.com/en-my', camref: 'my1' } };
-        const [c] = partnerCandidates(stay({ want: ['flight'] }), malaysia);
-        expect(c.target).toEqual({ type: 'external', url: tracked('https://www.traveloka.com/en-my/flight', 'my1') });
+        const [c] = partnerCandidates(stay({ want: ['transfer'] }), malaysia);
+        expect(c.target).toEqual({
+            type: 'external',
+            url: `https://prf.hn/click/camref:my1/pubref:grok_property/destination:${encodeURIComponent('https://www.traveloka.com/en-my/airport-transfer')}`,
+        });
     });
 
     it('offers no Traveloka candidate while the visitor has no Traveloka campaign', () => {
@@ -180,7 +218,7 @@ describe('partnerCandidates', () => {
     });
 
     it('offers only the Travelpayouts programs TRAVELPAYOUTS_PROGRAMS names, however they are written', () => {
-        // Booking.com waits for 5,000 monthly users; Trip.com is listed as joined
+        // Booking.com and GetYourGuide wait for 5,000 monthly users; Trip.com is listed as joined
         cfg.TRAVELPAYOUTS_PROGRAMS = ' trip.com ,AVIASALES';
         expect(partnerCandidates(flyAndStay(), ID_CTX).filter(c => c.network === 'travelpayouts').map(c => c.brand))
             .toEqual(['Trip.com']);
@@ -189,13 +227,21 @@ describe('partnerCandidates', () => {
     it('offers every Travelpayouts program while TRAVELPAYOUTS_PROGRAMS is empty', () => {
         cfg.TRAVELPAYOUTS_PROGRAMS = ' ';
         expect(partnerCandidates(flyAndStay(), ID_CTX).filter(c => c.network === 'travelpayouts').map(c => c.brand))
-            .toEqual(['Booking.com', 'Trip.com']);
+            .toEqual(['Booking.com', 'Trip.com', 'GetYourGuide']);
+    });
+
+    it('marks ComfortPass as a direct partner', () => {
+        const [c] = partnerCandidates(flyAndStay({ want: ['airport_service'] }), ID_CTX);
+        expect(c).toMatchObject({
+            brand: 'ComfortPass', kind: 'airport_service', source: 'partner', network: 'direct',
+            target: { type: 'external', url: REFERRAL },
+        });
     });
 
     it('skips an entry that cannot build a URL for this trip', () => {
         const catalogue: PartnerEntry[] = [{
-            key: 'needs-country', brand: 'Needs Country', kind: 'hotel', network: 'travelpayouts',
-            buildUrl: t => (t.destination.countryCode ? `https://hotels.example/${t.destination.countryCode}` : null),
+            key: 'needs-country', brand: 'Needs Country', kind: 'esim', network: 'travelpayouts',
+            buildUrl: t => (t.destination.countryCode ? `https://esim.example/${t.destination.countryCode}` : null),
         }];
         expect(partnerCandidates(stay(), ID_CTX, catalogue)).toEqual([]);
     });

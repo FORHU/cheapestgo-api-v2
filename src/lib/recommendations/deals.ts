@@ -5,7 +5,7 @@ import { PICK_KINDS } from '@/lib/recommendations/types';
  * Deals, and any other tracking link, added through the environment: one variable per link, named
  * RECOMMENDATION_DEAL_<NAME>, its value one line of JSON:
  *
- *   RECOMMENDATION_DEAL_BALI_STAYS='{"brand":"Traveloka","kind":"hotel","title":"Bali stays, 10% off","url":"https://www.traveloka.com/en-id/hotel/...","cities":["Bali","DPS"],"ends":"2026-12-31"}'
+ *   RECOMMENDATION_DEAL_BALI_TOUR='{"brand":"Traveloka","kind":"activity","title":"Nusa Penida day trip","url":"https://www.traveloka.com/en-id/activities/...","cities":["Bali","DPS"],"ends":"2026-12-31"}'
  *
  * `<NAME>` is yours. It names the deal in warnings, and it orders the deals, numbers by value
  * (`_2` before `_10`). The value is one line because the deployed container reads its env with
