@@ -2,12 +2,16 @@
 import os
 from pathlib import Path
 import secrets
+import re
 import subprocess
 import sys
 from datasources import render
 
 
 def provision(root):
+    private_name = os.getenv('MONITOR_PRIVATE_DNS')
+    if private_name and (len(private_name) > 253 or not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', part) for part in private_name.split('.'))):
+        raise ValueError('Invalid monitoring private DNS name')
     os.umask(0o077)
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     ca = root / 'authority'
@@ -26,6 +30,8 @@ def provision(root):
         extensions = 'extendedKeyUsage=clientAuth\n'
         if name in ('collector', 'prometheus', 'loki', 'tempo', 'alertmanager', 'grafana', 'monitoring-reader'):
             extensions = 'extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:'+name
+            if private_name and name in ['monitoring-reader', 'collector']:
+                extensions += ',DNS:' + private_name
             if name in ['grafana', 'collector']:
                 extensions += ',DNS:localhost,IP:127.0.0.1'
         (ca/'extensions').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'+extensions+'\n')

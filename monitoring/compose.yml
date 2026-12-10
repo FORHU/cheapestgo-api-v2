@@ -16,7 +16,7 @@ services:
     cpus: 0.5
     mem_limit: 224m
     command: [--config=/etc/otelcol.yaml]
-    ports: ["127.0.0.1:${OTLP_PORT:-14318}:4318"]
+    ports: ["${MONITOR_LISTEN_IP:-127.0.0.1}:${OTLP_PORT:-14318}:4318"]
     networks: [operator, monitor, ingest]
     volumes:
       - ./config/collector.yml:/etc/otelcol.yaml:ro
@@ -71,7 +71,8 @@ services:
     user: '101:101'
     entrypoint: [nginx, -g, 'daemon off;']
     depends_on: [prometheus, loki, tempo, alertmanager]
-    networks: [monitor, ingest]
+    networks: [operator, monitor, ingest]
+    ports: ["${MONITOR_LISTEN_IP:-127.0.0.1}:${QUERY_PORT:-18443}:8443"]
     cpus: 0.25
     mem_limit: 32m
     tmpfs: ['/tmp:size=8m,mode=1777']

@@ -1,5 +1,5 @@
-﻿import { describe, expect, it } from 'vitest';
-import { bounds, filters } from '@/lib/monitoring/source';
+import { describe, expect, it } from 'vitest';
+import { bounds, filters, readerOrigin } from '@/lib/monitoring/source';
 import { expression, project } from '@/lib/monitoring/events';
 import { lastScheduled, schedule } from '@/lib/monitoring/schedule';
 
@@ -15,6 +15,16 @@ describe('staff monitoring projections and budgets', () => {
             stack: marker,
         });
         expect(JSON.stringify(row)).not.toContain(marker);
+    });
+    it('uses a configured private HTTPS reader without accepting credentials or query paths', () => {
+        expect(readerOrigin('https://telemetry.example.test:8443').hostname).toBe('telemetry.example.test');
+        for (const address of [
+            'http://reader',
+            'https://user:password@reader',
+            'https://reader/path',
+            'https://reader/?secret=value',
+        ])
+            expect(() => readerOrigin(address)).toThrow();
     });
     it('bounds history, query syntax, traversal and result offsets', () => {
         for (const q of [

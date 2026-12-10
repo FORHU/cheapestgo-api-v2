@@ -336,6 +336,8 @@ jobs:
           # on a mismatch — a live key against this database, or a test key against production.
           # Unset is unenforced. See lib/stripeAccount.ts.
           STRIPE_EXPECTED_ACCOUNT: ${{ secrets.STRIPE_EXPECTED_ACCOUNT || vars.STRIPE_EXPECTED_ACCOUNT }}
+          TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT }}
+          MONITORING_QUERY_ORIGIN: ${{ vars.MONITORING_QUERY_ORIGIN }}
           SUPPORT_ATTACHMENTS_BUCKET: ${{ secrets.SUPPORT_ATTACHMENTS_BUCKET || vars.SUPPORT_ATTACHMENTS_BUCKET }}
           # The hotel search tunables. Numbers, not credentials — set them as environment
           # *variables*; the `secrets` half is only there to match every other line in this block.
@@ -460,6 +462,8 @@ jobs:
           add STRIPE_EXPECTED_ACCOUNT          "${STRIPE_EXPECTED_ACCOUNT:-}"
           add STRIPE_SECRET_KEY                "${STRIPE_SECRET_KEY:-}"
           add STRIPE_WEBHOOK_SECRET            "${STRIPE_WEBHOOK_SECRET:-}"
+          add TELEMETRY_ENDPOINT               "${TELEMETRY_ENDPOINT:-}"
+          add MONITORING_QUERY_ORIGIN          "${MONITORING_QUERY_ORIGIN:-}"
           add SUPPORT_ATTACHMENTS_BUCKET       "${SUPPORT_ATTACHMENTS_BUCKET:-}"
           add TGX_SEARCH_CACHE_TTL_SECONDS     "${TGX_SEARCH_CACHE_TTL_SECONDS:-}"
           add TGX_SEARCH_CHUNK                 "${TGX_SEARCH_CHUNK:-}"
@@ -559,10 +563,13 @@ jobs:
             # thirty days. Beside the env file, so dev and production each keep their own.
             # Never fatal: a deploy must not fail because an old log could not be copied.
             "LOGDIR=\$(dirname ${{ steps.cfg.outputs.merged_env }})/logs; mkdir -p \$LOGDIR; docker inspect ${{ steps.cfg.outputs.container }} >/dev/null 2>&1 && docker logs ${{ steps.cfg.outputs.container }} > \$LOGDIR/${{ steps.cfg.outputs.container }}-\$(date -u +%Y%m%dT%H%M%SZ).log 2>&1; find \$LOGDIR -name '*.log' -mtime +30 -delete 2>/dev/null; true"
+            # The stack can live on another host. A remote origin only needs the mounted API
+            # identity. Local Compose service names additionally require the ingest network.
+            "MONITOR_ARGS=; MONITOR_LOCAL=; if grep -Eq '^(TELEMETRY_ENDPOINT|MONITORING_QUERY_ORIGIN)=https://' ${{ steps.cfg.outputs.merged_env }}; then test -s /srv/cheapestgo-monitoring/keys/api/cert.pem && test -s /srv/cheapestgo-monitoring/keys/api/key.pem && test -s /srv/cheapestgo-monitoring/keys/api/ca.pem || exit 1; MONITOR_ARGS='--group-add 19091 --mount type=bind,source=/srv/cheapestgo-monitoring/keys/api,target=/run/monitoring,readonly'; fi"
+            "if grep -Eq '^TELEMETRY_ENDPOINT=https://collector:4318/?$|^MONITORING_QUERY_ORIGIN=https://monitoring-reader:8443/?$' ${{ steps.cfg.outputs.merged_env }}; then docker network inspect cheapestgo-monitoring_ingest >/dev/null || exit 1; MONITOR_LOCAL=true; fi"
             "docker rm -f ${{ steps.cfg.outputs.container }} 2>/dev/null || true"
-            "MONITOR_ARGS=; if [ '${{ vars.MONITORING_ENABLED }}' = true ]; then MONITOR_ARGS='--group-add 19091 -v /srv/cheapestgo-monitoring/keys/api:/run/monitoring:ro -e TELEMETRY_ENDPOINT=https://collector:4318'; fi"
             "docker run -d \$MONITOR_ARGS --name ${{ steps.cfg.outputs.container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -p 127.0.0.1:${{ steps.cfg.outputs.host_port }}:${{ env.APP_PORT }} ${IMAGE}"
-            "if [ '${{ vars.MONITORING_ENABLED }}' = true ]; then docker network connect cheapestgo-monitoring_ingest ${{ steps.cfg.outputs.container }}; fi"
+            "if [ \"\$MONITOR_LOCAL\" = true ]; then docker network connect cheapestgo-monitoring_ingest ${{ steps.cfg.outputs.container }}; fi"
           )
 
           # The scheduler is opt-in, via START_CRON on the target environment.

@@ -6,6 +6,20 @@ import { z } from 'zod';
 type Source = 'loki' | 'tempo' | 'prometheus' | 'alertmanager';
 let agent: Agent | undefined;
 let active = 0;
+export function readerOrigin(value = process.env.MONITORING_QUERY_ORIGIN ?? 'https://monitoring-reader:8443') {
+    const origin = new URL(value);
+    if (
+        origin.protocol !== 'https:' ||
+        origin.username ||
+        origin.password ||
+        origin.pathname !== '/' ||
+        origin.search ||
+        origin.hash
+    ) {
+        throw new Error('Invalid monitoring reader origin');
+    }
+    return origin;
+}
 export async function readSource(source: Source, path: string, params: Record<string, string> = {}): Promise<unknown> {
     if (active >= 48) throw new Error('Monitoring busy');
     const dir = process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring';
@@ -16,7 +30,7 @@ export async function readSource(source: Source, path: string, params: Record<st
         cert: readFileSync(join(dir, 'cert.pem')),
         key: readFileSync(join(dir, 'key.pem')),
     });
-    const url = new URL(`/${source}${path}`, 'https://monitoring-reader:8443');
+    const url = new URL(`/${source}${path}`, readerOrigin());
     url.search = new URLSearchParams(params).toString();
     active++;
     try {
