@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 /**
  * Golf bookings (CONTEXT.md, "Golf Booking"), written down once.
  *
@@ -371,6 +372,7 @@ export class GolfBookingsService {
                     markupRate:       String(q.markupRate),
                 },
             });
+            workflowStep('booking', 'started', intent.id, true);
             await this.repo.attachPaymentIntent(booking.id, intent.id);
             return started({ ...booking, paymentIntentId: intent.id }, intent.clientSecret);
         } catch (err) {

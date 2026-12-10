@@ -52,7 +52,7 @@ app.use(cors({
         return cb(null, false);
     },
     credentials: true,
-    exposedHeaders: ['X-Request-ID'],
+    exposedHeaders: ['X-Request-ID', 'X-Workflow-ID'],
 }));
 
 app.use((req, res, next) => {

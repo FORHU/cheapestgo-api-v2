@@ -80,7 +80,7 @@ jobs:
           STAFF_AUTH_TEST_DATABASE_URL: postgresql://postgres:test-only@127.0.0.1:${{ job.services.staff-auth-db.ports[5432] }}/staff_auth_test
         run: |
           psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1 -f db/baseline.sql
-          for migration in db/migrations/20261127000004_role_permissions.sql db/migrations/20261127000005_audit_log_fields.sql db/migrations/20261203000001_staff_mfa_sessions.sql db/migrations/20261203000002_support_manager.sql db/migrations/20261204000001_support_escalations.sql db/migrations/20261207000001_staff_refunds.sql; do
+          for migration in db/migrations/20261127000004_role_permissions.sql db/migrations/20261127000005_audit_log_fields.sql db/migrations/20261203000001_staff_mfa_sessions.sql db/migrations/20261203000002_support_manager.sql db/migrations/20261204000001_support_escalations.sql db/migrations/20261207000001_staff_refunds.sql db/migrations/20261210000001_monitoring_payment_workflows.sql; do
             sed '/^-- migrate:down/,$d' "$migration" | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
           done
           npm test

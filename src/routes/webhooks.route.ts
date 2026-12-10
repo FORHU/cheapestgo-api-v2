@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 import { emitEvent } from '@/lib/observability/events';
 /**
  * Webhook routes
@@ -260,6 +261,7 @@ router.post(
             return res.status(400).json({ error: `Webhook signature failed: ${err.message}` });
         }
 
+        if (event.type.startsWith('payment_intent.')) workflowStep('webhook', 'received', (event.data.object as Stripe.PaymentIntent).id);
         logger.info('[webhooks/stripe] Received event', { type: event.type, id: event.id });
 
         // ── Claim the event before handling it ────────────────────────────────────
@@ -322,6 +324,7 @@ router.post(
             switch (event.type) {
                 case 'payment_intent.succeeded': {
                     const pi = event.data.object as Stripe.PaymentIntent;
+                    workflowStep('payment', 'succeeded', pi.id);
                     await (prisma as any).bookings.updateMany({
                         where: { payment_intent_id: pi.id },
                         data: { status: 'confirmed', updated_at: new Date() },
@@ -342,16 +345,19 @@ router.post(
                 // other is told.
                 case 'payment_intent.amount_capturable_updated': {
                     const pi = event.data.object as Stripe.PaymentIntent;
+                    workflowStep('payment', 'authorized', pi.id);
                     // A bundle's flight and hotel are separate PaymentIntents, each completed on its
                     // own: `flight_bundle` is a flight, `hotel_bundle` a hotel.
                     if (pi.metadata?.type === 'flight' || pi.metadata?.type === 'flight_bundle') {
                         try {
                             const { FlightBookingLifecycleService } = await import('@/services/flightBookingLifecycle.service');
                             const out = await new FlightBookingLifecycleService().completeFromPayment(pi);
-                            logger.info('[webhooks/stripe] Flight payment authorised', { paymentIntentId: pi.id, ...out });
+                            if (out.handled) workflowStep('confirmation', out.outcome === 'confirmed' ? 'succeeded' : out.outcome);
+                                logger.info('[webhooks/stripe] Flight payment authorised', { paymentIntentId: pi.id, ...out });
                         } catch (err: any) {
                             // Not rethrown, as for hotels: the lifecycle and the browser both still
                             // stand, and a retry of this event would only repeat the same attempt.
+                            workflowStep('confirmation', 'failed');
                             logger.error('[webhooks/stripe] Could not complete flight booking from payment', {
                                 paymentIntentId: pi.id, message: err?.message,
                             });
@@ -364,11 +370,13 @@ router.post(
                         try {
                             const { GolfBookingsService } = await import('@/services/golfBookings.service');
                             const booking = await new GolfBookingsService().onAuthorised(pi.id);
-                            logger.info('[webhooks/stripe] Golf payment authorised', {
+                            if (booking) workflowStep('confirmation', booking.status === 'confirmed' ? 'succeeded' : 'pending');
+                                logger.info('[webhooks/stripe] Golf payment authorised', {
                                 paymentIntentId: pi.id, reference: booking?.reference, status: booking?.status,
                             });
                         } catch (err: any) {
                             // Not rethrown: the customer's page and the sweep both check Stripe again.
+                            workflowStep('confirmation', 'failed');
                             logger.error('[webhooks/stripe] Could not record golf authorisation', {
                                 paymentIntentId: pi.id, message: err?.message,
                             });
@@ -379,10 +387,12 @@ router.post(
                     try {
                         const { HotelsService } = await import('@/services/hotels.service');
                         const out = await new HotelsService().completeFromPayment(pi.id);
+                        if (out.handled) workflowStep('confirmation', out.completed ? 'succeeded' : 'pending');
                         logger.info('[webhooks/stripe] Hotel payment authorised', { paymentIntentId: pi.id, ...out });
                     } catch (err: any) {
                         // Not rethrown: the lifecycle and the browser both still stand, and a retry
                         // of this event would only repeat the same attempt.
+                        workflowStep('confirmation', 'failed');
                         logger.error('[webhooks/stripe] Could not complete hotel booking from payment', {
                             paymentIntentId: pi.id, message: err?.message,
                         });
@@ -392,6 +402,7 @@ router.post(
 
                 case 'payment_intent.payment_failed': {
                     const pi = event.data.object as Stripe.PaymentIntent;
+                    workflowStep('payment', 'failed', pi.id);
                     await (prisma as any).bookings.updateMany({
                         where: { payment_intent_id: pi.id },
                         data: { status: 'payment_failed', updated_at: new Date() },

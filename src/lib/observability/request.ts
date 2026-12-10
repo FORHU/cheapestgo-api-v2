@@ -4,7 +4,7 @@ import { channel } from 'node:diagnostics_channel';
 import type { RequestHandler, Router } from 'express';
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-export interface RequestContext { requestId: string; traceId: string; spanId: string; start: string; route: string; method: string }
+export interface RequestContext { requestId: string; traceId: string; spanId: string; start: string; route: string; method: string; workflowId?: string; paymentKey?: string }
 export const requestContext = new AsyncLocalStorage<RequestContext>();
 export const completedRequests = channel('cheapestgo.request.completed');
 const children = new WeakMap<Router, { path: string; router: Router }[]>();
@@ -41,6 +41,11 @@ export function instrumentRequests(roots: [string, Router][]): RequestHandler {
         const context: RequestContext = { requestId: incoming && uuid.test(incoming) ? incoming.toLowerCase() : randomUUID(),
             traceId: randomBytes(16).toString('hex'), spanId: randomBytes(8).toString('hex'),
             start: String(BigInt(Date.now()) * 1_000_000n), route: route?.path ?? 'unmatched', method };
+        if (route && /^\/api\/v2\/(hotels|flights|golf)\//.test(route.path)) {
+            const flow = req.header('x-workflow-id');
+            context.workflowId = flow && uuid.test(flow) ? flow.toLowerCase() : randomUUID();
+            res.setHeader('X-Workflow-ID', context.workflowId);
+        }
         const started = process.hrtime.bigint();
         res.setHeader('X-Request-ID', context.requestId);
         const finish = () => {

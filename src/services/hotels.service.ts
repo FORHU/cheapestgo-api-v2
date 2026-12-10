@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { HotelsRepository } from '@/repositories/hotels.repository';
 import type { FeaturedStay } from '@/types/hotels';
@@ -907,6 +908,7 @@ export class HotelsService {
             automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
         }, { idempotencyKey });
 
+        workflowStep('booking', 'started', paymentIntent.id, true);
         // The attempt, opened beside the sale it may become. Best-effort and never fatal:
         // the charge exists either way, and a missing record is a gap, not a failed payment.
         const attempt = await this.lifecycle.open({
