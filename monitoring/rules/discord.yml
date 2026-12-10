@@ -1,0 +1,10 @@
+groups:
+  - name: cheapestgo-discord
+    interval: 30s
+    rules:
+      - alert: CheapestGoServerErrors
+        expr: sum by (brand, environment) (increase(cheapestgo_api_server_errors_total{brand="cheapestgo",environment=~"production|staging"}[5m])) >= 5
+        for: 1m
+      - alert: CheapestGoSupplierFailures
+        expr: sum by (brand, environment, provider) (increase(cheapestgo_provider_failures_total{brand="cheapestgo",environment=~"production|staging",provider=~"travelgatex|etg|duffel|mystifly"}[5m])) >= 3
+        for: 1m

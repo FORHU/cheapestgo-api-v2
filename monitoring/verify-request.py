@@ -111,6 +111,10 @@ def main():
             query='{service_name="cheapestgo-api"} |= "error.group" | error_operation="/api/v2/hotels/search" | error_count="2"')
         return result['data']['result']
 
+    # Verify the metric names and tenant labels actually stored by the OTLP receiver.
+    for expression in ['cheapestgo_api_server_errors_total{brand="cheapestgo",environment="test"}',
+                       'cheapestgo_provider_failures_total{brand="cheapestgo",environment="test",provider="duffel"}']:
+        assert eventually(lambda: query(base+'prometheus/api/v1/query', query=expression)['data']['result'])
     grouped = eventually(grouped_error)
     assert marker not in json.dumps(grouped)
     # Format the full record, including structured metadata, for the marker check.

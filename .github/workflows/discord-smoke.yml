@@ -1,0 +1,26 @@
+name: Verify Discord channels
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Send three labeled synthetic messages (including urgent role mentions)
+        required: true
+        type: choice
+        options: [staging, production]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: inputs.environment == 'staging' || github.ref == 'refs/heads/main'
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Send synthetic notifications
+        env:
+          DISCORD_ENVIRONMENT: ${{ inputs.environment }}
+          DISCORD_ON_CALL_ROLE_ID: ${{ vars.DISCORD_ON_CALL_ROLE_ID }}
+          DISCORD_BOOKINGS_WEBHOOK_URL: ${{ secrets.DISCORD_BOOKINGS_WEBHOOK_URL }}
+          DISCORD_CHATS_WEBHOOK_URL: ${{ secrets.DISCORD_CHATS_WEBHOOK_URL }}
+          DISCORD_ERRORS_WEBHOOK_URL: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL }}
+        run: python3 monitoring/discord_incidents.py smoke

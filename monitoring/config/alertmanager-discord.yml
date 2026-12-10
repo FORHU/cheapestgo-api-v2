@@ -1,0 +1,15 @@
+route:
+  receiver: local
+  routes:
+    - receiver: discord
+      matchers: ['brand="cheapestgo"', 'alertname=~"CheapestGoServerErrors|CheapestGoSupplierFailures"']
+      group_by: [alertname, brand, environment, provider]
+      group_wait: 5s
+      group_interval: 30s
+      repeat_interval: 4h
+receivers:
+  - name: local
+  - name: discord
+    webhook_configs:
+      - url: http://discord-receiver:8080/alerts
+        send_resolved: true

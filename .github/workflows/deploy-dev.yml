@@ -481,8 +481,17 @@ jobs:
         env:
           REGISTRY: ${{ steps.tag.outputs.registry }}
           TAG: ${{ steps.tag.outputs.tag }}
+          MONITOR_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT }}
+          MONITOR_CERTS: ${{ vars.TELEMETRY_CERT_HOST_DIR }}
         run: |
           set -euo pipefail
+          # The collector may live on a separate host. Mount only this API's client identity.
+          # Validate values before interpolating options into the remote SSM shell command.
+          monitor_args=''
+          if [[ -n "$MONITOR_ENDPOINT" || -n "$MONITOR_CERTS" ]]; then
+            [[ "$MONITOR_ENDPOINT" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ && "$MONITOR_CERTS" =~ ^/[a-zA-Z0-9_./-]+$ && "$MONITOR_CERTS" != *..* ]] || { echo 'Invalid monitoring endpoint or client certificate directory'; exit 1; }
+            monitor_args="--group-add 19091 --mount type=bind,src=$MONITOR_CERTS,dst=/run/monitoring,readonly -e TELEMETRY_ENDPOINT=$MONITOR_ENDPOINT -e TELEMETRY_CERT_DIR=/run/monitoring"
+          fi
           IMAGE="${REGISTRY}/${{ env.ECR_REPOSITORY }}:${TAG}"
           CRON_IMAGE="${REGISTRY}/${{ env.ECR_REPOSITORY }}:cron-${TAG}"
 
@@ -560,7 +569,7 @@ jobs:
             # Never fatal: a deploy must not fail because an old log could not be copied.
             "LOGDIR=\$(dirname ${{ steps.cfg.outputs.merged_env }})/logs; mkdir -p \$LOGDIR; docker inspect ${{ steps.cfg.outputs.container }} >/dev/null 2>&1 && docker logs ${{ steps.cfg.outputs.container }} > \$LOGDIR/${{ steps.cfg.outputs.container }}-\$(date -u +%Y%m%dT%H%M%SZ).log 2>&1; find \$LOGDIR -name '*.log' -mtime +30 -delete 2>/dev/null; true"
             "docker rm -f ${{ steps.cfg.outputs.container }} 2>/dev/null || true"
-            "docker run -d --name ${{ steps.cfg.outputs.container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -p 127.0.0.1:${{ steps.cfg.outputs.host_port }}:${{ env.APP_PORT }} ${IMAGE}"
+            "docker run -d --name ${{ steps.cfg.outputs.container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} ${monitor_args} -p 127.0.0.1:${{ steps.cfg.outputs.host_port }}:${{ env.APP_PORT }} ${IMAGE}"
           )
 
           # The scheduler is opt-in, via START_CRON on the target environment.

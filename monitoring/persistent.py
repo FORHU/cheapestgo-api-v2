@@ -47,4 +47,7 @@ if __name__ == '__main__':
     root = Path(os.environ['MONITOR_DATA']).resolve(strict=True)
     check(root)
     here = Path(__file__).resolve().parent
-    os.execvp('docker', ['docker', 'compose', '-f', str(here/'compose.yml'), '-f', str(here/'persistent.yml'), *sys.argv[1:]])
+    files = ['-f', str(here/'compose.yml'), '-f', str(here/'persistent.yml')]
+    if os.environ.get('DISCORD_SECRET_DIR'):
+        files += ['-f', str(here/'discord.yml')]
+    os.execvp('docker', ['docker', 'compose', *files, *sys.argv[1:]])

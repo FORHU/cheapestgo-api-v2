@@ -88,12 +88,17 @@ export async function supplierJson(res: Response): Promise<any> {
 }
 
 const providers: Provider[] = ['travelgatex','etg','duffel','mystifly','stripe','resend','smtp','mapbox'];
-const history = new Map<Provider, { success?: number; failure?: number }>();
+const history = new Map<Provider, { success?: number; failure?: number; failures?: number }>();
 supplierEvents.subscribe(value => {
     const event = value as SupplierEvent;
     const record = history.get(event.provider) ?? {};
     if (event.business === 'success') record.success = Date.now() / 1000;
     if (event.business === 'failed' || event.business === 'timeout') record.failure = Date.now() / 1000;
+    // A failed HTTP response has both an attempt and a decoded result. Count it once.
+    if ((event.business === 'failed' || event.business === 'timeout') &&
+        (event.phase === 'attempt' || (event.phase === 'result' && (event.status ?? 0) < 400))) {
+        record.failures = (record.failures ?? 0) + 1;
+    }
     history.set(event.provider, record);
 });
 export function supplierEvidence() {
