@@ -374,7 +374,7 @@ internalRouter.post('/issue-ticket', requireInternalAuth, async (req: Request, r
                 throw { code: 'NO_ORDER_ID' };
             }
 
-            const duffelRes = await supplierFetch('duffel', 'lookup', 
+            const duffelRes = await supplierFetch('duffel', 'lookup',
                 `https://api.duffel.com/air/orders/${orderId}`,
                 { headers: { Authorization: `Bearer ${process.env.DUFFEL_ACCESS_TOKEN}`, 'Duffel-Version': 'v2' } },
             );

@@ -195,7 +195,7 @@ export function getAvailableBalance(balances: BalanceEntry[], currency: string):
 // ─── Available services (bags) ────────────────────────────────────────────────
 
 export async function getDuffelAvailableServices(offerId: string): Promise<any[]> {
-    const res = await supplierFetch('duffel', 'lookup', 
+    const res = await supplierFetch('duffel', 'lookup',
         `${DUFFEL_BASE}/air/offers/${encodeURIComponent(offerId)}/available_services`,
         { headers: duffelHeaders() },
     );
@@ -210,7 +210,7 @@ export async function getDuffelAvailableServices(offerId: string): Promise<any[]
 // ─── Seat maps ────────────────────────────────────────────────────────────────
 
 export async function getDuffelSeatMaps(offerId: string): Promise<any[]> {
-    const res = await supplierFetch('duffel', 'lookup', 
+    const res = await supplierFetch('duffel', 'lookup',
         `${DUFFEL_BASE}/air/seat_maps?offer_id=${encodeURIComponent(offerId)}`,
         { headers: duffelHeaders() },
     );

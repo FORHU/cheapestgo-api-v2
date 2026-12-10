@@ -466,7 +466,7 @@ router.get('/cleanup-orphaned-duffel-orders', async (_req: Request, res: Respons
                 const cancellationId: string = quoteData?.data?.id;
                 if (!cancellationId) throw new Error('No cancellationId in Duffel response');
 
-                const confirmRes = await supplierFetch('duffel', 'cancel', 
+                const confirmRes = await supplierFetch('duffel', 'cancel',
                     `https://api.duffel.com/air/order_cancellations/${cancellationId}/actions/confirm`,
                     { method: 'POST', headers: hdrs, signal: AbortSignal.timeout(8000) }
                 );

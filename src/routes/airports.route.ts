@@ -27,7 +27,7 @@ async function searchDuffel(query: string, limit: number): Promise<AirportResult
     if (!config.DUFFEL_ACCESS_TOKEN) return null;
 
     try {
-        const res = await supplierFetch('duffel', 'lookup', 
+        const res = await supplierFetch('duffel', 'lookup',
             `https://api.duffel.com/places/suggestions?query=${encodeURIComponent(query)}&limit=${limit}`,
             {
                 headers: {
