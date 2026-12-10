@@ -743,6 +743,24 @@ router.get('/otv-credit-check', async (_req: Request, res: Response, next: NextF
             };
             console.log('[cron/otv-credit-check] Credit utilization:', results.credit);
 
+            // A zero is not reassurance. The sum reads `bookings` — the sale ledger — and a
+            // hotel booking only lands there if a sale row was written to join to. On
+            // production every `hotel_bookings` row currently has none (15 of 15 on
+            // 2026-12-10), so "0 outstanding" is indistinguishable from a ledger that was
+            // never populated. The one state this job must never report is a confident 0%.
+            if (bookingCount === 0) {
+                results.credit.unverified = 'nothing to sum: no confirmed or pending travelgatex '
+                    + 'rows in `bookings`, which reads the same whether nothing is outstanding or '
+                    + 'the sale ledger is not being written';
+                await createNotification(
+                    'OTV credit utilisation could not be verified',
+                    'The credit check found no confirmed or pending travelgatex bookings to sum, so '
+                    + 'utilisation reads 0%. That is only correct if nothing is outstanding — it is '
+                    + 'identical to `bookings` never receiving sale rows for hotel bookings. Check '
+                    + '`hotel_bookings` before treating 0% as healthy.',
+                );
+            }
+
             if (utilization >= UTILIZATION_ALERT_PCT) {
                 await createNotification(
                     'OTV credit limit warning',
@@ -762,7 +780,17 @@ router.get('/otv-credit-check', async (_req: Request, res: Response, next: NextF
                 + 'Utilisation is unknown until this is fixed.',
             );
         } else {
+            // Loud for the same reason as the branch above, which this one never got. v1 set
+            // `OTV_CREDIT_LIMIT`; no v2 production container does, so from the cutover until
+            // 2026-12-10 the check skipped every night and said so only in a field nobody
+            // reads. An absent warning is worse than a failing one.
             results.credit = { skipped: true, reason: 'OTV_CREDIT_LIMIT not set' };
+            await createNotification(
+                'OTV credit check is not configured',
+                'OTV_CREDIT_LIMIT is not set, so credit utilisation is not being checked at all. '
+                + 'This check is the only warning before OTV starts auto-cancelling refundable '
+                + 'bookings at their free-cancellation deadline.',
+            );
         }
 
         // 2. Refundable deadline monitor — find confirmed TGX bookings with check_in soon
