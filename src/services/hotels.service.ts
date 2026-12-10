@@ -33,7 +33,9 @@ import { makeStrictConverter } from '@/lib/payments/convertStrict';
 import { capAtDisplayedTotal } from '@/lib/payments/chargeBase';
 import { snapshotFromPolicy } from '@/lib/policies/snapshotFromPolicy';
 import { sendTransactionalEmail } from '@/lib/email/send';
-import { buildHotelConfirmationHtml } from '@/lib/email/templates';
+import { buildHotelConfirmationHtml, buildHotelCancellationHtml } from '@/lib/email/templates';
+import { parseTgxOptionToken } from '@/lib/hotels/providers/travelgatex.provider';
+import { propertyContact } from '@/lib/hotels/propertyContact';
 import { policyEmailText } from '@/lib/email/policyText';
 import { bookingReferenceFromBytes, isBookingReference, mintBookingReference } from '@/lib/payments/bookingReference';
 import { extractStripeFee, STRIPE_FEE_EXPAND } from '@/lib/payments/stripeFee';
@@ -185,6 +187,13 @@ function toContentRow(c: ProviderHotelContent) {
         room_groups: null, amenity_groups: null, metapolicy_struct: null, metapolicy_extra_info: null,
         important_information: null, ratehawk_hid: null, content_source: 'provider', last_attempt_at: null,
     } as any;
+}
+
+/** A date column as `YYYY-MM-DD`, or empty when it is not set. Never throws on a null. */
+function isoDay(value: Date | string | null | undefined): string {
+    if (!value) return '';
+    const d = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 export class HotelsService {
@@ -1097,7 +1106,11 @@ export class HotelsService {
 
         const bookingId     = clientRef;
         const supplierRef   = booking.supplierRef;
-        const hotelCode     = booking.hotelCode ?? null;
+        // The supplier does not always echo the hotel code back on a book, and the option token
+        // always carries it (segment `d`). Without it nothing can reach `hotel_content`, so the
+        // voucher prints no address, no phone and no desk hours - the three things a guest
+        // standing at a counter actually needs - and the cancellation loses its hotelCode too.
+        const hotelCode     = booking.hotelCode ?? parseTgxOptionToken(params.prebookId).hotelCode ?? null;
         const rawStatus     = (booking.status || 'confirmed').toLowerCase();
         const bookingStatus = (['confirmed', 'pending'].includes(rawStatus) ? rawStatus : 'confirmed') as string;
 
@@ -1271,6 +1284,18 @@ export class HotelsService {
         // booking exists and the money has moved, so a mail outage must not turn a
         // successful booking into a failed response. A send that fails leaves a row in
         // email_logs for the retry job rather than disappearing.
+        // The property's own address, phone and desk hours. Read now rather than trusted from
+        // the request: these belong to the property, not to the booking. Best-effort on purpose,
+        // because a confirmation that is missing a phone number is still a confirmation.
+        const property = await propertyContact(hotelCode);
+
+        // Everyone on the reservation, lead guest first and no one twice: the holder is usually
+        // also the first occupant, and the supplier holds all of them.
+        const guestNames = [
+            `${params.holder.firstName} ${params.holder.lastName}`.trim(),
+            ...(params.guests ?? []).map((g) => `${g.firstName} ${g.lastName}`.trim()),
+        ].filter((name, i, all) => name.length > 0 && all.indexOf(name) === i);
+
         void sendTransactionalEmail({
             bookingId,
             to:        params.holder.email,
@@ -1283,6 +1308,13 @@ export class HotelsService {
                 guestName:       `${params.holder.firstName} ${params.holder.lastName}`.trim(),
                 propertyName:    params.propertyName || '',
                 propertyImage:   params.propertyImage ?? null,
+                propertyAddress:   property.address,
+                propertyPhone:     property.phone,
+                checkInTime:       property.checkInTime,
+                checkOutTime:      property.checkOutTime,
+                supplierReference: supplierRef ?? null,
+                guestNames,
+                board:             params.board ?? null,
                 roomName:        params.roomName || '',
                 checkIn:         params.checkIn,
                 checkOut:        params.checkOut,
@@ -1524,6 +1556,45 @@ export class HotelsService {
         });
 
         await this.lifecycle.recordCancelEnd(bookingRef, finalStatus, actor);
+
+        // Tell the guest. `refund` and `cancellation` were declared as email types and never
+        // sent by anything: a booking could be cancelled and the money returned in silence,
+        // and thirteen refunded customers on production had been. Sent after the status is
+        // final so the attached receipt is stamped REFUNDED or CANCELLED rather than PAID.
+        //
+        // Fire-and-forget, like the confirmation: the booking is already cancelled and the
+        // money has already moved, so a mail outage must not turn that into a failed response.
+        const outcome = stripeRefundId ? 'refunded' as const
+            : stripeError ? 'failed' as const
+            : 'no_refund' as const;
+        try {
+        void sendTransactionalEmail({
+            bookingId: bookingRef,
+            to:        booking.holder_email,
+            subject:   `Booking cancelled — ${booking.property_name || 'your stay'}`,
+            emailType: outcome === 'no_refund' ? 'cancellation' : 'refund',
+            receipt:   { bookingId: booking.id, type: 'hotel' },
+            html: buildHotelCancellationHtml({
+                bookingRef,
+                bookingDbId:       booking.id,
+                guestName:         `${booking.holder_first_name ?? ''} ${booking.holder_last_name ?? ''}`.trim(),
+                propertyName:      booking.property_name ?? '',
+                checkIn:           isoDay(booking.check_in),
+                checkOut:          isoDay(booking.check_out),
+                supplierReference: (booking.provider_metadata as { supplierRef?: string } | null)?.supplierRef ?? null,
+                currency:          cancellation.currency,
+                totalPrice:        Number(booking.charged_price ?? booking.total_price ?? 0),
+                refundAmount:      cancellation.refundAmount,
+                penaltyAmount:     cancellation.penaltyAmount,
+                outcome,
+            }),
+        }).catch((err) => console.error('[cancel] cancellation email failed:', err?.message));
+        } catch (mailErr: any) {
+            // The booking is cancelled and the money has already moved. A guest who was not
+            // emailed is a support call; a throw here would be a cancellation that reports
+            // failure after succeeding, and someone cancelling twice.
+            console.error('[cancel] could not build the cancellation email:', mailErr?.message);
+        }
 
         return {
             success: true,

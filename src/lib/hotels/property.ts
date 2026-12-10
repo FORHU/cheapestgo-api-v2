@@ -42,6 +42,18 @@ const BOARD_LABELS: Record<string, string> = {
 };
 
 /**
+ * A supplier board code in words.
+ *
+ * Exported so the confirmation email can name the same meal plan the room card did. A guest who
+ * bought `nomeal` for four people over two nights should not find that out at the breakfast
+ * counter, and until now nothing we sent them said either way.
+ */
+export function boardLabel(code: string | null | undefined): string {
+    if (!code) return 'Room only';
+    return BOARD_LABELS[code] ?? BOARD_LABELS[code.toLowerCase()] ?? BOARD_LABELS[code.toUpperCase()] ?? code;
+}
+
+/**
  * Groups the flat per-rate options a hotel-scoped TGX search returns into one
  * card per room name, each carrying every board/cancellation variant TGX
  * quoted for it — matching the property page's room cards, which show one
@@ -65,7 +77,7 @@ export function groupByRoomName(roomTypes: RoomType[]): RoomOption[] {
             price:                rt.price,
             currency:             rt.currency,
             boardCode:            rt.boardCode,
-            boardName:            BOARD_LABELS[rt.boardCode] ?? rt.boardCode ?? 'Room only',
+            boardName:            boardLabel(rt.boardCode),
             refundable:           rt.refundable ?? false,
             refundableTag:        rt.refundableTag ?? 'NON_REFUNDABLE',
             cancellationDeadline: rt.cancelPolicy?.cancelPenalties?.[0]?.deadline,
@@ -79,7 +91,7 @@ export function groupByRoomName(roomTypes: RoomType[]): RoomOption[] {
             currency:             best.currency,
             refundableTag:        best.refundableTag,
             boardType:            best.boardCode,
-            boardName:            BOARD_LABELS[best.boardCode] ?? best.boardCode ?? 'Room only',
+            boardName:            boardLabel(best.boardCode),
             cancellationDeadline: best.cancelPolicy?.cancelPenalties?.[0]?.deadline,
             cancelPolicy:         best.cancelPolicy,
             rates,

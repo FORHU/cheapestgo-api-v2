@@ -430,6 +430,24 @@ describe('HotelsService.cancelBooking()', () => {
             .rejects.toMatchObject({ status: 404 });
     });
 
+    /**
+     * The cancellation email is built downstream of the supplier cancel and the refund, and its
+     * payload is assembled synchronously. A booking row with no `check_out` threw out of
+     * `cancelBooking` from inside that argument list - after the room was released and the money
+     * returned - so the caller saw a failure for something that had wholly succeeded, and the
+     * obvious next move is to cancel again. Same shape as `notify.ts` and `propertyContact`.
+     */
+    it('cancels even when the row is too thin to build an email from', async () => {
+        mockBookingRow({ check_in: undefined, check_out: undefined, holder_email: undefined } as never);
+        vi.mocked(cancelTgx).mockResolvedValue({ status: 'CANCELLED' } as never);
+        vi.mocked(stripe.paymentIntents.search).mockResolvedValue({ data: [] } as never);
+
+        const out = await service.cancelBooking({ bookingRef: BOOKING_REF, userId: USER_ID });
+
+        expect(out.success).toBe(true);
+        expect(vi.mocked(prisma.bookings.update)).toHaveBeenCalled();
+    });
+
     it('throws 403 when userId does not own the booking', async () => {
         mockBookingRow({ user_id: 'other-user' });
 
