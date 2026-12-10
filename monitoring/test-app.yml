@@ -1,0 +1,26 @@
+name: cg-monitor-acceptance
+services:
+  api:
+    image: cg-monitor-test-api:local
+    ports: ['127.0.0.1:14000:4000']
+    networks: [default, ingest]
+    group_add: ['19091']
+    depends_on:
+      db: {condition: service_healthy}
+    volumes: ['${MONITOR_KEYS:?set MONITOR_KEYS}/api:/run/monitoring:ro']
+    environment:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:local-only@db/postgres
+      JWT_SECRET: ci-stub-not-a-secret
+      JWT_REFRESH_SECRET: ci-stub-not-a-secret
+      COOKIE_SECRET: ci-stub-not-a-secret
+      STRIPE_SECRET_KEY: sk_test_stub
+      TELEMETRY_ENDPOINT: https://collector:4318
+  db:
+    image: postgres:17-alpine
+    ports: ['127.0.0.1:15432:5432']
+    environment: {POSTGRES_PASSWORD: local-only}
+    tmpfs: ['/var/lib/postgresql/data:size=128m']
+    healthcheck: {test: [CMD, pg_isready, -U, postgres], interval: 2s, timeout: 2s, retries: 20}
+networks:
+  ingest: {external: true, name: cheapestgo-monitoring_ingest}

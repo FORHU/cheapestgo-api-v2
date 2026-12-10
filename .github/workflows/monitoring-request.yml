@@ -10,13 +10,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: {node-version: 24, cache: npm}
-      - name: Build API
-        env: {DATABASE_URL: 'postgresql://localhost/test'}
-        run: |
-          npm ci --ignore-scripts
-          npx prisma generate
-          npm run build
+      - name: Build deployable API image
+        run: docker build -t cg-monitor-test-api:local .
       - name: Bring up stack and verify production route
         run: sudo --preserve-env=PATH bash monitoring/test-request.sh
