@@ -1,4 +1,4 @@
-import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
+import { observeResult, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import zlib from 'zlib';
 import { once } from 'events';
 import { Prisma } from '@prisma/client';
@@ -311,7 +311,8 @@ export async function processDump(
         clearTimeout(stallTimer);
     }
     await pump;
-    if (pumpError) throw pumpError;
+    if (pumpError) { observeResult(res, 'failed'); throw pumpError; }
+    observeResult(res, 'success');
 
     if (!options.dryRun) await flushBatch(batch, stats);
     return stats;

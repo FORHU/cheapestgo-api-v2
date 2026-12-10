@@ -13,9 +13,17 @@ export function stripeTransport() {
             report('attempt', 'http', status >= 400 ? 'failed' : 'unknown', status);
             const read = response.toJSON.bind(response);
             response.toJSON = async () => {
-                const body = await read();
-                report('result', 'http', status >= 400 || body?.error ? 'failed' : 'success', status, body?.error?.code);
-                return body;
+                try {
+                    const body = await read();
+                    const pending = body?.object === 'payment_intent' && body.status !== 'succeeded';
+                    const failed = status >= 400 || body?.error || (pending && (body.last_payment_error || body.status === 'canceled'));
+                    report('result', 'http', failed ? 'failed' : pending ? 'pending' : 'success', status,
+                        body?.error?.code ?? body?.last_payment_error?.code);
+                    return body;
+                } catch (error) {
+                    report('result', 'http', 'failed', status);
+                    throw error;
+                }
             };
             return response;
         } catch (error) {
