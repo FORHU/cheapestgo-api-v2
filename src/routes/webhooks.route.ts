@@ -1,3 +1,4 @@
+import { emitEvent } from '@/lib/observability/events';
 /**
  * Webhook routes
  *
@@ -210,7 +211,7 @@ router.post(
 
         const { bookingRef, status } = req.body;
         if (!bookingRef || !status) {
-            logger.warn('[webhooks/mystifly-callback] Missing bookingRef or status', { body: req.body });
+            emitEvent('WARN', 'webhook.invalid');
             return;
         }
 

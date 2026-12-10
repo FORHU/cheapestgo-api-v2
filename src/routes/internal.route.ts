@@ -1,3 +1,4 @@
+import { logAdminAction } from '@/lib/admin/audit';
 /**
  * POST /api/internal/create-booking
  *
@@ -534,10 +535,10 @@ internalRouter.post('/auto-recover', requireCronOrInternal, async (_req: Request
                 const data = await response.json() as any;
                 if (data.success) {
                     recovered++;
-                    console.log(JSON.stringify({ _event: 'admin_audit', action: 'auto_recover_booking', sessionId: session.id, provider: session.provider, result: 'success', triggeredBy: 'cron', timestamp: new Date().toISOString() }));
+                    await logAdminAction({ action: 'auto_recover_booking', targetId: session.id, details: { result: 'success', triggeredBy: 'cron' } });
                 } else {
                     failed++;
-                    console.error(JSON.stringify({ _event: 'admin_audit', action: 'auto_recover_booking', sessionId: session.id, provider: session.provider, result: 'failed', error: data.error, triggeredBy: 'cron', timestamp: new Date().toISOString() }));
+                    await logAdminAction({ action: 'auto_recover_booking', targetId: session.id, details: { result: 'failed', triggeredBy: 'cron' } });
                     // Permanently-failing session — expire so it stops appearing in cron
                     await prisma.$executeRaw`
                         UPDATE booking_sessions SET status = 'expired' WHERE id = ${session.id}::uuid
