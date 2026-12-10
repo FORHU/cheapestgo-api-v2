@@ -1,3 +1,4 @@
+import { supplierFetch } from '@/lib/observability/suppliers';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { AppError } from '@/middleware/error.middleware';
@@ -326,7 +327,7 @@ export class AdminSettingsService {
         const endpoint = process.env.TRAVELGATEX_ENDPOINT_URL ?? process.env.TRAVELGATE_ENDPOINT_URL ?? 'https://api.travelgate.com';
 
         try {
-            const res = await fetch(endpoint, {
+            const res = await supplierFetch('travelgatex', 'gateway', endpoint, {
                 method:  'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Apikey ${apiKey}` },
                 body:    JSON.stringify({ query: '{ __typename }' }),

@@ -8,6 +8,7 @@ import { logger } from '@/lib/logger';
 import { defaultRateLimit } from '@/middleware/rate-limit.middleware';
 import { errorMiddleware } from '@/middleware/error.middleware';
 import routes from '@/routes';
+import clientEvents from '@/routes/client-events.route';
 import webhookRoutes from '@/routes/webhooks.route';
 import internalRouter from '@/routes/internal.route';
 
@@ -26,7 +27,7 @@ const app: Express = express();
 // becomes 2 — req.ip would otherwise be the CDN's address and the shared bucket is back.
 app.set('trust proxy', 1);
 
-app.use(instrumentRequests([['/api/v2/webhooks', webhookRoutes], ['/api/v2', routes], ['/api/internal', internalRouter]]));
+app.use(instrumentRequests([['/api/v2/client-events', clientEvents], ['/api/v2/webhooks', webhookRoutes], ['/api/v2', routes], ['/api/internal', internalRouter]]));
 app.use(helmet());
 
 // SITE_URL is always allowed. It is the frontend this API exists to serve, and
@@ -67,6 +68,8 @@ app.use((req, res, next) => {
 // Mount the webhook router BEFORE express.json() so that express.raw() inside
 // the webhook handler receives the unmodified buffer.
 app.use('/api/v2/webhooks', webhookRoutes);
+
+app.use('/api/v2/client-events', clientEvents);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

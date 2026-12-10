@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Duffel API client.
  *
@@ -106,7 +107,7 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
-            const res = await fetch(`${DUFFEL_BASE}/air/offer_requests`, {
+            const res = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests`, {
                 method: 'POST',
                 headers: duffelHeaders(),
                 body: JSON.stringify(body),
@@ -115,7 +116,7 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
             lastStatus = res.status;
 
             if (!res.ok) {
-                const errData: any = await (res.json() as Promise<any>).catch(() => ({}));
+                const errData: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
                 const errMsg = `Duffel ${res.status}: ${JSON.stringify(errData)}`;
 
                 lastErrMsg = errMsg;
@@ -135,7 +136,7 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
                 break;
             }
 
-            const json: any = await res.json();
+            const json: any = await supplierJson(res);
             const offers: any[] = json.data?.offers ?? [];
             const durationMs = Date.now() - startMs;
             console.log(`[Duffel] ${offers.length} offers in ${durationMs}ms`);
@@ -174,11 +175,11 @@ export async function getDuffelBalances(token: string, forceRefresh = false): Pr
     if (!forceRefresh && _balanceCache && now - _balanceCache.fetchedAt < BALANCE_CACHE_TTL_MS) {
         return _balanceCache.balances;
     }
-    const res = await fetch(`${DUFFEL_BASE}/air/payments/balances`, {
+    const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_BASE}/air/payments/balances`, {
         headers: { 'Authorization': `Bearer ${token}`, 'Duffel-Version': DUFFEL_VERSION },
     });
     if (!res.ok) throw new Error(`Duffel balance fetch failed: ${res.status}`);
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     const balances: BalanceEntry[] = (json.data ?? []).map((b: any) => ({
         currency: b.currency as string,
         available: parseFloat(b.available),
@@ -194,33 +195,33 @@ export function getAvailableBalance(balances: BalanceEntry[], currency: string):
 // ─── Available services (bags) ────────────────────────────────────────────────
 
 export async function getDuffelAvailableServices(offerId: string): Promise<any[]> {
-    const res = await fetch(
+    const res = await supplierFetch('duffel', 'lookup',
         `${DUFFEL_BASE}/air/offers/${encodeURIComponent(offerId)}/available_services`,
         { headers: duffelHeaders() },
     );
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw Object.assign(new Error(err?.errors?.[0]?.message ?? `Duffel services ${res.status}`), { status: res.status });
     }
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data ?? [];
 }
 
 // ─── Seat maps ────────────────────────────────────────────────────────────────
 
 export async function getDuffelSeatMaps(offerId: string): Promise<any[]> {
-    const res = await fetch(
+    const res = await supplierFetch('duffel', 'lookup',
         `${DUFFEL_BASE}/air/seat_maps?offer_id=${encodeURIComponent(offerId)}`,
         { headers: duffelHeaders() },
     );
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw Object.assign(
             new Error(err?.errors?.[0]?.message ?? `Duffel seat map ${res.status}`),
             { status: res.status },
         );
     }
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data ?? [];
 }
 
@@ -242,7 +243,7 @@ export async function getDuffelSeatMaps(offerId: string): Promise<any[]> {
 export async function getDuffelOffer(offerId: string, options: { withServices?: boolean } = {}): Promise<any | null> {
     // Seats and bags are priced from `available_services`, which Duffel leaves out unless asked.
     const query = options.withServices ? '?return_available_services=true' : '';
-    const res = await fetch(`${DUFFEL_BASE}/air/offers/${encodeURIComponent(offerId)}${query}`, {
+    const res = await supplierFetch('duffel', 'quote', `${DUFFEL_BASE}/air/offers/${encodeURIComponent(offerId)}${query}`, {
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12000),
     });
@@ -250,10 +251,10 @@ export async function getDuffelOffer(offerId: string, options: { withServices?: 
     // re-search — it is not this function's call to make.
     if (res.status === 404 || res.status === 410) return null;
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw new Error(err?.errors?.[0]?.message ?? `offer fetch failed ${res.status}`);
     }
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data ?? null;
 }
 
@@ -272,7 +273,7 @@ export async function refreshDuffelOffer(rawOffer: any): Promise<any[]> {
 
     const cabinClass: string = rawOffer.slices[0]?.segments[0]?.passengers?.[0]?.cabin_class ?? 'economy';
 
-    const res = await fetch(`${DUFFEL_BASE}/air/offer_requests`, {
+    const res = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests`, {
         method: 'POST',
         headers: duffelHeaders(),
         body: JSON.stringify({ data: { slices, passengers, cabin_class: cabinClass, return_offers: true } }),
@@ -280,11 +281,11 @@ export async function refreshDuffelOffer(rawOffer: any): Promise<any[]> {
     });
 
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw new Error(err?.errors?.[0]?.message ?? `offer_request failed ${res.status}`);
     }
 
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data?.offers ?? [];
 }
 
@@ -405,13 +406,13 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
         let res: Response;
         let data: any;
         try {
-            res = await fetch(`${DUFFEL_BASE}/air/orders`, {
+            res = await supplierFetch('duffel', 'book', `${DUFFEL_BASE}/air/orders`, {
                 method: 'POST',
                 headers: getHdrs(key),
                 body: JSON.stringify({ data: buildOrderBody(offerId, paxList, currentTotal, currentCurrency, includeServices) }),
                 signal: ctrl.signal,
             });
-            data = await res.json();
+            data = await supplierJson(res);
         } catch (fetchErr: any) {
             // Aborted by our timeout, or the connection died after the request went out: the
             // request is gone, the order may well not be.
@@ -436,13 +437,13 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
             let liveRes: Response;
             let liveData: any;
             try {
-                liveRes = await fetch(`${DUFFEL_BASE}/air/offers/${currentId}/actions/price`, {
+                liveRes = await supplierFetch('duffel', 'quote', `${DUFFEL_BASE}/air/offers/${currentId}/actions/price`, {
                     method: 'POST',
                     headers: getHdrs(crypto.randomUUID()),
                     body: JSON.stringify({ data: {} }),
                     signal: pricCtrl.signal,
                 });
-                liveData = await liveRes.json();
+                liveData = await supplierJson(liveRes);
             } catch (e: any) {
                 clearTimeout(pricTmo);
                 console.error(`[Duffel] Price Action failed: ${e.message}`);
@@ -482,13 +483,13 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
             const retCtrl = new AbortController();
             const retTmo = setTimeout(() => retCtrl.abort(), orderTimeoutMs);
             try {
-                res = await fetch(`${DUFFEL_BASE}/air/orders`, {
+                res = await supplierFetch('duffel', 'book', `${DUFFEL_BASE}/air/orders`, {
                     method: 'POST',
                     headers: getHdrs(crypto.randomUUID()),
                     body: JSON.stringify({ data: buildOrderBody(pricedOffer.id, paxList, currentTotal, currentCurrency, includeServices) }),
                     signal: retCtrl.signal,
                 });
-                data = await res.json();
+                data = await supplierJson(res);
             } catch (e: any) {
                 // The re-priced order went out and nothing came back. Stopping here used to
                 // hand back the first attempt's 422, which reads as an expired offer: the
@@ -542,18 +543,18 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
             ?? rawOffer.slices?.[0]?.segments?.[0]?.passengers?.[0]?.cabin_class_marketing_name?.toLowerCase()
             ?? 'economy';
 
-        const orRes = await fetch(`${DUFFEL_BASE}/air/offer_requests?return_offers=true`, {
+        const orRes = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests?return_offers=true`, {
             method: 'POST',
             headers: getHdrs(crypto.randomUUID()),
             body: JSON.stringify({ data: { slices, passengers: paxTypes, cabin_class: cabinClass } }),
         });
-        const orData: any = await orRes.json();
+        const orData: any = await supplierJson(orRes);
         if (!orRes.ok) return { kind: 'error', status: 422, data: attempt1.data };
 
         let offers: any[] = orData.data?.offers ?? [];
         if (offers.length === 0 && orData.data?.id) {
-            const offersRes = await fetch(`${DUFFEL_BASE}/air/offers?offer_request_id=${orData.data.id}&limit=50`, { headers: getHdrs(crypto.randomUUID()) });
-            const offersData: any = await offersRes.json();
+            const offersRes = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offers?offer_request_id=${orData.data.id}&limit=50`, { headers: getHdrs(crypto.randomUUID()) });
+            const offersData: any = await supplierJson(offersRes);
             offers = offersData.data ?? [];
         }
         if (offers.length === 0) return { kind: 'error', status: 422, data: attempt1.data };
@@ -626,24 +627,24 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
 // ─── Cancellation ─────────────────────────────────────────────────────────────
 
 export async function createDuffelCancellationQuote(orderId: string): Promise<any> {
-    const res = await fetch(`${DUFFEL_BASE}/air/order_cancellations`, {
+    const res = await supplierFetch('duffel', 'cancel', `${DUFFEL_BASE}/air/order_cancellations`, {
         method: 'POST',
         headers: duffelHeaders(),
         body: JSON.stringify({ data: { order_id: orderId } }),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw new Error(data?.errors?.[0]?.message ?? `Duffel cancellation quote failed ${res.status}`);
     return data.data;
 }
 
 export async function confirmDuffelCancellation(cancellationId: string): Promise<any> {
-    const res = await fetch(`${DUFFEL_BASE}/air/order_cancellations/${cancellationId}/actions/confirm`, {
+    const res = await supplierFetch('duffel', 'cancel', `${DUFFEL_BASE}/air/order_cancellations/${cancellationId}/actions/confirm`, {
         method: 'POST',
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw new Error(data?.errors?.[0]?.message ?? `Duffel cancellation confirm failed ${res.status}`);
     return data.data;
 }
@@ -654,21 +655,21 @@ export async function confirmDuffelCancellation(cancellationId: string): Promise
  * asked for it.
  */
 export async function listDuffelOrderCancellations(orderId: string): Promise<any[]> {
-    const res = await fetch(`${DUFFEL_BASE}/air/order_cancellations?order_id=${encodeURIComponent(orderId)}`, {
+    const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_BASE}/air/order_cancellations?order_id=${encodeURIComponent(orderId)}`, {
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel cancellations fetch failed ${res.status}`), { status: res.status });
     return Array.isArray(data?.data) ? data.data : [];
 }
 
 export async function getDuffelOrder(orderId: string): Promise<any> {
-    const res = await fetch(`${DUFFEL_BASE}/air/orders/${orderId}`, {
+    const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_BASE}/air/orders/${orderId}`, {
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel order fetch failed ${res.status}`), { status: res.status });
     return data.data;
 }

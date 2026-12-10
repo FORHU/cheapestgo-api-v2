@@ -1,7 +1,7 @@
 import { channel } from 'node:diagnostics_channel';
 
 const levels = ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL'] as const;
-const names = ['webhook.invalid', 'audit.write_failed', 'oauth.exchange_failed', 'api.health', 'api.request'] as const;
+const names = ['webhook.invalid', 'audit.write_failed', 'oauth.exchange_failed', 'api.health', 'api.request', 'client.error', 'supplier.attempt', 'supplier.result', 'supplier.cache'] as const;
 export type Level = typeof levels[number];
 export type EventName = typeof names[number];
 export interface SafeEvent { level: Level; name: EventName; status?: number }

@@ -7,6 +7,8 @@ import { operationalEvents } from './events';
 
 import { completedRequests, requestContext, type RequestContext } from './request';
 
+import { supplierEvents, supplierEvidence, type SupplierEvent } from './suppliers';
+
 const environment = ['production', 'staging', 'development', 'test'].find(e => e === (process.env.DEPLOY_ENV ?? process.env.NODE_ENV)) ?? 'unknown';
 const now = () => (BigInt(Date.now()) * 1_000_000n).toString();
 const attr = (key: string, text: string) => ({ key, value: { stringValue: text } });
@@ -109,8 +111,17 @@ class Exporter {
             metrics.push(sum('cheapestgo_http_requests', routes.map(r => ({ ...point(r.count), attributes: r.attributes }))));
             metrics.push(sum('cheapestgo_http_duration_ms', routes.map(r => ({ startTimeUnixNano: this.started, timeUnixNano,
                 asDouble: r.duration, attributes: r.attributes }))));
+            const evidence = supplierEvidence();
+            const metricData = [...metrics as RecordData[], { name: 'cheapestgo_supplier_evidence_seconds', gauge: {
+                dataPoints: evidence.flatMap(e => (['success', 'failure'] as const).map(outcome => ({
+                    timeUnixNano, asDouble: e[outcome] ?? 0, attributes: [attr('provider', e.provider), attr('outcome', outcome)],
+                }))),
+            } }, { name: 'cheapestgo_supplier_active', gauge: { dataPoints: [
+                ...evidence.map(e => ({ timeUnixNano, asInt: '1', attributes: [attr('provider', e.provider)] })),
+                ...['rakuten', 'mystifly_search'].map(provider => ({ timeUnixNano, asInt: '0', attributes: [attr('provider', provider)] })),
+            ] } }];
             await Promise.all([
-                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics }] }] }, 4 + 2 * routes.length),
+                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: metricData }] }] }, 6 + 3 * evidence.length + 2 * routes.length),
                 ...(logs.length ? [this.post('logs', { resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords: logs }] }] }, logs.length)] : []),
                 ...(spans.length ? [this.post('traces', { resourceSpans: [{ resource, scopeSpans: [{ scope, spans }] }] }, spans.length)] : []),
             ]);
@@ -124,6 +135,13 @@ export function configureMonitoring(): void {
     try {
         exporter = new Exporter(new URL(process.env.TELEMETRY_ENDPOINT), process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring');
         operationalEvents.subscribe(value => exporter?.log(value as SafeEvent, requestContext.getStore()));
+        supplierEvents.subscribe(value => {
+            const e = value as SupplierEvent;
+            exporter?.log({ level: e.business === 'failed' || e.business === 'timeout' ? 'WARN' : 'INFO',
+                name: `supplier.${e.phase}`, status: e.status }, requestContext.getStore(), [attr('provider', e.provider),
+                attr('operation', e.operation), attr('attempt.id', e.attemptId), attr('transport', e.transport), attr('business', e.business),
+                { key: 'duration.ms', value: { doubleValue: e.durationMs } }, ...(e.code ? [attr('provider.code', e.code)] : [])]);
+        });
         completedRequests.subscribe(value => {
             const { context, status, durationMs } = value as { context: RequestContext; status: number; durationMs: number };
             exporter?.completed(context, status, durationMs);
@@ -131,4 +149,10 @@ export function configureMonitoring(): void {
     } catch {
         console.error('[monitoring] Export disabled: check HTTPS endpoint and certificate files');
     }
+}
+
+export function recordClientEvent(event: { surface: string; kind: string; requestId: string }): void {
+    exporter?.log({ level: 'WARN', name: 'client.error' }, requestContext.getStore(), [
+        attr('client.surface', event.surface), attr('client.kind', event.kind), attr('client.request_id', event.requestId),
+    ]);
 }

@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { Router, Request, Response, NextFunction } from 'express';
 import { config } from '@/config';
 import { tgxGraphQL, getTgxConfig } from '@/lib/hotels/travelgatex';
@@ -146,9 +147,9 @@ async function fetchCitiesFromMapbox(query: string, locale?: string): Promise<Au
     const url      = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(query)}.json?types=${types}&limit=8&language=${language}&proximity=126.9780,37.5665&access_token=${token}`;
 
     try {
-        const res = await fetch(url);
+        const res = await supplierFetch('mapbox', 'search', url);
         if (!res.ok) return [];
-        const data: any = await res.json();
+        const data: any = await supplierJson(res);
 
         const results: AutocompleteResult[] = (data.features ?? []).map((feature: any) => {
             const cityName   = feature.text_en ?? feature.text ?? '';
