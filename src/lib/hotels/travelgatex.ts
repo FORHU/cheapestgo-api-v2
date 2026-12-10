@@ -1,4 +1,4 @@
-import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
+import { observeErrorText, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * TravelgateX GraphQL client — Express/Node port of the monolith client.
  * Handles auth, GraphQL requests, Quote, Book, and Cancel operations.
@@ -157,6 +157,7 @@ export async function tgxGraphQL<T = any>(
 
     if (!res.ok) {
         const text = await res.text().catch(() => '');
+        observeErrorText(res, text);
         console.error('[tgx] HTTP error body:', text.slice(0, 2000));
         throw new Error(`TravelgateX API error ${res.status}: ${text.slice(0, 2000)}`);
     }
