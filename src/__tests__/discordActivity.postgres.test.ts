@@ -7,6 +7,8 @@ import { deliverDiscordActivity } from '@/lib/discordActivity';
 const db = process.env.STAFF_AUTH_TEST_DATABASE_URL;
 const env = { DEPLOY_ENV: 'staging', BRAND_NAME: 'CheapestGo', DISCORD_ON_CALL_ROLE_ID: '123456789012345678',
     DISCORD_BOOKINGS_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/booking_test', DISCORD_CHATS_WEBHOOK_URL: 'https://discord.com/api/webhooks/2/chat_test' };
+const air = { ...env, DEPLOY_ENV: 'production', BRAND_NAME: 'AirangGo',
+    DISCORD_BOOKINGS_WEBHOOK_URL: 'https://discord.com/api/webhooks/3/air_bookings' };
 
 describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
     const schema = 'discord_test_' + randomUUID().replace(/-/g, '');
@@ -33,9 +35,11 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
     });
     it('delivers committed transitions once and isolates tenants, channels and customer turns', async () => {
         await sql`INSERT INTO golf_bookings VALUES (gen_random_uuid(), 'CG-000000', 'confirmed','CheapestGo')`;
-        await deliverDiscordActivity(sql, { ...env, BRAND_NAME: 'AirangGo' }, post);
+        await deliverDiscordActivity(sql, { ...env, BRAND_NAME: 'Unknown' }, post);
         expect(await sql`SELECT channel FROM discord_channels`).toHaveLength(0);
         await deliverDiscordActivity(sql, env, post);
+        await sql`INSERT INTO golf_bookings VALUES (gen_random_uuid(), 'GG-000000', 'confirmed','AirangGo')`;
+        await deliverDiscordActivity(sql, air, post);
         await sql`INSERT INTO support_conversations (id, reference, source_brand) VALUES (${chat},'CS-000001','CheapestGo'),(${other},'CS-000002','AirangGo')`;
         const say = (id: string, who: string) => sql`INSERT INTO support_messages(conversation_id,sender_type,body) VALUES (${id},${who},'private@example.test @everyone')`;
         await Promise.all([say(chat, 'guest'), say(chat, 'guest'), say(other, 'guest')]);
@@ -48,6 +52,10 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
         await sql`INSERT INTO bookings VALUES(gen_random_uuid(),'CG-000001',NULL,'confirmed','CheapestGo','pi_private')`;
         await sql`INSERT INTO golf_bookings VALUES(gen_random_uuid(),'CG-000002','requested','CheapestGo'),(gen_random_uuid(),'CG-000003','confirmed','AirangGo')`;
         await sql`UPDATE golf_bookings SET status='confirmed' WHERE reference='CG-000002'`;
+        await sql`INSERT INTO hotel_bookings VALUES(gen_random_uuid(),'GG-000001','CONFIRMED','pi_private','GeomeeGo')`;
+        await sql`INSERT INTO golf_bookings VALUES(gen_random_uuid(),'GG-000002','requested',NULL),
+            (gen_random_uuid(),'GG-000003','confirmed','CheapestGo'),(gen_random_uuid(),'GG-000004','confirmed','unknown')`;
+        await sql`INSERT INTO booking_sessions (id,booking_reference,lifecycle_status,source_brand) VALUES(gen_random_uuid(),'GG-000005','NEEDS_REVIEW','AirangGo')`;
         await expect(sql.begin(async tx => { await tx`INSERT INTO golf_bookings VALUES(gen_random_uuid(),'CG-000004','confirmed','CheapestGo')`; throw Error('rollback'); })).rejects.toThrow('rollback');
         await Promise.all([deliverDiscordActivity(sql,env,post),deliverDiscordActivity(sql,env,post)]);
         const payloads = post.mock.calls.map(([url, opts]) => ({ url: String(url), body: JSON.parse(String(opts?.body)) }));
@@ -58,6 +66,17 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
         expect(JSON.stringify(payloads)).toContain(`/support?conversation=${chat}`);
         expect(JSON.stringify(payloads)).toContain('/bookings?q=CG-000001');
         expect(JSON.stringify(payloads)).not.toMatch(/pi_private|private@example|@everyone|CG-00000[034]/);
+        expect(payloads.every(m => m.body.embeds[0].title.includes('[Staging] [CheapestGo Global]'))).toBe(true);
+        post.mockClear();
+        await deliverDiscordActivity(sql,{ ...air, BRAND_NAME: 'GeomeeGo' },post);
+        const airPosts = post.mock.calls.map(([url, opts]) => ({ url, body: JSON.parse(String(opts?.body)) }));
+        expect(airPosts.filter(m => String(m.url).includes('/air_bookings'))).toHaveLength(3);
+        expect(airPosts.filter(m => String(m.url) === env.DISCORD_CHATS_WEBHOOK_URL + '?wait=true')).toHaveLength(1);
+        expect(airPosts.every(m => m.body.embeds[0].title.startsWith('[AirangGo KR]'))).toBe(true);
+        expect(airPosts.filter(m => m.body.content === `<@&${air.DISCORD_ON_CALL_ROLE_ID}>`)).toHaveLength(3);
+        expect(JSON.stringify(airPosts)).toContain(`https://staff.cheapestgo.com/support?conversation=${other}`);
+        expect(JSON.stringify(airPosts)).toContain('/bookings?q=GG-000001');
+        expect(JSON.stringify(airPosts)).not.toMatch(/CG-|GG-00000[034]|pi_private|private@example|@everyone/);
     });
     it('holds a throttled channel across ticks and retries after the deadline', async () => {
         await deliverDiscordActivity(sql, env, post);
@@ -66,8 +85,24 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
         expect((await deliverDiscordActivity(sql,env,post)).bookings).toBe(0);
         await deliverDiscordActivity(sql,env,post);
         expect(post).toHaveBeenCalledTimes(1);
-        await sql`UPDATE discord_channels SET available_at=now()`;
+        await sql`INSERT INTO golf_bookings VALUES(gen_random_uuid(),'GG-000006','confirmed','AirangGo')`;
+        expect((await deliverDiscordActivity(sql,air,post)).bookings).toBe(1);
+        expect((await deliverDiscordActivity(sql,env,post)).bookings).toBe(0);
+        await sql`UPDATE discord_destinations SET available_at=now()`;
         await sql`UPDATE discord_deliveries SET available_at=now() WHERE delivered_at IS NULL`;
         expect((await deliverDiscordActivity(sql,env,post)).bookings).toBe(1);
+    });
+    it('respects the shared support webhook retry deadline across both brands', async () => {
+        for (const id of [other,chat]) {
+            await sql`INSERT INTO support_messages(conversation_id,sender_type) VALUES (${id},'agent'), (${id},'guest')`;
+        }
+        post.mockClear().mockResolvedValueOnce(new Response('{"retry_after":45}', { status: 429 }));
+        expect((await deliverDiscordActivity(sql,env,post)).chats).toBe(0);
+        expect((await deliverDiscordActivity(sql,air,post)).chats).toBe(0);
+        expect(post).toHaveBeenCalledTimes(1);
+        await sql`UPDATE discord_destinations SET available_at=now()`;
+        await sql`UPDATE discord_deliveries SET available_at=now() WHERE delivered_at IS NULL`;
+        expect((await deliverDiscordActivity(sql,air,post)).chats).toBe(1);
+        expect((await deliverDiscordActivity(sql,env,post)).chats).toBe(1);
     });
 });

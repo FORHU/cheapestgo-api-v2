@@ -137,6 +137,7 @@ jobs:
           V_CONTAINER:      ${{ vars.CONTAINER_NAME }}
           V_CRON_CONTAINER: ${{ vars.CRON_CONTAINER_NAME }}
           V_START_CRON:     ${{ vars.START_CRON }}
+          V_DISCORD_ACTIVITY: ${{ (secrets.DISCORD_BOOKINGS_WEBHOOK_URL != '' || secrets.DISCORD_CHATS_WEBHOOK_URL != '') && 'true' || 'false' }}
           V_HOST_PORT:      ${{ vars.HOST_PORT }}
           V_ENV_PARAM:      ${{ vars.ENV_PARAM }}
           V_SHARED_ENV:     ${{ vars.SHARED_ENV }}
@@ -187,7 +188,13 @@ jobs:
           out cron_container "${V_CRON_CONTAINER:-cheapestgo-v2-cron}"
           # Opt-in, and deliberately NOT in the production required-vars list above: an
           # unset value must mean "do not run the scheduler", never a failed deploy.
-          out start_cron     "${V_START_CRON:-false}"
+          if [ "$TARGET" != production-airanggo ] && [ "$V_START_CRON" = true ]; then
+            out cron_schedule full
+          elif [ "$V_DISCORD_ACTIVITY" = true ]; then
+            out cron_schedule discord-only
+          else
+            out cron_schedule disabled
+          fi
           out host_port      "${V_HOST_PORT:-4041}"
           # How the migration step connects. Not a guess, and not shared between targets:
           # production is RDS and speaks TLS, the dev host's Postgres is a container on the
@@ -580,7 +587,7 @@ jobs:
           #
           # Set START_CRON=true on the environment at cutover, once v1's own
           # scheduler is stopped.
-          if [ "${{ steps.cfg.outputs.start_cron }}" = "true" ]; then
+          if [ "${{ steps.cfg.outputs.cron_schedule }}" != "disabled" ]; then
             COMMANDS+=(
               "docker pull --platform ${{ steps.cfg.outputs.platform }} ${CRON_IMAGE}"
               # Same reasoning as the API's, above. The scheduler's log is the only record
@@ -591,7 +598,7 @@ jobs:
               # over the Docker network by container name, never back out through the public
               # hostname, so the cron endpoints need no public exposure. No trailing slash —
               # the crontab appends the path.
-              "docker run -d --name ${{ steps.cfg.outputs.cron_container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -e APP_URL=http://${{ steps.cfg.outputs.container }}:${{ env.APP_PORT }} ${CRON_IMAGE}"
+              "docker run -d --name ${{ steps.cfg.outputs.cron_container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -e CRON_SCHEDULE=${{ steps.cfg.outputs.cron_schedule }} -e APP_URL=http://${{ steps.cfg.outputs.container }}:${{ env.APP_PORT }} ${CRON_IMAGE}"
             )
           else
             # Authoritative, not merely "do not create": a container from an earlier

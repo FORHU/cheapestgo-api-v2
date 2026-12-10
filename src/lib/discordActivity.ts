@@ -1,4 +1,5 @@
 import type postgres from 'postgres';
+import { canonicalBrandName } from './brand';
 
 const routes = ['bookings', 'chats'] as const;
 type Channel = typeof routes[number];
@@ -12,7 +13,10 @@ interface Delivery {
     attempts: number;
 }
 
-function message(row: Delivery, role: string, staging: boolean) {
+type Brand = 'cheapestgo' | 'airanggo';
+const brandLabels: Record<Brand, string> = { cheapestgo: 'CheapestGo Global', airanggo: 'AirangGo KR' };
+
+function message(row: Delivery, brand: Brand, role: string, staging: boolean) {
     const staff = staging ? 'https://admin-dev.cheapestgo.com' : 'https://staff.cheapestgo.com';
     const urgent = row.kind !== 'confirmed';
     const title = { chat: 'Customer waiting for a reply', confirmed: `${row.product} booking confirmed`,
@@ -20,7 +24,7 @@ function message(row: Delivery, role: string, staging: boolean) {
     const url = row.kind === 'chat' ? `${staff}/support?conversation=${row.record_id}` : `${staff}/bookings?q=${encodeURIComponent(row.reference)}`;
     return {
         content: urgent ? `<@&${role}>` : '', allowed_mentions: { parse: [], roles: urgent ? [role] : [] },
-        embeds: [{ title: `${staging ? '[Staging] ' : ''}${title}`, description: `${row.reference}\n[${row.kind === 'chat' ? 'Open conversation' : 'Open booking'}](${url})`, timestamp: row.occurred_at.toISOString() }],
+        embeds: [{ title: `${staging ? '[Staging] ' : ''}[${brandLabels[brand]}] ${title}`, description: `${row.reference}\n[${row.kind === 'chat' ? 'Open conversation' : 'Open booking'}](${url})`, timestamp: row.occurred_at.toISOString() }],
     };
 }
 
@@ -42,22 +46,25 @@ async function send(url: string, body: ReturnType<typeof message>, attempts: num
     return status >= 400 && status < 500 ? 3600 : backoff;
 }
 
-async function drain(sql: postgres.Sql, channel: Channel, url: string, role: string, staging: boolean, post: typeof fetch) {
-    await sql`INSERT INTO discord_channels (channel) VALUES (${channel}) ON CONFLICT DO NOTHING`;
+async function drain(sql: postgres.Sql, brand: Brand, channel: Channel, url: string, role: string, staging: boolean, post: typeof fetch) {
+    const webhookId = new URL(url).pathname.split('/')[3];
+    await sql`INSERT INTO discord_channels (brand, channel) VALUES (${brand}, ${channel}) ON CONFLICT DO NOTHING`;
+    await sql`INSERT INTO discord_destinations (webhook_id) VALUES (${webhookId}) ON CONFLICT DO NOTHING`;
     let sent = 0;
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
         const delivered = await sql.begin(async tx => {
-            // A concurrent tick may work on the other channel. Only this consumer owns this channel's rate limit.
-            const [lock] = await tx`SELECT channel FROM discord_channels WHERE channel = ${channel}
-                AND available_at <= now() FOR NO KEY UPDATE SKIP LOCKED`;
+            // Both brands' support workers share a Discord webhook and its rate limit.
+            const [lock] = await tx`SELECT webhook_id FROM discord_destinations WHERE webhook_id = ${webhookId}
+                AND available_at <= now() FOR UPDATE SKIP LOCKED`;
             if (!lock) return false;
             const [row] = await tx<Delivery[]>`SELECT id, kind, product, reference, record_id, occurred_at, attempts FROM discord_deliveries
-                WHERE channel = ${channel} AND delivered_at IS NULL AND available_at <= now() ORDER BY id LIMIT 1`;
+                WHERE brand = ${brand} AND channel = ${channel} AND delivered_at IS NULL AND available_at <= now()
+                ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`;
             if (!row) return false;
-            const delay = await send(url, message(row, role, staging), row.attempts, post);
+            const delay = await send(url, message(row, brand, role, staging), row.attempts, post);
             if (delay) {
-                await tx`UPDATE discord_channels SET available_at = now() + ${delay} * interval '1 second' WHERE channel = ${channel}`;
+                await tx`UPDATE discord_destinations SET available_at = now() + ${delay} * interval '1 second' WHERE webhook_id = ${webhookId}`;
                 await tx`UPDATE discord_deliveries SET available_at = now() + ${delay} * interval '1 second', attempts = attempts + 1 WHERE id = ${row.id}`;
                 return false;
             }
@@ -72,8 +79,8 @@ async function drain(sql: postgres.Sql, channel: Channel, url: string, role: str
 
 export async function deliverDiscordActivity(sql: postgres.Sql, env: NodeJS.ProcessEnv = process.env, post: typeof fetch = fetch) {
     const counts = { bookings: 0, chats: 0 };
-    const brand = (env.BRAND_NAME ?? env.NEXT_PUBLIC_BRAND_NAME ?? 'CheapestGo').trim().toLowerCase();
-    if (brand !== 'cheapestgo' || !['staging', 'production'].includes(env.DEPLOY_ENV ?? '')) return counts;
+    const brand = canonicalBrandName(env.BRAND_NAME ?? env.NEXT_PUBLIC_BRAND_NAME).toLowerCase();
+    if ((brand !== 'cheapestgo' && brand !== 'airanggo') || !['staging', 'production'].includes(env.DEPLOY_ENV ?? '')) return counts;
     const role = env.DISCORD_ON_CALL_ROLE_ID ?? '';
     const enabled = routes.filter(channel => env[`DISCORD_${channel.toUpperCase()}_WEBHOOK_URL`]);
     if (!enabled.length) return counts;
@@ -81,8 +88,8 @@ export async function deliverDiscordActivity(sql: postgres.Sql, env: NodeJS.Proc
     await Promise.all(enabled.map(async channel => {
         const url = env[`DISCORD_${channel.toUpperCase()}_WEBHOOK_URL`]!;
         if (!/^https:\/\/discord\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url)) throw new Error(`Invalid Discord webhook for ${channel}`);
-        counts[channel] = await drain(sql, channel, url, role, env.DEPLOY_ENV === 'staging', post);
+        counts[channel] = await drain(sql, brand, channel, url, role, env.DEPLOY_ENV === 'staging', post);
     }));
-    await sql`DELETE FROM discord_deliveries WHERE delivered_at < now() - interval '30 days'`;
+    await sql`DELETE FROM discord_deliveries WHERE brand = ${brand} AND delivered_at < now() - interval '30 days'`;
     return counts;
 }

@@ -9,7 +9,6 @@
 # API one — the file only exists here.
 
 # ── High-frequency ────────────────────────────────────────────────────────────
-* * * * * curl -sf -X POST $APP_URL/api/v2/cron/discord-deliveries -H @/run/cron-auth -o /dev/null
 * * * * * curl -sf -X GET  $APP_URL/api/v2/cron/resume-support-translations     -H @/run/cron-auth -o /dev/null
 */5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/poll-pending-tickets           -H @/run/cron-auth -o /dev/null
 */5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/golf-booking-sweep             -H @/run/cron-auth -o /dev/null
