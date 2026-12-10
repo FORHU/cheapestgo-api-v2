@@ -69,7 +69,7 @@ PGOPTIONS="-c statement_timeout=1500"
 
 ## Application instrumentation
 
-The API receives sampled client events at `POST /api/v2/client-events`. Search Loki by `client_request_id` for the client report, then by `request_id` for its server request. The browser surfaces are `cheapestgo`, `airanggo` and `staff`. The mobile adapter uses `flutter`. The two Next servers read `TELEMETRY_ENDPOINT`, `TELEMETRY_CERT_DIR` and `DEPLOY_ENV` at runtime. They require a collector client certificate and connectivity to the private ingestion network.
+The API receives sampled client events at `POST /api/v2/client-events`. Search Loki by `client_request_id` for the client report, then by `request_id` for its server request. The browser surfaces are `cheapestgo`, `airanggo` and `staff`. The mobile adapter uses `flutter`. The two Next servers read `TELEMETRY_ENDPOINT`, `TELEMETRY_CERT_DIR` and `DEPLOY_ENV` at runtime. Provisioning issues separate client identities in `cheapestgo-web`, `airanggo-web`, and `staff-web`. Mount only the matching directory read-only at `/run/monitoring`, give the process supplementary group 19091, and attach it to the private ingestion network. For an existing installation, issue these client-auth certificates using its existing monitoring CA.
 
 To follow a checkout, filter `{service_name="cheapestgo-api"} | workflow_id="<uuid>"` in Grafana Explore. Search and selection come from the matched API route. Supplier attempt and result records share `attempt_id`. Signed Stripe callbacks recover the workflow from the payment digest stored at checkout. The payment and confirmation stages report their own outcomes. The supplier dashboard reports elapsed time since observed success and failure and shows unknown for missing evidence.
 

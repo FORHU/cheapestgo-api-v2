@@ -1,5 +1,6 @@
 import express, { Express } from 'express';
 import cookieParser from 'cookie-parser';
+import { captureException } from '@/lib/observability/error-groups';
 import { instrumentRequests } from '@/lib/observability/request';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -82,5 +83,6 @@ app.use(errorMiddleware);
 
 // Internal routes — unified handler for both Duffel and Mystifly providers.
 app.use('/api/internal', internalRouter);
+app.use(((err, _req, _res, next) => { captureException(err); next(err); }) as express.ErrorRequestHandler);
 
 export default app;

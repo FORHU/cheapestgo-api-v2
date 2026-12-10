@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
-import { captureException } from '@/lib/observability/error-groups';
+import { captureException, captureOperationalFailure } from '@/lib/observability/error-groups';
 import { logger } from '@/lib/logger';
+
+import { requestContext } from '@/lib/observability/request';
 
 export class AppError extends Error {
     /**
@@ -26,9 +28,6 @@ export function errorMiddleware(
     res: Response,
     _next: NextFunction,
 ) {
-    if (!(err instanceof AppError) || err.statusCode >= 500) {
-        if (!(err instanceof ZodError)) captureException(err);
-    }
     if (err instanceof ZodError) {
         return res.status(422).json({
             error: 'VALIDATION_ERROR',
@@ -38,6 +37,10 @@ export function errorMiddleware(
     }
 
     if (err instanceof AppError) {
+        const route = requestContext.getStore()?.route;
+        if (route && (err.statusCode === 402 || /\/(create-payment|payments|flights\/book)(?:\/|$)/.test(route))) {
+            captureOperationalFailure('payment', route, `http_${err.statusCode}`);
+        } else if (err.statusCode >= 500) captureException(err);
         // Details go out, where an error carries them. Six call sites attached fields with
         // Object.assign — the price a customer had to re-confirm, the booking a duplicate
         // collided with, the offer that replaced an expired one — and this handler sent
@@ -50,6 +53,7 @@ export function errorMiddleware(
         });
     }
 
+    captureException(err);
     logger.error('[unhandled]', { err });
     return res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Internal server error' });
 }

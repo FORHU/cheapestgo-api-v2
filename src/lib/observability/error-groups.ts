@@ -8,6 +8,16 @@ interface Group extends Failure { fingerprint: string; count: number; first: Dat
 let capture: ((failure: Failure, context?: RequestContext) => void) | undefined;
 const databaseCodes = new Set(['23505', '23503', '23502', '40001', '40P01', '57014', '08006', '53300']);
 
+export function captureDatabaseError(message: string) {
+    if (!capture) return;
+    const kind = /unique constraint/i.test(message) ? 'unique_constraint' :
+        /foreign key constraint/i.test(message) ? 'foreign_key_constraint' :
+        /timeout|timed out/i.test(message) ? 'timeout' :
+        /connect|connection/i.test(message) ? 'connection' : 'query_failed';
+    const context = requestContext.getStore();
+    capture({ category: 'database', operation: context?.route ?? 'prisma', kind }, context);
+}
+
 export function captureException(error: unknown) {
     if (!capture) return;
     const context = requestContext.getStore();
