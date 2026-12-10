@@ -86,6 +86,9 @@ services:
     tmpfs: ["/var/lib/grafana:size=64m,uid=472,gid=0", "/tmp:size=16m"]
     volumes:
       - ${MONITOR_KEYS}/grafana:/tls:ro
+      - ${MONITOR_KEYS}/grafana/datasources.yml:/etc/grafana/provisioning/datasources/api.yml:ro
+      - ./config/dashboards.yml:/etc/grafana/provisioning/dashboards/api.yml:ro
+      - ./dashboards:/etc/cheapestgo/dashboards:ro
 networks:
   monitor: {internal: true}
   ingest: {internal: true}
