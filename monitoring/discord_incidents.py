@@ -8,6 +8,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -21,13 +22,15 @@ class NoRedirect(HTTPRedirectHandler):
 
 http = build_opener(NoRedirect())
 PROVIDERS = {'duffel', 'mystifly', 'travelgatex', 'etg'}
-ENVS = {'production': ('https://cheapestgo.com', 'https://staff.cheapestgo.com'),
-        'staging': ('https://dev.cheapestgo.com', 'https://admin-dev.cheapestgo.com')}
+BRANDS = {'cheapestgo': 'CheapestGo', 'airanggo': 'AirangGo'}
+LABELS = {'cheapestgo': 'CheapestGo Global', 'airanggo': 'AirangGo KR', 'platform': 'Shared platform'}
+STOREFRONTS = {('production', 'cheapestgo'): 'https://cheapestgo.com', ('production', 'airanggo'): 'https://airanggo.com',
+               ('staging', 'cheapestgo'): 'https://dev.cheapestgo.com'}
+STAFF = {'production': 'https://staff.cheapestgo.com', 'staging': 'https://admin-dev.cheapestgo.com'}
 
 
 def credentials(channel):
-    name = f'DISCORD_{channel.upper()}_WEBHOOK_URL'
-    url = os.environ.get(name) or Path(f'/run/secrets/discord-{channel}').read_text().strip()
+    url = os.environ.get(f'DISCORD_{channel.upper()}_WEBHOOK_URL') or Path(f'/run/secrets/discord-{channel}').read_text().strip()
     role = os.environ.get('DISCORD_ON_CALL_ROLE_ID') or Path('/run/secrets/discord-role').read_text().strip()
     if not re.fullmatch(r'https://discord\.com/api/webhooks/\d+/[\w-]+', url) or not re.fullmatch(r'\d{17,20}', role):
         raise ValueError('Invalid Discord destination or on-call role')
@@ -44,14 +47,15 @@ def post(url, role, title, description, urgent):
             if not 200 <= response.status < 300:
                 raise RuntimeError('Discord rejected delivery')
     except HTTPError as e:
-        if e.code == 429:
-            try:
-                seconds = float(json.loads(e.read(16384))['retry_after'])
-            except (ValueError, TypeError, KeyError):
-                seconds = 60
-            raise RateLimited(seconds) from None
-        raise RuntimeError(f'Discord HTTP {e.code}') from None
-    except OSError:
+        with e:
+            if e.code == 429:
+                try:
+                    seconds = float(json.loads(e.read(16384))['retry_after'])
+                except (ValueError, TypeError, KeyError, HTTPException, OSError):
+                    seconds = 60
+                raise RateLimited(seconds) from None
+            raise RuntimeError(f'Discord HTTP {e.code}') from None
+    except (OSError, HTTPException):
         raise RuntimeError('Discord network error') from None
 
 
@@ -60,8 +64,8 @@ class RateLimited(Exception):
 
 
 class Incidents:
-    def __init__(self, db, environment, deliver):
-        self.db, self.env, self.deliver = db, environment, deliver
+    def __init__(self, db, environment, deliver, brand):
+        self.db, self.env, self.deliver, self.brand = db, environment, deliver, brand
         db.execute('CREATE TABLE IF NOT EXISTS incidents (key TEXT PRIMARY KEY, firing INTEGER NOT NULL, occurrence TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS throttle (id INTEGER PRIMARY KEY, until REAL NOT NULL)')
 
@@ -79,7 +83,7 @@ class Incidents:
         limit = self.db.execute('SELECT until FROM throttle WHERE id=1').fetchone()
         if limit and time.time() < limit[0]:
             raise RuntimeError('Discord retry pending')
-        title = ('[Staging] ' if self.env == 'staging' else '') + ('Incident opened' if firing else 'Recovered') + ' - ' + key
+        title = ('[Staging] ' if self.env == 'staging' else '') + f'[{LABELS[self.brand]}] ' + ('Incident opened' if firing else 'Recovered') + ' - ' + key
         try:
             self.deliver(title, description, firing)
         except RateLimited as e:
@@ -92,7 +96,7 @@ class Incidents:
     def receive(self, payload):
         for alert in payload['alerts']:
             labels = alert['labels']
-            if labels.get('brand') != 'cheapestgo' or labels.get('environment') != self.env:
+            if labels.get('brand') != self.brand or labels.get('environment') != self.env:
                 continue
             name = labels.get('alertname')
             if name == 'CheapestGoServerErrors':
@@ -109,7 +113,7 @@ class Incidents:
             self.transition(key, status == 'firing', occurrence, text)
 
 
-def serve(incidents):
+def serve(receivers):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             if self.path != '/alerts':
@@ -118,7 +122,9 @@ def serve(incidents):
                 size = int(self.headers.get('Content-Length', 0))
                 if not 0 < size <= 65536:
                     return self.send_error(413)
-                incidents.receive(json.loads(self.rfile.read(size)))
+                payload = json.loads(self.rfile.read(size))
+                for receiver in receivers:
+                    receiver.receive(payload)
             except (ValueError, KeyError, TypeError):
                 return self.send_error(400)
             except (RuntimeError, sqlite3.Error):
@@ -134,33 +140,70 @@ def healthy(check):
         with http.open(Request(url, headers={'User-Agent': 'CheapestGo-Availability/1.0'}), timeout=6) as r:
             if r.status != 200:
                 return False
-            if expected in ('ok', 'ready'):
-                return json.loads(r.read(8192)).get('status') == expected
+            if isinstance(expected, dict):
+                actual = json.loads(r.read(8192))
+                return all(actual.get(key) == value for key, value in expected.items())
             return r.headers.get_content_type() == 'text/html' and expected in r.read(262144).lower()
-    except (ValueError, OSError, AttributeError):
+    except HTTPError as e:
+        e.close()
+        return False
+    except (ValueError, OSError, AttributeError, HTTPException):
         return False
 
 
-def probe(incidents):
-    site, staff = ENVS[incidents.env]
-    checks = {'storefront': (site + '/', b'cheapestgo'), 'API': (site + '/api/v2/health', 'ok'),
-              'database readiness': (site + '/api/v2/health/ready', 'ready'), 'staff sign-in': (staff + '/login', b'cheapestgo')}
+def database_ready(sites):
+    """One shared check. Try the other API if the first cannot confirm readiness."""
+    unavailable = False
+    for site in sites:
+        try:
+            with http.open(Request(site + '/api/v2/health/ready', headers={'User-Agent': 'CheapestGo-Availability/1.0'}), timeout=6) as r:
+                if r.status == 200 and json.loads(r.read(8192)).get('status') == 'ready':
+                    return True
+        except HTTPError as e:
+            with e:
+                if e.code == 503:
+                    try:
+                        unavailable |= json.loads(e.read(8192)).get('status') == 'unavailable'
+                    except (ValueError, AttributeError, OSError, HTTPException):
+                        pass
+        except (ValueError, OSError, AttributeError, HTTPException):
+            continue
+    # If the API itself is unreachable there is no database observation.
+    return False if unavailable else None
+
+
+def probe(environment):
+    sites = {brand: url for (env, brand), url in STOREFRONTS.items() if env == environment}
+    checks = {('platform', 'Staff sign-in'): (STAFF[environment] + '/login', b'cheapestgo')}
+    for brand, site in sites.items():
+        checks[brand, 'Storefront'] = (site + '/', brand.encode())
+        checks[brand, 'API'] = (site + '/api/v2/health', {'status': 'ok', 'brand': BRANDS[brand]})
     with ThreadPoolExecutor(max_workers=len(checks)) as pool:
-        failed = [key for key, ok in zip(checks, pool.map(healthy, checks.values())) if not ok]
-    return failed
+        results = dict(zip(checks, pool.map(healthy, checks.values())))
+    results['platform', 'Database readiness'] = database_ready(site for brand, site in sites.items() if results[brand, 'API'])
+    return results
 
 
-def probe_loop(incidents):
-    failures = 0
+def probe_loop(environment, stores):
+    failures = {}
     while True:
-        failed = probe(incidents)
-        failures = failures + 1 if failed else 0
-        if not failed or failures >= 2:
-            try:
-                incidents.transition('Public availability', bool(failed), '', 'Unreachable: ' + ', '.join(failed) if failed else 'All four public checks passed.')
-            except RuntimeError as e:
-                print(str(e), file=sys.stderr, flush=True)
+        for (scope, key), ok in probe(environment).items():
+            if ok is None:
+                failures[scope, key] = 0
+                continue
+            failures[scope, key] = 0 if ok else failures.get((scope, key), 0) + 1
+            if ok or failures[scope, key] >= 2:
+                try:
+                    stores[scope].transition(key, not ok, '', f'{key} check passed.' if ok else f'{key} check failed twice.')
+                except (RuntimeError, sqlite3.Error) as e:
+                    print(str(e), file=sys.stderr, flush=True)
         time.sleep(30)
+
+
+def incident_store(env, brand):
+    url, role = credentials(brand)
+    filename = 'incidents.sqlite' if brand == 'cheapestgo' else f'{brand}-incidents.sqlite'
+    return Incidents(sqlite3.connect('/state/' + filename), env, lambda title, text, urgent: post(url, role, title, text, urgent), brand)
 
 
 def main():
@@ -168,15 +211,22 @@ def main():
     parser.add_argument('mode', choices=['receive', 'probe', 'smoke'])
     mode = parser.parse_args().mode
     env = os.environ['DISCORD_ENVIRONMENT']
-    if env not in ENVS:
+    if env not in STAFF:
         raise ValueError('Set DISCORD_ENVIRONMENT to staging or production')
     if mode == 'smoke':
-        for channel, path in [('bookings', '/bookings'), ('chats', '/support'), ('errors', '/login')]:
-            post(*credentials(channel), f'[{env} TEST] {channel} delivery', f'Synthetic notification. [Open staff console]({ENVS[env][1]}{path})', channel != 'bookings')
+        brand = os.environ['DISCORD_BRAND']
+        bookings = 'airanggo_bookings' if env == 'staging' and brand == 'airanggo' else 'bookings'
+        channels = [(bookings, '/bookings', LABELS[brand], False)]
+        if brand == 'cheapestgo':
+            channels.extend([('chats', '/support', 'Shared support', True), ('platform', '/login', LABELS['platform'], True)])
+        for channel, path, label, urgent in channels:
+            post(*credentials(channel), f'[{env} TEST] [{label}] Delivery check', f'Synthetic notification. [Open staff console]({STAFF[env]}{path})', urgent)
         return
-    url, role = credentials('errors')
-    incidents = Incidents(sqlite3.connect('/state/incidents.sqlite'), env, lambda title, text, urgent: post(url, role, title, text, urgent))
-    (serve if mode == 'receive' else probe_loop)(incidents)
+    stores = {brand: incident_store(env, brand) for brand in BRANDS}
+    if mode == 'probe':
+        stores['platform'] = incident_store(env, 'platform')
+        return probe_loop(env, stores)
+    serve(stores.values())
 
 
 if __name__ == '__main__':

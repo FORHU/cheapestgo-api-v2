@@ -1,3 +1,4 @@
+import { canonicalBrandName } from '@/lib/brand';
 import { databaseReady } from '@/lib/observability/readiness';
 import { mount } from '@/lib/observability/request';
 import { Router } from 'express';
@@ -33,7 +34,8 @@ import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './sta
 const router: Router = Router();
 
 router.get('/health', (_req, res) => {
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+    const brand = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
+    res.set('Cache-Control', 'no-store').json({ status: 'ok', brand, timestamp: new Date().toISOString() });
 });
 
 router.get('/health/ready', async (_req, res) => {

@@ -1,4 +1,4 @@
-name: cheapestgo-independent-probe
+name: cheapestgo-${DISCORD_ENVIRONMENT:?set staging or production}-independent-probe
 services:
   probe:
     image: python:3.13-alpine
@@ -15,9 +15,11 @@ services:
     volumes:
       - ./discord_incidents.py:/app/discord_incidents.py:ro
       - probe-state:/state
-    secrets: [discord-errors, discord-role]
+    secrets: [discord-cheapestgo, discord-airanggo, discord-platform, discord-role]
 secrets:
-  discord-errors: {file: '${DISCORD_SECRET_DIR:?set DISCORD_SECRET_DIR}/errors'}
+  discord-cheapestgo: {file: '${DISCORD_SECRET_DIR:?set DISCORD_SECRET_DIR}/cheapestgo'}
+  discord-airanggo: {file: '${DISCORD_SECRET_DIR}/airanggo'}
+  discord-platform: {file: '${DISCORD_SECRET_DIR}/platform'}
   discord-role: {file: '${DISCORD_SECRET_DIR}/role'}
 volumes:
   probe-state: {}

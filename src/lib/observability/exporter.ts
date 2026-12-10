@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Agent, request } from 'node:https';
 import { join } from 'node:path';
+import { canonicalBrandName } from '../brand';
 import type { SafeEvent } from './events';
 import { operationalEvents } from './events';
 
@@ -60,7 +61,7 @@ class Exporter {
     }
 
     completed(context: RequestContext, status: number, durationMs: number): void {
-        if (status >= 500 && status < 600) this.serverErrors++;
+        if (status >= 500 && status < 600 && context.route !== '/api/v2/health/ready') this.serverErrors++;
         const health = context.route === '/api/v2/health' && context.method === 'GET' && status === 200;
         if (health) { this.count++; this.latest = context; }
         const labels = [attr('http.route', context.route), attr('http.request.method', context.method),
@@ -127,7 +128,7 @@ class Exporter {
             const evidence = supplierEvidence();
             // Initialize each counter at zero, including on a quiet service. Both production brands
             // can export to the same collector, so the alert must carry its own tenant label.
-            const deployment = [attr('brand', (process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME ?? 'CheapestGo').trim().toLowerCase()),
+            const deployment = [attr('brand', canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME).toLowerCase()),
                 attr('environment', environment)];
             metrics.push(sum('cheapestgo_api_server_errors', [{ ...point(this.serverErrors), attributes: deployment }]));
             metrics.push(sum('cheapestgo_provider_failures', evidence.map(e => ({ ...point(e.failures ?? 0),
