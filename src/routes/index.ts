@@ -1,3 +1,5 @@
+import { databaseReady } from '@/lib/observability/readiness';
+import { startHealthRequest, finishHealthRequest } from '@/lib/observability/exporter';
 import { Router } from 'express';
 import authRoutes          from './auth.route';
 import flightRoutes        from './flights.route';
@@ -30,7 +32,17 @@ import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './sta
 
 const router: Router = Router();
 
-router.get('/health', (_req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
+router.get('/health', (_req, res) => {
+    const context = startHealthRequest();
+    res.set('X-Request-ID', context.requestId);
+    res.once('finish', () => finishHealthRequest(context));
+    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+router.get('/health/ready', async (_req, res) => {
+    const ready = await databaseReady();
+    res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' });
+});
 
 router.use('/auth',           authRoutes);
 router.use('/auth/staff',     staffInvitationsPublicRouter);

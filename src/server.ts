@@ -7,7 +7,10 @@ import { prisma } from './lib/prisma';
 import { redis } from './lib/redis';
 import { assertStripeAccountAtBoot } from './lib/stripeAccount';
 
+import { configureMonitoring } from './lib/observability/exporter';
+
 async function main() {
+    configureMonitoring();
     await prisma.$connect()
         .then(() => logger.info('[db] connected'))
         .catch((err: any) => logger.warn('[db] unavailable — DB-dependent routes will fail', { err: err.message }));

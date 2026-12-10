@@ -1,3 +1,4 @@
+import { emitEvent } from '@/lib/observability/events';
 import { randomUUID } from 'crypto';
 import { prisma } from '@/lib/prisma';
 import type { Prisma } from '@prisma/client';
@@ -7,12 +8,8 @@ import type { Prisma } from '@prisma/client';
  * used to duplicate this with its own inline `prisma.admin_audit_log.create`; it now delegates
  * here instead of keeping a second copy of the same write to drift from.
  *
- * Two destinations on purpose. The structured stdout line is the reliable one — it survives a
- * database that is down, which is exactly when an action is most likely to be worth recording.
- * The `admin_audit_log` row is what a console can query and filter afterwards.
- *
- * Standalone callers record failures to stdout. Passing a transaction couples the audit row
- * to the action so a failed audit write also rolls back the change.
+ * The database is the restricted audit destination. Monitoring receives only the failure
+ * classification. A transactional audit failure rolls back its associated action.
  */
 
 export interface AuditEvent {
@@ -36,8 +33,6 @@ export interface AuditEvent {
 export async function logAdminAction(event: AuditEvent, transaction?: Prisma.TransactionClient): Promise<void> {
     const correlationId = event.correlationId ?? randomUUID();
 
-    console.log(JSON.stringify({ _event: 'admin_action', ...event, correlationId, timestamp: new Date().toISOString() }));
-
     await (transaction ?? prisma).admin_audit_log.create({
         data: {
             action:         event.action,
@@ -54,7 +49,8 @@ export async function logAdminAction(event: AuditEvent, transaction?: Prisma.Tra
             new_value:      (event.newValue ?? null) as any,
         },
     }).catch((err: Error) => {
+        emitEvent('ERROR', 'audit.write_failed');
         if (transaction) throw err;
-        console.error('[audit] could not write admin_audit_log:', err.message);
+        console.error('[audit] could not write admin_audit_log');
     });
 }

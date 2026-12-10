@@ -1,0 +1,16 @@
+name: Monitoring request
+on:
+  push:
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+  pull_request:
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build deployable API image
+        run: docker build -t cg-monitor-test-api:local .
+      - name: Bring up stack and verify production route
+        run: sudo --preserve-env=PATH bash monitoring/test-request.sh

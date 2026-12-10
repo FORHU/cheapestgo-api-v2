@@ -36,6 +36,7 @@ describe('logAdminAction', () => {
             previousValue: { status: 'pending' }, newValue: { status: 'refunded' },
         });
 
+        expect(console.log).not.toHaveBeenCalled();
         expect(writes).toHaveLength(1);
         expect(writes[0]).toMatchObject({
             action: 'refund_booking', admin_id: 'u1', admin_email: 'a@x.com', actor_role: 'admin',

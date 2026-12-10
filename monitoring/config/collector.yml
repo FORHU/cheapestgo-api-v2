@@ -1,0 +1,39 @@
+receivers:
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: collector
+          scrape_interval: 15s
+          static_configs: [{targets: ['127.0.0.1:8888']}]
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        tls: {cert_file: /tls/cert.pem, key_file: /tls/key.pem, client_ca_file: /tls/ca.pem}
+processors:
+  batch: {timeout: 1s, send_batch_size: 256, send_batch_max_size: 512}
+  tail_sampling:
+    decision_wait: 2s
+    num_traces: 4096
+    policies:
+      - name: representative
+        type: probabilistic
+        probabilistic: {sampling_percentage: "${env:TRACE_SAMPLE_PERCENT}"}
+  memory_limiter: {check_interval: 1s, limit_mib: 155, spike_limit_mib: 32}
+exporters:
+  otlphttp/prometheus:
+    metrics_endpoint: https://prometheus:9090/api/v1/otlp/v1/metrics
+    tls: &tls {ca_file: /tls/ca.pem, cert_file: /tls/cert.pem, key_file: /tls/key.pem}
+  otlphttp/loki:
+    logs_endpoint: https://loki:3100/otlp/v1/logs
+    tls: *tls
+  otlphttp/tempo:
+    traces_endpoint: https://tempo:4318/v1/traces
+    tls: *tls
+service:
+  telemetry:
+    metrics: {level: detailed}
+  pipelines:
+    metrics: {receivers: [otlp, prometheus/self], processors: [memory_limiter, batch], exporters: [otlphttp/prometheus]}
+    logs: {receivers: [otlp], processors: [memory_limiter, batch], exporters: [otlphttp/loki]}
+    traces: {receivers: [otlp], processors: [memory_limiter, tail_sampling, batch], exporters: [otlphttp/tempo]}
