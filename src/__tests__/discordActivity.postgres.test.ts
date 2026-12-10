@@ -14,6 +14,7 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
     const schema = 'discord_test_' + randomUUID().replace(/-/g, '');
     let dbAdmin: postgres.Sql, sql: postgres.Sql;
     const migration = readFileSync('db/migrations/20261211000001_discord_deliveries.sql', 'utf8').split('-- migrate:down');
+    const messageBrandMigration = readFileSync('db/migrations/20261211000002_support_message_brand.sql', 'utf8').split('-- migrate:down');
     const booking = randomUUID(), chat = randomUUID(), other = randomUUID();
     const post = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 204 }));
     beforeAll(async () => {
@@ -28,9 +29,17 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
             CREATE TABLE support_conversations(id uuid PRIMARY KEY, reference text, source_brand text);
             CREATE TABLE support_messages(id uuid DEFAULT gen_random_uuid(), conversation_id uuid REFERENCES support_conversations, sender_type text, body text);`);
         await sql.unsafe(migration[0]);
+        await sql.unsafe(messageBrandMigration[0]);
     });
     afterAll(async () => {
-        if (sql) { try { await sql.unsafe(migration[1]); } finally { await sql.end(); } }
+        if (sql) {
+            try {
+                await sql.unsafe(messageBrandMigration[1]);
+                await sql.unsafe(migration[1]);
+            } finally {
+                await sql.end();
+            }
+        }
         if (dbAdmin) { await dbAdmin.unsafe(`DROP SCHEMA ${schema} CASCADE`); await dbAdmin.end(); }
     });
     it('delivers committed transitions once and isolates tenants, channels and customer turns', async () => {
@@ -104,5 +113,28 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
         await sql`UPDATE discord_deliveries SET available_at=now() WHERE delivered_at IS NULL`;
         expect((await deliverDiscordActivity(sql,air,post)).chats).toBe(1);
         expect((await deliverDiscordActivity(sql,env,post)).chats).toBe(1);
+    });
+
+    it('labels each guest turn with the sending storefront while keeping the shared chat reference', async () => {
+        const id = randomUUID();
+        const global = { ...env, DEPLOY_ENV: 'production' };
+        await deliverDiscordActivity(sql, global, post);
+        await deliverDiscordActivity(sql, air, post);
+        await sql`INSERT INTO support_conversations (id, reference, source_brand) VALUES (${id},'CS-000009','AirangGo')`;
+        post.mockClear();
+        await sql`INSERT INTO support_messages(conversation_id,sender_type,source_brand) VALUES
+            (${id},'guest','CheapestGo'), (${id},'guest','CheapestGo')`;
+        expect((await deliverDiscordActivity(sql, air, post)).chats).toBe(0);
+        expect((await deliverDiscordActivity(sql, global, post)).chats).toBe(1);
+        await sql`INSERT INTO support_messages(conversation_id,sender_type,source_brand) VALUES
+            (${id},'agent',NULL), (${id},'guest','AirangGo')`;
+        expect((await deliverDiscordActivity(sql, global, post)).chats).toBe(0);
+        expect((await deliverDiscordActivity(sql, air, post)).chats).toBe(1);
+        const alerts = post.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)).embeds[0]);
+        expect(alerts.map(a => a.title)).toEqual(['[CheapestGo Global] Customer waiting for a reply', '[AirangGo KR] Customer waiting for a reply']);
+        for (const alert of alerts) {
+            expect(alert.description).toContain('CS-000009');
+            expect(alert.description).toContain(`/support?conversation=${id}`);
+        }
     });
 });

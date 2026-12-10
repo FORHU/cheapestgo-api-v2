@@ -1,5 +1,5 @@
 import { renderToBuffer } from '@react-pdf/renderer';
-import { InvoicePdfDocument, type InvoicePdfProps } from '@/components/InvoicePdfDocument';
+import { InvoicePdfDocument, type InvoicePdfProps, type PaymentState } from '@/components/InvoicePdfDocument';
 import { canonicalBrandName } from '@/lib/brand';
 import { prisma } from '@/lib/prisma';
 
@@ -27,6 +27,59 @@ function formatDate(value: Date | string): string {
     });
 }
 
+/**
+ * What the stamp on a receipt is allowed to claim.
+ *
+ * Read from the booking's own status rather than assumed. A receipt is a financial record:
+ * stamping PAID on a refunded booking hands the customer a document for money they no longer
+ * spent, and the email that carries it calls it something to put on an expense claim.
+ *
+ * Unknown statuses fall to `unpaid`, which is the safe direction - a receipt that understates
+ * is a support question, one that overstates is a false record.
+ */
+export function paymentStateFor(status: string | null | undefined): PaymentState {
+    const s = String(status ?? '').toLowerCase();
+    if (s.includes('refund')) return s.includes('failed') ? 'cancelled' : 'refunded';
+    if (s.includes('cancel')) return 'cancelled';
+    if (s === 'confirmed' || s === 'ticketed' || s === 'completed' || s === 'paid') return 'paid';
+    return 'unpaid';
+}
+
+/**
+ * When the money actually moved, as opposed to when the booking was made.
+ *
+ * The receipt printed the booking date under 'Issued' and nothing else, so CG-EK8YNF's said
+ * 3 December for a payment captured on the 10th. Never throws: a receipt without a payment
+ * date is still a receipt, and this runs on a document render, not a money path.
+ */
+async function capturedAt(paymentIntentId: string | null | undefined): Promise<string | null> {
+    if (!paymentIntentId) return null;
+    try {
+        const row = await prisma.hotel_booking_payments.findUnique({
+            where:  { payment_intent_id: paymentIntentId },
+            select: { captured_at: true },
+        });
+        return row?.captured_at ? formatDate(row.captured_at) : null;
+    } catch (err: any) {
+        console.error('[invoice] could not read the capture date:', err?.message);
+        return null;
+    }
+}
+
+/**
+ * What the total is made of, when we can actually say.
+ *
+ * Emitted only when there is a real split to show. A single line that merely restates the
+ * total is noise, and inventing a tax line we do not compute would be worse than silence.
+ */
+function totalLines(total: number, markup: number, discount: number, currency: string) {
+    if (!(markup > 0) && !(discount > 0)) return undefined;
+    const lines = [{ label: 'Accommodation', amount: formatCurrency(total + discount - markup, currency) }];
+    if (markup > 0)   lines.push({ label: 'Service fee', amount: formatCurrency(markup, currency) });
+    if (discount > 0) lines.push({ label: 'Discount',    amount: '-' + formatCurrency(discount, currency) });
+    return lines;
+}
+
 function calculateNights(checkIn: Date, checkOut: Date): number {
     return Math.max(0, Math.round((checkOut.getTime() - checkIn.getTime()) / 86_400_000));
 }
@@ -50,6 +103,8 @@ export async function createBookingInvoicePdf(
         const totalPaid = Number(booking.charged_price ?? booking.total_price ?? 0);
         const invoiceNumber = `INV-${booking.id.slice(0, 8).toUpperCase()}`;
         const issuedDate = booking.created_at ? formatDate(booking.created_at) : 'Not recorded';
+        const markup   = Number((booking.provider_metadata as { markupAmount?: number } | null)?.markupAmount ?? 0);
+        const discount = Number(booking.discount_amount ?? 0);
         return renderPdf({
             invoiceNumber,
             issuedDate,
@@ -71,6 +126,10 @@ export async function createBookingInvoicePdf(
             bookingRef: booking.booking_id || '',
             bookingType: 'Hotel',
             provider: 'Hotel Partner',
+            paymentState: paymentStateFor(booking.status),
+            currencyCode: currency.toUpperCase(),
+            paidOn: await capturedAt(booking.payment_intent_id),
+            lines: totalLines(totalPaid, markup, discount, currency),
             formattedTotal: formatCurrency(totalPaid, currency),
         });
     }
@@ -92,6 +151,11 @@ export async function createBookingInvoicePdf(
     return renderPdf({
         invoiceNumber,
         issuedDate,
+        paymentState: paymentStateFor(booking.status),
+        currencyCode: currency.toUpperCase(),
+        // No capture timestamp is recorded for flights the way `hotel_booking_payments`
+        // records one, so the line is left off rather than filled with the booking date.
+        paidOn: null,
         billedTo: {
             name: `${booking.passengers[0]?.first_name || ''} ${booking.passengers[0]?.last_name || ''}`.trim(),
             email: (booking.booking_sessions?.contact as { email?: string } | null)?.email || '',

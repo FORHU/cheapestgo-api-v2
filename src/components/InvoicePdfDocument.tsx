@@ -7,6 +7,33 @@ import { canonicalBrandName } from '@/lib/brand';
 const BRAND = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
 import { Document, Page, View, Text, StyleSheet } from '@react-pdf/renderer';
 
+/**
+ * Where a receipt sends someone who needs help.
+ *
+ * This read `crm@myfarebox.com` until 2026-12-10 - myfarebox.com is Mystifly's domain, the
+ * flight supplier, so every receipt this platform has ever issued pointed guests at a
+ * supplier's inbox rather than ours. Left as a constant because the receipt is the one
+ * document a guest keeps, and the address on it should be findable from one place.
+ */
+const SUPPORT_EMAIL = 'cheapestgo@forhu.ai';
+
+/**
+ * The company the customer actually paid, as a financial record has to name it.
+ *
+ * A receipt carried the brand and one line of small print until 2026-12-10 - no registered
+ * address, no tax identification - while the supplier's own invoice for the same booking
+ * carried all three. `taxId` comes from the environment and is omitted when unset: a wrong
+ * tax number on a receipt is worse than an absent one, and it is not ours to guess.
+ */
+const SELLER = {
+    legalName: 'FORHU Inc.',
+    // Confirmed by the business 2026-12-10. The Goshen Land address that appears on the
+    // supplier's invoice for CG-EK8YNF is out of date; do not copy it back from there.
+    address:   process.env.COMPANY_ADDRESS
+        ?? '4th Floor, E.S. Clemente Building, Shanum St. corner Oket St. corner Lake Drive, Burnham Park, Rizal Monument Area, Baguio City, Philippines',
+    taxId:     process.env.COMPANY_TAX_ID ?? null,
+};
+
 export interface InvoicePdfProps {
     invoiceNumber: string;
     issuedDate: string;
@@ -27,7 +54,26 @@ export interface InvoicePdfProps {
     bookingType: string;
     provider: string;
     formattedTotal: string;
+    /**
+     * What actually happened to the money.
+     *
+     * The stamp read PAID unconditionally until 2026-12-10, and nothing in this document
+     * or its generator ever looked at a payment. On the day that was found, 18 of the 20
+     * bookings on production were cancelled or refunded, and each of them still produced
+     * a receipt claiming the full amount had been paid - reachable by anyone holding the
+     * booking's UUID, and captioned in our own email as something to put on an expense
+     * claim.
+     */
+    paymentState: PaymentState;
+    /** ISO 4217, printed beside the amount. A bare dollar sign is four currencies in this market. */
+    currencyCode: string;
+    /** When the money actually moved. Not the booking date, which is what `issuedDate` is. */
+    paidOn?: string | null;
+    /** What the total is made of. Rendered above it; omitted when there is nothing to split. */
+    lines?: Array<{ label: string; amount: string }>;
 }
+
+export type PaymentState = 'paid' | 'refunded' | 'cancelled' | 'unpaid';
 
 const colors = {
     indigo:     '#4f46e5',
@@ -37,7 +83,17 @@ const colors = {
     border:     '#e2e8f0',
     bgLight:    '#f8fafc',
     emerald:    '#059669',
+    rose:       '#e11d48',
+    slate:      '#64748b',
     white:      '#ffffff',
+};
+
+/** Stamp wording and colour per state. `label` also retitles the total line. */
+const STAMPS: Record<PaymentState, { stamp: string; label: string; colour: string }> = {
+    paid:      { stamp: 'PAID',      label: 'Total paid',     colour: colors.emerald },
+    refunded:  { stamp: 'REFUNDED',  label: 'Amount refunded', colour: colors.rose },
+    cancelled: { stamp: 'CANCELLED', label: 'Amount charged',  colour: colors.rose },
+    unpaid:    { stamp: 'UNPAID',    label: 'Amount due',      colour: colors.slate },
 };
 
 const s = StyleSheet.create({
@@ -77,7 +133,7 @@ const s = StyleSheet.create({
 });
 
 export function InvoicePdfDocument(props: InvoicePdfProps) {
-    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal } = props;
+    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal, paymentState, currencyCode, paidOn, lines } = props;
     const showHotel  = !!hotelDetails;
     const showFlight = !!flightDetails;
 
@@ -97,8 +153,8 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                     </View>
                 </View>
 
-                <View style={s.paidStamp}>
-                    <Text style={s.paidText}>PAID</Text>
+                <View style={[s.paidStamp, { borderColor: STAMPS[paymentState].colour }]}>
+                    <Text style={[s.paidText, { color: STAMPS[paymentState].colour }]}>{STAMPS[paymentState].stamp}</Text>
                 </View>
 
                 <View style={s.section}>
@@ -165,18 +221,37 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                         <Text style={[s.tableCell, { width: '35%' }]}>Payment provider</Text>
                         <Text style={[s.tableCellBold, { width: '65%' }]}>Stripe</Text>
                     </View>
+                    {paidOn ? (
+                        <View style={s.tableRow}>
+                            <Text style={[s.tableCell, { width: '35%' }]}>Paid on</Text>
+                            <Text style={[s.tableCellBold, { width: '65%' }]}>{paidOn}</Text>
+                        </View>
+                    ) : null}
                 </View>
 
+                {(lines ?? []).map((line) => (
+                    <View key={line.label} style={s.tableRow}>
+                        <Text style={[s.tableCell, { width: '65%' }]}>{line.label}</Text>
+                        <Text style={[s.tableCellBold, { width: '35%', textAlign: 'right' }]}>{line.amount}</Text>
+                    </View>
+                ))}
+
                 <View style={s.totalRow}>
-                    <Text style={s.totalLabel}>Total paid</Text>
-                    <Text style={s.totalValue}>{formattedTotal}</Text>
+                    <Text style={s.totalLabel}>{STAMPS[paymentState].label}</Text>
+                    <Text style={s.totalValue}>{formattedTotal} {currencyCode}</Text>
                 </View>
 
                 <View style={s.footer}>
                     <Text style={s.footerText}>
                         Thank you for booking with {BRAND}. For support, contact{' '}
-                        <Text style={s.footerEmail}>crm@myfarebox.com</Text>
+                        <Text style={s.footerEmail}>{SUPPORT_EMAIL}</Text>
                     </Text>
+                    <Text style={[s.footerText, { marginTop: 6 }]}>
+                        {SELLER.legalName} · {SELLER.address}
+                    </Text>
+                    {SELLER.taxId ? (
+                        <Text style={[s.footerText, { marginTop: 2 }]}>Tax identification number: {SELLER.taxId}</Text>
+                    ) : null}
                     <Text style={[s.footerText, { marginTop: 4, opacity: 0.6 }]}>
                         {/* The operating entity, confirmed 2026-09-18: FORHU Inc., which is
                             what the storefront footer, all four legal pages and the
