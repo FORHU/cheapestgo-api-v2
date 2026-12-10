@@ -11,6 +11,7 @@ x-common: &common
 services:
   collector:
     <<: *common
+    environment: {TRACE_SAMPLE_PERCENT: "${TRACE_SAMPLE_PERCENT:-10}"}
     image: otel/opentelemetry-collector-contrib:0.130.0
     cpus: 0.5
     mem_limit: 224m
@@ -25,7 +26,7 @@ services:
     image: prom/prometheus:v3.5.0
     cpus: 0.75
     mem_limit: 512m
-    command: [--config.file=/etc/prometheus/config.yml, --web.config.file=/etc/prometheus/tls.yml, --storage.tsdb.path=/prometheus, --web.enable-otlp-receiver, --enable-feature=exemplar-storage, --storage.tsdb.retention.time=14d]
+    command: [--config.file=/etc/prometheus/config.yml, --web.config.file=/etc/prometheus/tls.yml, --storage.tsdb.path=/prometheus, --web.enable-otlp-receiver, --enable-feature=exemplar-storage, "--storage.tsdb.retention.time=${METRIC_RETENTION:-14d}"]
     tmpfs: ["/prometheus:size=256m,uid=65534,gid=65534"]
     volumes:
       - ./config/prometheus.yml:/etc/prometheus/config.yml:ro
@@ -33,6 +34,7 @@ services:
       - ${MONITOR_KEYS}/prometheus:/tls:ro
   loki:
     <<: *common
+    environment: {LOG_RETENTION: "${LOG_RETENTION:-168h}"}
     image: grafana/loki:3.5.3
     cpus: 0.75
     mem_limit: 512m
@@ -43,6 +45,7 @@ services:
       - ${MONITOR_KEYS}/loki:/tls:ro
   tempo:
     <<: *common
+    environment: {TRACE_RETENTION: "${TRACE_RETENTION:-48h}"}
     image: grafana/tempo:2.8.1
     cpus: 0.5
     mem_limit: 384m

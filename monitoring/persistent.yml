@@ -1,0 +1,36 @@
+services:
+  prometheus:
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/prometheus
+        target: /prometheus
+        bind: {create_host_path: false}
+  loki:
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/loki
+        target: /loki
+        bind: {create_host_path: false}
+  tempo:
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/tempo
+        target: /var/tempo
+        bind: {create_host_path: false}
+  grafana:
+    tmpfs: !override ["/tmp:size=16m"]
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/grafana
+        target: /var/lib/grafana
+        bind: {create_host_path: false}
+  alertmanager:
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/alertmanager
+        target: /alertmanager
+        bind: {create_host_path: false}
