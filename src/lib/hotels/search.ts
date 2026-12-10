@@ -1,5 +1,5 @@
 import { attempt, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
-﻿/**
+/**
  * TravelgateX hotel search — core logic ported from the Next.js monolith.
  * Handles caching, OTV portfolio queries, ETG fallback, and result normalization.
  */

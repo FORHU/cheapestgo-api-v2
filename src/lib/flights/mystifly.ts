@@ -1,5 +1,5 @@
 import { observePayload, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
-﻿/**
+/**
  * Mystifly API client — V2 direct Node.js calls.
  *
  * Session is cached in module memory (per-process), reducing auth overhead.
