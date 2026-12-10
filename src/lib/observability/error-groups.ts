@@ -1,4 +1,4 @@
-﻿import { createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
 import { requestContext, type RequestContext } from './request';
 
@@ -41,6 +41,7 @@ export function startErrorGroups(sql: postgres.Sql, output: (group: Group, count
     const pending = new Map<string, Group>();
     let busy = false, cleanupAt = 0;
     capture = ({ category, operation, kind, site }, context) => {
+        if (context) { context.errorCategory = category; context.errorKind = kind; context.errorSite = site; }
         const fingerprint = createHash('sha256').update([category, operation, kind, site ?? ''].join('\n')).digest('hex');
         const existing = pending.get(fingerprint), last = new Date();
         if (existing) { existing.count++; existing.last = last; return; }

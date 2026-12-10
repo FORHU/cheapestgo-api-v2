@@ -18,13 +18,13 @@ def provision(root):
 
     openssl('req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '365', '-subj', '/CN=CheapestGo monitoring CA',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', ca/'key.pem', '-out', ca/'ca.pem')
-    for name in ['collector', 'prometheus', 'loki', 'tempo', 'alertmanager', 'grafana', 'api', 'observer', 'cheapestgo-web', 'airanggo-web', 'staff-web']:
+    for name in ['collector', 'prometheus', 'loki', 'tempo', 'alertmanager', 'grafana', 'monitoring-reader', 'api', 'observer', 'cheapestgo-web', 'airanggo-web', 'staff-web']:
         directory = root / name
         directory.mkdir()
         openssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN='+name,
                 '-keyout', directory/'key.pem', '-out', ca/'request.csr')
         extensions = 'extendedKeyUsage=clientAuth\n'
-        if name in ('collector', 'prometheus', 'loki', 'tempo', 'alertmanager', 'grafana'):
+        if name in ('collector', 'prometheus', 'loki', 'tempo', 'alertmanager', 'grafana', 'monitoring-reader'):
             extensions = 'extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:'+name
             if name in ['grafana', 'collector']:
                 extensions += ',DNS:localhost,IP:127.0.0.1'
