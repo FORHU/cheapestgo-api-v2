@@ -9,6 +9,10 @@ import { completedRequests, requestContext, type RequestContext } from './reques
 
 import { supplierEvents, supplierEvidence, type SupplierEvent } from './suppliers';
 
+import { startWorkflows } from './workflow';
+
+import { captureOperationalFailure, startErrorGroups } from './error-groups';
+
 const environment = ['production', 'staging', 'development', 'test'].find(e => e === (process.env.DEPLOY_ENV ?? process.env.NODE_ENV)) ?? 'unknown';
 const now = () => (BigInt(Date.now()) * 1_000_000n).toString();
 const attr = (key: string, text: string) => ({ key, value: { stringValue: text } });
@@ -40,11 +44,15 @@ class Exporter {
         this.timer.unref();
     }
 
+    dropLog(count = 1) { this.dropped.logs += count; }
+
     log(event: SafeEvent, context?: RequestContext, attributes: RecordData[] = []): void {
         if (this.logs.length >= 256) { this.dropped.logs++; return; }
         this.logs.push({ timeUnixNano: now(), severityText: event.level, severityNumber: numbers[event.level],
             body: { stringValue: event.name }, attributes: [
                 ...attributes,
+                ...(context?.workflowId ? [attr('workflow.id', context.workflowId)] : []),
+                ...(context?.paymentKey ? [attr('payment.link', context.paymentKey)] : []),
                 ...(event.status === undefined ? [] : [{ key: 'http.response.status_code', value: { intValue: String(event.status) } }]),
                 ...(context ? [attr('request.id', context.requestId)] : []),
             ], ...(context ? { traceId: context.traceId, spanId: context.spanId } : {}) });
@@ -61,6 +69,9 @@ class Exporter {
         series.duration += durationMs;
         this.series.set(key, series);
         const attributes = [...labels, { key: 'duration.ms', value: { doubleValue: durationMs } }];
+        const stage = /\/search(?:\/stream)?$/.test(context.route) ? 'search' :
+            /\/(prebook|revalidate|offers\/:offerId|property\/:id)$/.test(context.route) ? 'selection' : undefined;
+        if (context.workflowId && stage) attributes.push(attr('workflow.stage', stage));
         this.log({ level: status >= 500 ? 'ERROR' : 'INFO', name: health ? 'api.health' : 'api.request', status }, context, attributes);
         if (this.spans.length >= 256) { this.dropped.traces++; return; }
         this.spans.push({ traceId: context.traceId, spanId: context.spanId, name: context.method + ' ' + context.route, kind: 2,
@@ -135,8 +146,20 @@ export function configureMonitoring(): void {
     try {
         exporter = new Exporter(new URL(process.env.TELEMETRY_ENDPOINT), process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring');
         operationalEvents.subscribe(value => exporter?.log(value as SafeEvent, requestContext.getStore()));
+        const workflows = startWorkflows(e => {
+            if (e.outcome === 'failed') captureOperationalFailure(e.stage === 'payment' ? 'payment' : 'booking', e.stage, e.outcome, e.context);
+            exporter?.log({ level: e.outcome === 'failed' ? 'ERROR' : 'INFO', name: 'booking.workflow' }, e.context,
+            [attr('workflow.stage', e.stage), attr('workflow.outcome', e.outcome)]);
+        }, () => exporter?.dropLog());
+        startErrorGroups(workflows.sql, (g, count) => exporter?.log({ level: 'ERROR', name: 'error.group' }, g.context, [
+            attr('error.group', g.fingerprint), attr('error.category', g.category), attr('error.operation', g.operation),
+            attr('error.kind', g.kind), { key: 'error.count', value: { intValue: count } },
+        ]), n => exporter?.dropLog(n));
         supplierEvents.subscribe(value => {
             const e = value as SupplierEvent;
+            if ((e.business === 'failed' || e.business === 'timeout') && (e.phase === 'attempt' || (e.status ?? 0) < 400)) {
+                captureOperationalFailure(e.provider === 'stripe' ? 'payment' : 'supplier', `${e.provider}.${e.operation}`, e.code ?? e.business);
+            }
             exporter?.log({ level: e.business === 'failed' || e.business === 'timeout' ? 'WARN' : 'INFO',
                 name: `supplier.${e.phase}`, status: e.status }, requestContext.getStore(), [attr('provider', e.provider),
                 attr('operation', e.operation), attr('attempt.id', e.attemptId), attr('transport', e.transport), attr('business', e.business),
