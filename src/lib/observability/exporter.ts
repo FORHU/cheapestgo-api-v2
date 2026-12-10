@@ -132,3 +132,9 @@ export function configureMonitoring(): void {
         console.error('[monitoring] Export disabled: check HTTPS endpoint and certificate files');
     }
 }
+
+export function recordClientEvent(event: { surface: string; kind: string; requestId: string }): void {
+    exporter?.log({ level: 'WARN', name: 'client.error' }, requestContext.getStore(), [
+        attr('client.surface', event.surface), attr('client.kind', event.kind), attr('client.request_id', event.requestId),
+    ]);
+}
