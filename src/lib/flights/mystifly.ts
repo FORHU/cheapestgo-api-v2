@@ -1,3 +1,4 @@
+import { observePayload, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 ﻿/**
  * Mystifly API client — V2 direct Node.js calls.
  *
@@ -37,7 +38,7 @@ async function createSession(): Promise<string> {
 
     if (!res.ok) throw new Error(`Mystifly CreateSession failed: HTTP ${res.status}`);
 
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!data.Success || !data.Data?.SessionId) {
         throw new Error(`Mystifly CreateSession failed: ${data.Message ?? 'No SessionId'}`);
     }
@@ -109,6 +110,7 @@ export async function mystiflyRequest<T = any>(
     let json: any;
     try {
         json = JSON.parse(text);
+        observePayload(res, json);
     } catch {
         throw new Error(`Mystifly ${endpoint} returned non-JSON (HTTP ${res.status}): ${text.slice(0, 200)}`);
     }
@@ -384,7 +386,7 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
     const ctrl = new AbortController();
     const id = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
     try {
-        return await fetch(url, { ...init, signal: ctrl.signal });
+        return await supplierFetch('mystifly', url.endsWith('/CreateSession') ? 'session' : /book|ticket/i.test(url) ? 'book' : 'lookup', url, { ...init, signal: ctrl.signal });
     } finally {
         clearTimeout(id);
     }

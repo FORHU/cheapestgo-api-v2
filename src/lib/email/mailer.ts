@@ -1,3 +1,4 @@
+import { attempt, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * The one place mail leaves the API.
  *
@@ -91,6 +92,7 @@ export function resetMailTransportForTests(): void {
 }
 
 async function sendSmtp(m: MailMessage & { from: string }): Promise<MailResult> {
+    const report = attempt('smtp', 'send');
     try {
         const info = await smtpTransport().sendMail({
             from:        m.from,
@@ -101,10 +103,12 @@ async function sendSmtp(m: MailMessage & { from: string }): Promise<MailResult> 
         });
         // A server that takes the message for some recipients and refuses the rest still answers
         // without throwing. There is only ever one recipient here, so any refusal is the answer.
+        report('attempt', 'smtp', info.rejected?.length ? 'failed' : 'success');
         if (info.rejected?.length) return { ok: false, error: `SMTP rejected ${String(info.rejected[0])}: ${info.response ?? ''}`.trim() };
         return { ok: true, id: info.messageId };
     } catch (err: any) {
         // `responseCode` is the server's — 550 no such mailbox, 421 try later, 535 bad login.
+        report('attempt', 'smtp', err?.code === 'ETIMEDOUT' ? 'timeout' : 'failed', undefined, err?.responseCode);
         const code = err?.responseCode ? `${err.responseCode} ` : '';
         return { ok: false, error: `${code}${String(err?.message ?? err)}`.slice(0, 300) };
     }
@@ -116,7 +120,7 @@ const RESEND_URL = 'https://api.resend.com';
 
 async function sendResend(m: MailMessage & { from: string }): Promise<MailResult> {
     try {
-        const res = await fetch(`${RESEND_URL}/emails`, {
+        const res = await supplierFetch('resend', 'send', `${RESEND_URL}/emails`, {
             method:  'POST',
             headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({
@@ -132,7 +136,7 @@ async function sendResend(m: MailMessage & { from: string }): Promise<MailResult
             return { ok: false, error: `Resend ${res.status}: ${text.slice(0, 200)}` };
         }
         // The id is a nicety. Accepted is accepted, whatever the body turns out to be.
-        const body = await Promise.resolve().then(() => res.json()).catch(() => null) as { id?: string } | null;
+        const body = await Promise.resolve().then(() => supplierJson(res)).catch(() => null) as { id?: string } | null;
         return { ok: true, id: body?.id };
     } catch (err: any) {
         return { ok: false, error: String(err?.message ?? err).slice(0, 300) };
@@ -184,7 +188,7 @@ export async function sendBulk(
         for (let i = 0; i < recipients.length; i += BATCH) {
             const batch = recipients.slice(i, i + BATCH);
             try {
-                const res = await fetch(`${RESEND_URL}/emails/batch`, {
+                const res = await supplierFetch('resend', 'send', `${RESEND_URL}/emails/batch`, {
                     method:  'POST',
                     headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
                     body:    JSON.stringify(batch.map(to => ({ from, to: [to], subject: message.subject, html: message.html }))),

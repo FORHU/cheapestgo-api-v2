@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { logAdminAction } from '@/lib/admin/audit';
 /**
  * POST /api/internal/create-booking
@@ -373,7 +374,7 @@ internalRouter.post('/issue-ticket', requireInternalAuth, async (req: Request, r
                 throw { code: 'NO_ORDER_ID' };
             }
 
-            const duffelRes = await fetch(
+            const duffelRes = await supplierFetch('duffel', 'lookup', 
                 `https://api.duffel.com/air/orders/${orderId}`,
                 { headers: { Authorization: `Bearer ${process.env.DUFFEL_ACCESS_TOKEN}`, 'Duffel-Version': 'v2' } },
             );
@@ -382,7 +383,7 @@ internalRouter.post('/issue-ticket', requireInternalAuth, async (req: Request, r
                 throw { code: 'DUFFEL_API_ERROR', status: duffelRes.status };
             }
 
-            const { data: order } = await duffelRes.json() as any;
+            const { data: order } = await supplierJson(duffelRes) as any;
             const ticketNumbers = ticketNumbersFrom(order);
 
             if (ticketNumbers.length === 0) {

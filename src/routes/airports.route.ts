@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { Router, Request, Response, NextFunction } from 'express';
 import { config } from '@/config';
 import { searchAirports, placeMatchesQuery } from '@/lib/airports';
@@ -26,7 +27,7 @@ async function searchDuffel(query: string, limit: number): Promise<AirportResult
     if (!config.DUFFEL_ACCESS_TOKEN) return null;
 
     try {
-        const res = await fetch(
+        const res = await supplierFetch('duffel', 'lookup', 
             `https://api.duffel.com/places/suggestions?query=${encodeURIComponent(query)}&limit=${limit}`,
             {
                 headers: {
@@ -40,7 +41,7 @@ async function searchDuffel(query: string, limit: number): Promise<AirportResult
 
         if (!res.ok) return null;
 
-        const json = await res.json() as { data?: DuffelPlace[] };
+        const json = await supplierJson(res) as { data?: DuffelPlace[] };
         const locations: DuffelPlace[] = json.data || [];
 
         return locations

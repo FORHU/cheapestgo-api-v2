@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Cron endpoints — all require Bearer <CRON_SECRET> authorization.
  *
@@ -438,7 +439,7 @@ router.get('/cleanup-orphaned-duffel-orders', async (_req: Request, res: Respons
                 if (piStatus === 'succeeded') { skipped++; continue; }
 
                 // Two-step Duffel cancel: create quote → confirm
-                const quoteRes = await fetch('https://api.duffel.com/air/order_cancellations', {
+                const quoteRes = await supplierFetch('duffel', 'cancel', 'https://api.duffel.com/air/order_cancellations', {
                     method:  'POST',
                     headers: hdrs,
                     body:    JSON.stringify({ data: { order_id: fb.provider_order_id } }),
@@ -461,11 +462,11 @@ router.get('/cleanup-orphaned-duffel-orders', async (_req: Request, res: Respons
                     throw new Error(`Duffel quote failed (${quoteRes.status}): ${txt.slice(0, 200)}`);
                 }
 
-                const quoteData = await quoteRes.json() as any;
+                const quoteData = await supplierJson(quoteRes) as any;
                 const cancellationId: string = quoteData?.data?.id;
                 if (!cancellationId) throw new Error('No cancellationId in Duffel response');
 
-                const confirmRes = await fetch(
+                const confirmRes = await supplierFetch('duffel', 'cancel', 
                     `https://api.duffel.com/air/order_cancellations/${cancellationId}/actions/confirm`,
                     { method: 'POST', headers: hdrs, signal: AbortSignal.timeout(8000) }
                 );
@@ -571,17 +572,17 @@ function normalizeEtgDump(data: any): { aggregates: EtgReviewAggregate[]; indivi
 
 async function fetchEtgReviewsDump(): Promise<{ aggregates: EtgReviewAggregate[]; individuals: EtgReviewItem[] }> {
     const auth = etgAuthHeader();
-    const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/reviews/dump/', {
+    const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/reviews/dump/', {
         method:  'POST',
         headers: { Authorization: auth, 'Content-Type': 'application/json' },
         body:    JSON.stringify({ language: 'en' }),
     });
     if (!res.ok) throw new Error(`ETG reviews dump failed: ${res.status}`);
-    const json = await res.json() as any;
+    const json = await supplierJson(res) as any;
     const dumpUrl = json?.data?.url || json?.url;
 
     if (dumpUrl) {
-        const dlRes = await fetch(dumpUrl);
+        const dlRes = await supplierFetch('etg', 'download', dumpUrl);
         if (!dlRes.ok) throw new Error(`ETG dump download failed: ${dlRes.status}`);
         let buf = Buffer.from(await dlRes.arrayBuffer());
         if (buf[0] === 0x1f && buf[1] === 0x8b) buf = zlib.gunzipSync(buf);

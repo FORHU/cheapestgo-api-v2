@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 ﻿/**
  * TravelgateX GraphQL client — Express/Node port of the monolith client.
  * Handles auth, GraphQL requests, Quote, Book, and Cancel operations.
@@ -143,7 +144,7 @@ export async function tgxGraphQL<T = any>(
         console.log('[tgx] variables:', JSON.stringify(variables, null, 2));
     }
 
-    const res = await fetch(cfg.endpoint, {
+    const res = await supplierFetch('travelgatex', /query Health\b/.test(query) ? 'canary' : /\bsearch\s*\(/.test(query) ? 'search' : /\bbook\s*\(/.test(query) ? 'book' : /\bquote\s*\(/.test(query) ? 'quote' : /\bcancel\s*\(/.test(query) ? 'cancel' : 'lookup', cfg.endpoint, {
         method: 'POST',
         headers: {
             'Authorization':   `Apikey ${cfg.apiKey}`,
@@ -160,7 +161,7 @@ export async function tgxGraphQL<T = any>(
         throw new Error(`TravelgateX API error ${res.status}: ${text.slice(0, 2000)}`);
     }
 
-    const body: any = await res.json();
+    const body: any = await supplierJson(res);
 
     // Every query here asks hotelX for exactly one operation — search, quote, book or
     // cancel — so whichever it was is the only value under it.
