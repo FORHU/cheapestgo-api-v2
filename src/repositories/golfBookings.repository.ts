@@ -10,6 +10,7 @@
  *     move the same booking and exactly one of them does.
  */
 
+import { canonicalBrandName } from '@/lib/brand';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { byExtraOrder, type BookedExtra, type ExtraOffer, type GolfExtraCode } from '@/lib/golf/extras';
@@ -300,11 +301,11 @@ export class GolfBookingsRepository {
                 INSERT INTO golf_bookings (
                     reference, user_id, course_id, tee_time_id, players, lead_name, contact_email,
                     course_currency, price_per_player, currency, fx_rate, green_fee, extras_total, service_fee, total,
-                    status, hold_expires_at, free_cancel_until)
+                    status, hold_expires_at, free_cancel_until, source_brand)
                 VALUES (
                     ${h.reference}, ${h.userId}::uuid, ${h.courseId}::uuid, ${h.teeTimeId}::uuid, ${h.players},
                     ${h.leadName}, ${h.contactEmail}, ${h.courseCurrency}, ${h.pricePerPlayer}, ${h.currency},
-                    ${h.fxRate}, ${h.greenFee}, ${h.extrasTotal}, ${h.serviceFee}, ${h.total}, 'held', ${h.holdExpiresAt}, ${h.freeCancelUntil})
+                    ${h.fxRate}, ${h.greenFee}, ${h.extrasTotal}, ${h.serviceFee}, ${h.total}, 'held', ${h.holdExpiresAt}, ${h.freeCancelUntil}, ${canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME)})
                 RETURNING id`;
             for (const e of h.extras) {
                 await tx.$executeRaw`

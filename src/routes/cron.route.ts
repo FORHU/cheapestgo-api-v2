@@ -7,6 +7,7 @@ import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
  */
 
 import { Router, Request, Response, NextFunction } from 'express';
+import { deliverDiscordActivity } from '@/lib/discordActivity';
 import { getSqlAdmin } from '@/lib/sqlAdmin';
 import { syncOtvPortfolio } from '@/lib/hotels/portfolio/portfolioSync';
 import { backfillHotelContent, DEFAULT_BACKFILL_LIMIT } from '@/lib/hotels/portfolio/contentBackfill';
@@ -48,6 +49,11 @@ function requireCronSecret(req: Request, res: Response, next: NextFunction) {
 }
 
 router.use(requireCronSecret);
+
+router.post('/discord-deliveries', async (_req, res, next) => {
+    try { res.json(await deliverDiscordActivity(getSqlAdmin())); }
+    catch (error) { next(error); }
+});
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
