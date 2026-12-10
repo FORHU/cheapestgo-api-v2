@@ -54,9 +54,6 @@ const schema = z.object({
     // comma-separated: "Aviasales, Trip.com". Only these are offered (lib/recommendations/configured.ts).
     // Unset or empty: every program is tried, and a link one refuses costs its pick.
     TRAVELPAYOUTS_PROGRAMS: z.string().optional(),
-    // ComfortPass runs its own partner program (it is not on Travelpayouts). This is the referral
-    // link it issues; the ComfortPass catalogue entry is skipped while it is unset.
-    COMFORTPASS_REFERRAL_URL: z.string().url().optional(),
     // Traveloka's Partnerize campaigns (Partnerize → Tracking, the `camref:` part of each tracking
     // link). A country's campaign serves visitors in that country, on its storefront; the global
     // one, everyone else, on the international site (travelokaMarkets.ts). Unset: that country's

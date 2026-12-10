@@ -14,9 +14,8 @@ const programKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, ''
 /**
  * Travelpayouts is configured and the account has joined this brand's program, by
  * TRAVELPAYOUTS_PROGRAMS. A program not joined refuses to convert its links, and the service drops
- * such a pick with nothing in its place, so it is better never offered. Booking.com and
- * GetYourGuide, for one, want 5,000 monthly users for three months first. With the list unset,
- * every program counts as joined.
+ * such a link with nothing in its place, so it is better never offered. Booking.com, for one, wants
+ * 5,000 monthly users for three months first. With the list unset, every program counts as joined.
  */
 export function travelpayoutsJoined(brand: string): boolean {
     if (!travelpayoutsConfigured()) return false;

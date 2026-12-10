@@ -1,11 +1,8 @@
 import { z } from 'zod';
 import type { TravelokaMarket } from '@/lib/recommendations/travelokaMarkets';
 
-/**
- * What a pick can be. Hotels and flights come from CheapestGo and from partners; the rest are
- * partner-only. `airport_service` is fast track and lounges (ComfortPass).
- */
-export const PICK_KINDS = ['hotel', 'flight', 'activity', 'esim', 'insurance', 'transfer', 'airport_service'] as const;
+/** What an offer can be: a stay or a flight, CheapestGo's own or a partner's. */
+export const PICK_KINDS = ['hotel', 'flight'] as const;
 export type PickKind = (typeof PICK_KINDS)[number];
 
 /**

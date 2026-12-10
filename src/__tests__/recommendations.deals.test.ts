@@ -13,7 +13,7 @@ import type { LinkContext } from '@/lib/recommendations/partnerCatalogue';
 const TOUR_PAGE = 'https://www.traveloka.com/en-id/activities/indonesia/product/nusa-penida-day-trip-1234';
 const KLOOK_LINK = 'https://affiliate.klook.com/redirect?aid=1&k_site=https%3A%2F%2Fwww.klook.com%2Factivity%2F1%2F';
 const TOUR = {
-    brand: 'Traveloka', kind: 'activity', title: 'Nusa Penida day trip', url: TOUR_PAGE,
+    brand: 'Traveloka', kind: 'hotel', title: 'Nusa Penida day trip', url: TOUR_PAGE,
     cities: ['Bali', 'Denpasar', 'DPS'], ends: '2026-12-31',
 };
 const json = (deal: Record<string, unknown>) => JSON.stringify(deal);
@@ -54,6 +54,7 @@ describe('parseDeals', () => {
     it.each([
         ['a missing title', { ...TOUR, title: undefined }, /title/],
         ['an unknown kind', { ...TOUR, kind: 'cruise' }, /kind/],
+        ['a kind the price comparison does not show', { ...TOUR, kind: 'activity' }, /kind/],
         ['a link that is not https', { ...TOUR, url: 'http://www.traveloka.com/en-id/' }, /url/],
         ['a day that does not exist', { ...TOUR, ends: '2026-02-30' }, /ends/],
         ['a misspelt field', { ...TOUR, city: ['Bali'] }, /city/],
@@ -67,7 +68,7 @@ describe('parseDeals', () => {
 
     it('upper-cases country codes', () => {
         const { deals } = parseDeals({
-            RECOMMENDATION_DEAL_ESIM: json({ brand: 'Traveloka', kind: 'esim', title: 'Indonesia eSIM', url: TOUR_PAGE, countries: ['id'] }),
+            RECOMMENDATION_DEAL_ESIM: json({ brand: 'Traveloka', kind: 'hotel', title: 'Indonesia eSIM', url: TOUR_PAGE, countries: ['id'] }),
         });
         expect(deals[0].countries).toEqual(['ID']);
     });
@@ -91,7 +92,7 @@ describe('dealCandidates', () => {
     it("wraps a Traveloka page in the campaign's Partnerize link, its pubref the surface", () => {
         const [c] = dealCandidates(bali(), ID_CTX, [deal()], TODAY);
         expect(c).toMatchObject({
-            kind: 'activity', source: 'partner', network: 'partnerize',
+            kind: 'hotel', source: 'partner', network: 'partnerize',
             title: 'Nusa Penida day trip', brand: 'Traveloka', price: null,
         });
         expect(c.target).toEqual({
@@ -146,10 +147,10 @@ describe('dealCandidates', () => {
     });
 
     it('honours what the page wants', () => {
-        expect(dealCandidates(bali({ want: ['esim'] }), ID_CTX, [deal()], TODAY)).toEqual([]);
+        expect(dealCandidates(bali({ want: ['flight'] }), ID_CTX, [deal()], TODAY)).toEqual([]);
     });
 
-    it('carries what the card shows (end date, code, terms) and tells Grok it is a deal', () => {
+    it('carries what its row shows (end date, code, terms), and marks it a deal in its facts', () => {
         const [c] = dealCandidates(bali(), ID_CTX, [deal({ code: 'CHEAPGO10', terms: 'Min. spend IDR 500,000' })], TODAY);
         expect(c.deal).toEqual({ endsOn: '2026-12-31', code: 'CHEAPGO10', terms: 'Min. spend IDR 500,000' });
         expect(c.facts).toEqual({ deal: true, promoCode: true });
