@@ -16,6 +16,14 @@
 */10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/cleanup-orphaned-duffel-orders -H @/run/cron-auth -o /dev/null
 # Releases flight card holds nobody finished; reports attempts stuck with the airline. Never calls Duffel.
 */10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/flight-booking-sweep           -H @/run/cron-auth -o /dev/null
+# The hotel half of the two above, missing from this file until 2026-12-10 while golf and flights
+# both had theirs. It is the only job that looks at NEEDS_REVIEW, which is a supplier reservation
+# we have not been paid for, held open by an authorisation Stripe cancels seven days on.
+# `hotel-reconciliation` below does not cover it: that one reads only payments that already
+# succeeded, so a charge that was never captured is invisible to it. With nothing scheduled here,
+# CG-EK8YNF sat confirmed-and-unpaid for six days and was eleven hours from losing both the money
+# and the free-cancellation window when a person found it by hand.
+*/10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/hotel-booking-sweep            -H @/run/cron-auth -o /dev/null
 */15 * * * * curl -sf -X POST $APP_URL/api/v2/internal/retry-emails               -H @/run/cron-auth -o /dev/null
 */30 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/refresh-popular-flights        -H @/run/cron-auth -o /dev/null
 
