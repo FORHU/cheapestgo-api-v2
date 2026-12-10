@@ -127,6 +127,33 @@ export type RecommendedPick = {
  */
 export type RecommendationsMarket = { country: string | null; traveloka: TravelokaMarket | null };
 
+/** The pages a price comparison is for. The page decides the kind: hotels, or flights. */
+export const COMPARE_SURFACES = ['hotel_search', 'flight_search'] as const;
+
+/**
+ * The body of POST /api/v2/recommendations/compare: a trip and the page's own results, for one of
+ * the two search pages. No `want`: only the page's kind is compared.
+ * Spec: cheapestgo-app-v2/docs/superpowers/specs/2026-12-10-price-comparison-design.md
+ */
+export const CompareRequest = RecommendationsRequest
+    .omit({ want: true })
+    .extend({ surface: z.enum(COMPARE_SURFACES) });
+export type CompareRequest = z.infer<typeof CompareRequest>;
+export type CompareKind = Extract<PickKind, 'hotel' | 'flight'>;
+
+/** The figure a compared offer is ranked on and shown as: one night's stay, or one traveller's fare. */
+export type RankPrice = { amount: number; currency: string; per: 'night' | 'traveller' };
+export type ComparedOffer = RecommendedPick & { rankPrice: RankPrice };
+export type CompareResponse = {
+    requestId: string;
+    kind:      CompareKind;
+    /** Priced, cheapest first, one per provider. */
+    offers:    ComparedOffer[];
+    /** Partners with no price, one per brand, in BRAND_ORDER (compare.ts). */
+    compare:   RecommendedPick[];
+    market:    RecommendationsMarket;
+};
+
 export function wants(req: { want?: PickKind[] }, kind: PickKind): boolean {
     return !req.want || req.want.includes(kind);
 }
