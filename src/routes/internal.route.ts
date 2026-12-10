@@ -1,3 +1,4 @@
+import { scheduledRequest, queueRetry } from '@/lib/monitoring/schedule';
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { logAdminAction } from '@/lib/admin/audit';
 /**
@@ -467,6 +468,7 @@ function requireCronOrInternal(req: Request, res: Response, next: NextFunction) 
     const cronSec  = process.env.CRON_SECRET;
     const funcSec  = process.env.FUNCTIONS_SECRET;
     if ((cronSec && auth === `Bearer ${cronSec}`) || (funcSec && auth === `Bearer ${funcSec}`)) {
+        scheduledRequest(req.headers['x-job-source']);
         return next();
     }
     return res.status(401).json({ error: 'Unauthorized' });
@@ -606,7 +608,8 @@ internalRouter.post('/retry-emails', requireCronOrInternal, async (_req: Request
         for (const log of logs) {
             const metadata = (log.metadata as any) ?? {};
             const htmlBody = metadata.htmlBody;
-            if (!htmlBody) { skipped++; continue; }
+            const retryStarted = performance.now();
+            if (!htmlBody) { skipped++; queueRetry(log.id, 'skipped', retryStarted); continue; }
 
             try {
                 const attachments: MailAttachment[] = [];
@@ -637,6 +640,7 @@ internalRouter.post('/retry-emails', requireCronOrInternal, async (_req: Request
                         where: { id: log.id },
                         data:  { status: 'sent', sent_at: new Date(), error_message: null, metadata: { ...cleanMeta, retriedAt: new Date().toISOString() } },
                     });
+                    queueRetry(log.id, 'succeeded', retryStarted);
                     succeeded++;
                     console.log(`[retry-emails] Sent: ${log.id}`);
                 } else {
@@ -644,10 +648,12 @@ internalRouter.post('/retry-emails', requireCronOrInternal, async (_req: Request
                         where: { id: log.id },
                         data:  { error_message: `Retry failed: ${sent.error.slice(0, 200)}` },
                     });
+                    queueRetry(log.id, 'failed', retryStarted);
                     failed++;
                     console.error(`[retry-emails] Failed: ${log.id} — ${sent.error}`);
                 }
             } catch (e: unknown) {
+                queueRetry(log.id, 'failed', retryStarted);
                 failed++;
                 const message = e instanceof Error ? e.message : String(e);
                 await prisma.email_logs.update({

@@ -1,7 +1,9 @@
+import { schedule, retryEvents } from '@/lib/monitoring/schedule';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Agent, request } from 'node:https';
 import { join } from 'node:path';
+import { canonicalBrandName } from '../brand';
 import type { SafeEvent } from './events';
 import { operationalEvents } from './events';
 
@@ -32,6 +34,7 @@ class Exporter {
     private busy = false;
     private latest?: RequestContext;
     private timer: NodeJS.Timeout;
+    private serverErrors = 0;
     private transport: Agent;
 
     constructor(private endpoint: URL, directory: string) {
@@ -59,6 +62,7 @@ class Exporter {
     }
 
     completed(context: RequestContext, status: number, durationMs: number): void {
+        if (status >= 500 && status < 600 && context.route !== '/api/v2/health/ready') this.serverErrors++;
         const health = context.route === '/api/v2/health' && context.method === 'GET' && status === 200;
         if (health) { this.count++; this.latest = context; }
         const labels = [attr('http.route', context.route), attr('http.request.method', context.method),
@@ -72,9 +76,14 @@ class Exporter {
         const stage = /\/search(?:\/stream)?$/.test(context.route) ? 'search' :
             /\/(prebook|revalidate|offers\/:offerId|property\/:id)$/.test(context.route) ? 'selection' : undefined;
         if (context.workflowId && stage) attributes.push(attr('workflow.stage', stage));
+        if (status >= 400) attributes.push(attr('error.category', context.errorCategory ?? (status < 500 ? 'client' : 'backend')),
+            attr('error.kind', context.errorKind ?? `HTTP_${status}`));
+        if (status >= 400 && context.errorSite) attributes.push(attr('error.site', context.errorSite));
+        if (context.scheduled) attributes.push(attr('job.source','supercronic'));
+        if (context.deliveryKey) attributes.push(attr('delivery.key', context.deliveryKey));
         this.log({ level: status >= 500 ? 'ERROR' : 'INFO', name: health ? 'api.health' : 'api.request', status }, context, attributes);
         if (this.spans.length >= 256) { this.dropped.traces++; return; }
-        this.spans.push({ traceId: context.traceId, spanId: context.spanId, name: context.method + ' ' + context.route, kind: 2,
+        this.spans.push({ traceId: context.traceId, spanId: context.spanId, name: context.method + ' ' + context.route, kind: 2, ...(status >= 500 ? { status: { code: 2 } } : {}),
             startTimeUnixNano: context.start, endTimeUnixNano: String(BigInt(context.start) + BigInt(Math.round(durationMs * 1e6))),
             attributes: [...attributes, attr('request.id', context.requestId), { key: 'http.response.status_code', value: { intValue: String(status) } }] });
     }
@@ -123,6 +132,13 @@ class Exporter {
             metrics.push(sum('cheapestgo_http_duration_ms', routes.map(r => ({ startTimeUnixNano: this.started, timeUnixNano,
                 asDouble: r.duration, attributes: r.attributes }))));
             const evidence = supplierEvidence();
+            // Initialize each counter at zero, including on a quiet service. Both production brands
+            // can export to the same collector, so the alert must carry its own tenant label.
+            const deployment = [attr('brand', canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME).toLowerCase()),
+                attr('environment', environment)];
+            metrics.push(sum('cheapestgo_api_server_errors', [{ ...point(this.serverErrors), attributes: deployment }]));
+            metrics.push(sum('cheapestgo_provider_failures', evidence.map(e => ({ ...point(e.failures ?? 0),
+                attributes: [...deployment, attr('provider', e.provider)] }))));
             const metricData = [...metrics as RecordData[], { name: 'cheapestgo_supplier_evidence_seconds', gauge: {
                 dataPoints: evidence.flatMap(e => (['success', 'failure'] as const).map(outcome => ({
                     timeUnixNano, asDouble: e[outcome] ?? 0, attributes: [attr('provider', e.provider), attr('outcome', outcome)],
@@ -132,7 +148,7 @@ class Exporter {
                 ...['rakuten', 'mystifly_search'].map(provider => ({ timeUnixNano, asInt: '0', attributes: [attr('provider', provider)] })),
             ] } }];
             await Promise.all([
-                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: metricData }] }] }, 6 + 3 * evidence.length + 2 * routes.length),
+                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: metricData }] }] }, 7 + 4 * evidence.length + 2 * routes.length),
                 ...(logs.length ? [this.post('logs', { resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords: logs }] }] }, logs.length)] : []),
                 ...(spans.length ? [this.post('traces', { resourceSpans: [{ resource, scopeSpans: [{ scope, spans }] }] }, spans.length)] : []),
             ]);
@@ -153,7 +169,7 @@ export function configureMonitoring(): void {
         }, () => exporter?.dropLog());
         startErrorGroups(workflows.sql, (g, count) => exporter?.log({ level: 'ERROR', name: 'error.group' }, g.context, [
             attr('error.group', g.fingerprint), attr('error.category', g.category), attr('error.operation', g.operation),
-            attr('error.kind', g.kind), { key: 'error.count', value: { intValue: count } },
+            ...(g.site ? [attr('error.site', g.site)] : []), attr('error.kind', g.kind), { key: 'error.count', value: { intValue: count } },
         ]), n => exporter?.dropLog(n));
         supplierEvents.subscribe(value => {
             const e = value as SupplierEvent;
@@ -165,9 +181,27 @@ export function configureMonitoring(): void {
                 attr('operation', e.operation), attr('attempt.id', e.attemptId), attr('transport', e.transport), attr('business', e.business),
                 { key: 'duration.ms', value: { doubleValue: e.durationMs } }, ...(e.code ? [attr('provider.code', e.code)] : [])]);
         });
+        retryEvents.subscribe(value => {
+            const e = value as {key:string; outcome:string; duration:number};
+            exporter?.log({level:e.outcome==='failed' ? 'ERROR' : 'INFO', name:'queue.retry'}, requestContext.getStore(),
+                [attr('delivery.key', e.key), attr('job.outcome', e.outcome), {key:'duration.ms',value:{doubleValue:e.duration}}]);
+        });
+        const scheduled = new Set(schedule().map(s=>s.endpoint));
+        let pending = 0;
         completedRequests.subscribe(value => {
             const { context, status, durationMs } = value as { context: RequestContext; status: number; durationMs: number };
             exporter?.completed(context, status, durationMs);
+            if (context.scheduled && scheduled.has(context.route) && pending < 32) {
+                pending++;
+                const at = new Date(), ok = status >= 200 && status < 400 ? at : null;
+                void workflows.sql`INSERT INTO monitoring_scheduled_jobs (endpoint,last_run,status,duration_ms,last_success)
+                    VALUES (${context.route},${at},${status},${durationMs},${ok}) ON CONFLICT (endpoint) DO UPDATE SET
+                    last_run=greatest(excluded.last_run,monitoring_scheduled_jobs.last_run),
+                    status=CASE WHEN excluded.last_run >= monitoring_scheduled_jobs.last_run THEN excluded.status ELSE monitoring_scheduled_jobs.status END,
+                    duration_ms=CASE WHEN excluded.last_run >= monitoring_scheduled_jobs.last_run THEN excluded.duration_ms ELSE monitoring_scheduled_jobs.duration_ms END,
+                    last_success=greatest(excluded.last_success,monitoring_scheduled_jobs.last_success)`
+                    .catch(()=>exporter?.dropLog()).finally(()=>{pending--;});
+            }
         });
     } catch {
         console.error('[monitoring] Export disabled: check HTTPS endpoint and certificate files');

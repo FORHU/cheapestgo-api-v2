@@ -31,11 +31,41 @@ const ROUTE_FILES: Record<string, string> = {
 };
 
 /** `POST /internal/auto-recover`, as the schedule asks for it; query string discarded. */
-function scheduled(): string[] {
+function scheduled(crontab = repo('docker/cron/crontab') + '\n' + repo('docker/cron/discord.crontab')): string[] {
     const line = /^[^#\n]*?-X\s+(GET|POST)\b[^\n]*?\/api\/v2\/(cron|internal)\/([a-z0-9-]+)/gm;
-    return [...repo('docker/cron/crontab').matchAll(line)]
+    return [...crontab.matchAll(line)]
         .map(([, method, group, name]) => `${method} /${group}/${name}`);
 }
+
+/** Just the cron route names, which are the ones that are supposed to be jobs. */
+function cronRoutes(): string[] {
+    return [...repo(ROUTE_FILES.cron).matchAll(/^\s*router\.(?:get|post)\('\/([a-z0-9-]+)'/gm)].map(([, name]) => name);
+}
+
+/** The cron job names the schedule actually reaches. */
+function scheduledCronNames(): Set<string> {
+    return new Set(scheduled().filter((j) => j.startsWith('GET /cron/') || j.startsWith('POST /cron/'))
+        .map((j) => j.slice(j.lastIndexOf('/') + 1)));
+}
+
+/**
+ * Cron routes that deliberately have no schedule, each with the reason it is run by hand.
+ *
+ * Everything else in `cron.route.ts` must be scheduled. A job with a route and no schedule is
+ * one that exists only in the reader's head, and it fails in the quietest way there is: nothing
+ * runs, nothing errors, and the route's own comment goes on describing a cadence that is not
+ * real. `hotel-booking-sweep` — the only job that looks for a supplier reservation we have not
+ * been paid for — was in that state from the cutover until 2026-12-10, while the golf and flight
+ * sweeps written beside it ran every five and ten minutes. It cost six days of silence on a
+ * confirmed booking whose authorisation was hours from expiring.
+ *
+ * Scoped to `/cron` on purpose. `internal` is a request surface the schedule happens to use, so
+ * most of its routes are not jobs at all and requiring them here would mean listing the API.
+ */
+const RUN_BY_HAND = new Set([
+    // Expensive and batched: run against a chosen slice after new content lands, not on a clock.
+    'geocode-hotels',
+]);
 
 /** `POST /internal/auto-recover`, as the route tables declare it. */
 function routed(): string[] {
@@ -54,6 +84,12 @@ describe('the cron schedule and the cron routes agree', () => {
     it('schedules nothing that has no route — this is the 404 that went unnoticed for a year', () => {
         const have = new Set(routed());
         expect(scheduled().filter(j => !have.has(j))).toEqual([]);
+    });
+
+    it('runs only Discord delivery on the brand-specific worker and schedules it once on the full worker', () => {
+        const delivery = 'POST /cron/discord-deliveries';
+        expect(scheduled(repo('docker/cron/discord.crontab'))).toEqual([delivery]);
+        expect(scheduled().filter(job => job === delivery)).toEqual([delivery]);
     });
 
     it('covers both routers, so neither can drift unwatched', () => {
@@ -78,13 +114,36 @@ describe('the cron schedule and the cron routes agree', () => {
     });
 
     /**
-     * Not the reverse of the rule above. A route with no schedule is legitimate — several here
-     * are run by hand, and `etg-dump-sync` took a manual full run before it was ever scheduled.
-     * Listed rather than asserted so that the set is visible when it changes.
+     * The reverse of the rule above, which this file used to decline to check. It is a real
+     * rule — it just needs the exceptions named rather than assumed, which `RUN_BY_HAND` does.
+     *
+     * What stood here before was `expect(Array.isArray(...)).toBe(true)`: it could not fail, and
+     * it printed nothing, so the set it claimed to report was never visible to anybody. An
+     * unscheduled `hotel-booking-sweep` passed it every run for the life of the file.
      */
-    it('reports routes that nothing schedules, without failing on them', () => {
-        const have = new Set(scheduled());
-        expect(Array.isArray(routed().filter(j => !have.has(j)))).toBe(true);
+    it('schedules every cron route that is not explicitly run by hand', () => {
+        const have = scheduledCronNames();
+        expect(cronRoutes().filter((n) => !have.has(n) && !RUN_BY_HAND.has(n))).toEqual([]);
+    });
+
+    it('keeps RUN_BY_HAND honest, so a job cannot be excused and scheduled at once', () => {
+        const have = scheduledCronNames();
+        expect([...RUN_BY_HAND].filter((n) => have.has(n))).toEqual([]);
+        // An entry for a route that no longer exists excuses nothing and hides the next one.
+        const routes = new Set(cronRoutes());
+        expect([...RUN_BY_HAND].filter((n) => !routes.has(n))).toEqual([]);
+    });
+
+    /**
+     * Pinned by name as well as by the rule above. This is the job whose absence cost CG-EK8YNF
+     * six days: it is the only one that reports a NEEDS_REVIEW booking, where the supplier holds
+     * a room and the guest's authorisation is still uncaptured.
+     */
+    it('schedules the hotel booking sweep, beside the flight and golf sweeps', () => {
+        const have = scheduledCronNames();
+        for (const job of ['hotel-booking-sweep', 'flight-booking-sweep', 'golf-booking-sweep']) {
+            expect(have, `${job} is not scheduled`).toContain(job);
+        }
     });
 });
 

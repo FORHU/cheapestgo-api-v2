@@ -1104,7 +1104,22 @@ export class HotelsService {
         const tgxPrice = booking.price?.gross || booking.price?.net || 0; // supplier cost
 
         // Price change guard (>5%)
-        if (params.quotedPrice && params.quotedPrice > 0 && tgxPrice > 0) {
+        //
+        // Only when both sides are the same currency, or it compares nothing. `quotedPrice` is
+        // the browser's placeholder total in the Charge Currency; `tgxPrice` is the supplier's
+        // own figure in the Supplier Currency, and those are routinely different (ADR-0021).
+        // On 2026-12-03 a ₱20,014 room booked against a $375.07 quote cleared the 5% threshold
+        // on the unit mismatch alone — the supplier price had not moved — and stranded a
+        // confirmed reservation at NEEDS_REVIEW with $313.19 left uncaptured. app-v2's
+        // `checkoutExpectedTotal` already declines the same comparison for the same reason;
+        // this is that rule on the server, where it binds.
+        //
+        // ponytail: the honest check is prebook supplier price vs book supplier price, both in
+        // the Supplier Currency, which needs the prebook figure carried through to confirm.
+        const supplierCurrency = (booking.price?.currency ?? '').toUpperCase();
+        const chargeCurrency   = (pi.currency ?? '').toUpperCase();
+        const comparable       = supplierCurrency !== '' && supplierCurrency === chargeCurrency;
+        if (comparable && params.quotedPrice && params.quotedPrice > 0 && tgxPrice > 0) {
             if (tgxPrice > params.quotedPrice * 1.05) {
                 console.warn(`[confirm] Price increased beyond threshold: quoted=${params.quotedPrice} booked=${tgxPrice}`);
                 // The supplier has already booked, so this is not a clean "no": it needs a person.
@@ -1181,6 +1196,7 @@ export class HotelsService {
             bookingRow = await prisma.bookings.create({
                 data: {
                     booking_id:        bookingId,
+                    source_brand:      canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
                     user_id:           params.userId,
                     property_name:     params.propertyName || '',
                     property_image:    params.propertyImage ?? null,
@@ -1231,7 +1247,6 @@ export class HotelsService {
                     fx_rate:        fx.fx_rate,
                     fx_captured_at: fx.fx_captured_at,
                     fx_source:      fx.fx_source,
-                    source_brand:   process.env.BRAND_NAME ?? 'CheapestGo',
                 },
             });
         } catch (fxErr) {

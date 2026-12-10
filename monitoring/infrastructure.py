@@ -74,12 +74,13 @@ def collect():
         measure('docker_collection_up', 0)
 
     started = time.monotonic()
+    environment = os.getenv('MONITOR_ENVIRONMENT', 'unknown')
     try:
         connections = command(['psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', '-c', 'SELECT count(*) FROM pg_catalog.pg_stat_activity'], timeout=3)
         measure('database_connections', int(connections.strip()))
-        measure('database_available', 1)
+        measure('database_available', 1, environment=environment)
     except (OSError, ValueError, subprocess.SubprocessError):
-        measure('database_available', 0)
+        measure('database_available', 0, environment=environment)
     measure('database_probe_seconds', time.monotonic()-started)
     return list(metrics.values())
 

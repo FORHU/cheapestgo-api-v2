@@ -16,7 +16,7 @@ services:
     cpus: 0.5
     mem_limit: 224m
     command: [--config=/etc/otelcol.yaml]
-    ports: ["127.0.0.1:${OTLP_PORT:-14318}:4318"]
+    ports: ["${MONITOR_LISTEN_IP:-127.0.0.1}:${OTLP_PORT:-14318}:4318"]
     networks: [operator, monitor, ingest]
     volumes:
       - ./config/collector.yml:/etc/otelcol.yaml:ro
@@ -29,6 +29,7 @@ services:
     command: [--config.file=/etc/prometheus/config.yml, --web.config.file=/etc/prometheus/tls.yml, --storage.tsdb.path=/prometheus, --web.enable-otlp-receiver, --enable-feature=exemplar-storage, "--storage.tsdb.retention.time=${METRIC_RETENTION:-14d}"]
     tmpfs: ["/prometheus:size=256m,uid=65534,gid=65534"]
     volumes:
+      - ./rules:/etc/prometheus/rules:ro
       - ./config/prometheus.yml:/etc/prometheus/config.yml:ro
       - ./config/web-tls.yml:/etc/prometheus/tls.yml:ro
       - ${MONITOR_KEYS}/prometheus:/tls:ro
@@ -65,6 +66,20 @@ services:
       - ./config/alertmanager.yml:/etc/alertmanager/config.yml:ro
       - ./config/web-tls.yml:/etc/alertmanager/tls.yml:ro
       - ${MONITOR_KEYS}/alertmanager:/tls:ro
+  monitoring-reader:
+    <<: *common
+    image: nginx:1.28.0-alpine
+    user: '101:101'
+    entrypoint: [nginx, -g, 'daemon off;']
+    depends_on: [prometheus, loki, tempo, alertmanager]
+    networks: [operator, monitor, ingest]
+    ports: ["${MONITOR_LISTEN_IP:-127.0.0.1}:${QUERY_PORT:-18443}:8443"]
+    cpus: 0.25
+    mem_limit: 32m
+    tmpfs: ['/tmp:size=8m,mode=1777']
+    volumes:
+      - ./config/reader.conf:/etc/nginx/nginx.conf:ro
+      - ${MONITOR_KEYS}/monitoring-reader:/tls:ro
   grafana:
     <<: *common
     networks: [operator, monitor]

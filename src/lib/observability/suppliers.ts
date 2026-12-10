@@ -1,4 +1,4 @@
-﻿import { randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 
 export type Provider = 'travelgatex' | 'etg' | 'duffel' | 'mystifly' | 'stripe' | 'resend' | 'smtp' | 'mapbox';
@@ -12,7 +12,7 @@ export const supplierEvents = channel('cheapestgo.supplier');
 const knownCodes = new Set(['ALL_PROCESSES_FAILED', 'WRONG_FIELD', 'NO_RESULTS', 'ACCESS_ERROR', 'VALIDATION_ERROR',
     'offer_no_longer_available', 'invalid_request', 'rate_limit', 'card_declined', 'payment_intent_unexpected_state',
     'insufficient_balance', 'validation_error', 'invalid_api_key', 'rate_limit_exceeded', 'missing_required_field', 'application_error', 'invalid', 'timeout', '104', '204']);
-function codeOf(code: unknown) {
+export function codeOf(code: unknown) {
     if (typeof code !== 'string' && typeof code !== 'number') return undefined;
     return knownCodes.has(String(code)) || /^\d{3}$/.test(String(code)) ? String(code) : 'other';
 }
@@ -88,12 +88,17 @@ export async function supplierJson(res: Response): Promise<any> {
 }
 
 const providers: Provider[] = ['travelgatex','etg','duffel','mystifly','stripe','resend','smtp','mapbox'];
-const history = new Map<Provider, { success?: number; failure?: number }>();
+const history = new Map<Provider, { success?: number; failure?: number; failures?: number }>();
 supplierEvents.subscribe(value => {
     const event = value as SupplierEvent;
     const record = history.get(event.provider) ?? {};
     if (event.business === 'success') record.success = Date.now() / 1000;
     if (event.business === 'failed' || event.business === 'timeout') record.failure = Date.now() / 1000;
+    // A failed HTTP response has both an attempt and a decoded result. Count it once.
+    if ((event.business === 'failed' || event.business === 'timeout') &&
+        (event.phase === 'attempt' || (event.phase === 'result' && (event.status ?? 0) < 400))) {
+        record.failures = (record.failures ?? 0) + 1;
+    }
     history.set(event.provider, record);
 });
 export function supplierEvidence() {

@@ -1,3 +1,4 @@
+import { canonicalBrandName } from '@/lib/brand';
 import { databaseReady } from '@/lib/observability/readiness';
 import { mount } from '@/lib/observability/request';
 import { Router } from 'express';
@@ -27,13 +28,15 @@ import googleRoutes        from './google.route';
 import emailRoutes         from './email.route';
 import golfRoutes          from './golf.route';
 import adminGolfRoutes     from './admin-golf.route';
+import monitoringRoutes from './admin-monitoring.route';
 import adminAuditRoutes    from './admin-audit.route';
 import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './staff-invitations.route';
 
 const router: Router = Router();
 
 router.get('/health', (_req, res) => {
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+    const brand = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
+    res.set('Cache-Control', 'no-store').json({ status: 'ok', brand, timestamp: new Date().toISOString() });
 });
 
 router.get('/health/ready', async (_req, res) => {
@@ -66,6 +69,7 @@ mount(router, '/golf',           golfRoutes);
 // itself — see admin-support.route.ts and admin-audit.route.ts.
 //
 // Anything added here goes ABOVE `/admin`, and `admin.mount.order.test.ts` is what says so.
+mount(router, '/admin/monitoring', monitoringRoutes);
 mount(router, '/admin/golf',              adminGolfRoutes);
 mount(router, '/admin/support',           adminSupportRoutes);
 mount(router, '/admin/audit-logs',        adminAuditRoutes);

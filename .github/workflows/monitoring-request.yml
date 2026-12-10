@@ -1,15 +1,20 @@
 name: Monitoring request
 on:
   push:
-    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/lib/monitoring/**', 'src/routes/admin-monitoring.route.ts', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
   pull_request:
-    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/lib/monitoring/**', 'src/routes/admin-monitoring.route.ts', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
 jobs:
   request:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Verify Discord transitions and monitoring rules
+        run: |
+          python3 -B -m unittest discover -s monitoring -p test_discord_incidents.py
+          docker run --rm --entrypoint /bin/promtool -v "$PWD/monitoring:/cfg:ro" -w /cfg prom/prometheus:v3.5.0 test rules discord-rules-test.yml
+          docker run --rm --entrypoint /bin/amtool -v "$PWD/monitoring/config:/cfg:ro" prom/alertmanager:v0.28.1 check-config /cfg/alertmanager-discord.yml
       - name: Build deployable API image
         run: docker build -t cg-monitor-test-api:local .
       - name: Bring up stack and verify production route
