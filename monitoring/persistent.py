@@ -30,6 +30,9 @@ def check(root):
         devicespec = path.stat().st_dev
         if devicespec in devices or not source.startswith('/dev/') or '[' in source:
             raise ValueError(f'{path} requires a unique block device')
+        payload = path/'data'
+        if not payload.is_dir() or payload.is_symlink() or payload.stat().st_dev != devicespec:
+            raise ValueError(f'{payload} must exist on the encrypted mount')
         devices.add(devicespec)
         trees = json.loads(output('lsblk', '-sJ', '-o', 'NAME,TYPE', source))['blockdevices']
         if not trees or not all(encrypted_tree(tree) for tree in trees):
