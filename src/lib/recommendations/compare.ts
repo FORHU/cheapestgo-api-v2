@@ -6,8 +6,8 @@ import type { Candidate, CompareKind, RankPrice } from '@/lib/recommendations/ty
  */
 export const BRAND_ORDER: readonly string[] = ['Traveloka', 'Booking.com', 'Trip.com'];
 
-/** The most rows and links one answer carries: our cheapest fare and up to four Aviasales fares fit. */
-export const MAX_OFFERS = 5;
+/** The most rows and links one answer carries: our cheapest fare and Aviasales' MAX_FARES (aviasales.ts). */
+export const MAX_OFFERS = 11;
 export const MAX_COMPARE = 4;
 
 export type RankedOffer = { candidate: Candidate; rankPrice: RankPrice };

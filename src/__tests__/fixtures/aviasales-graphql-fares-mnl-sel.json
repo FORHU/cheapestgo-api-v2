@@ -1,0 +1,42 @@
+{
+  "data": {
+    "fares": [
+      {
+        "value": 190, "currency": "usd", "main_airline": "5J", "number_of_changes": 0,
+        "departure_at": "2027-01-10T00:35:00+08:00", "return_at": "2027-01-17T07:00:00+09:00",
+        "ticket_link": "/MNL1001SEL17011?t=5J17999_other_agency&expected_price=190",
+        "segments": [
+          { "departure_at": "2027-01-10T00:35:00+08:00", "arrival_at": "2027-01-10T05:50:00+09:00", "flight_legs": [{ "flight_number": "188" }] },
+          { "departure_at": "2027-01-17T07:00:00+09:00", "arrival_at": "2027-01-17T10:15:00+08:00", "flight_legs": [{ "flight_number": "189" }] }
+        ]
+      },
+      {
+        "value": 182, "currency": "usd", "main_airline": "5J", "number_of_changes": 0,
+        "departure_at": "2027-01-10T00:35:00+08:00", "return_at": "2027-01-17T07:00:00+09:00",
+        "ticket_link": "/MNL1001SEL17011?t=5J17999&expected_price=182",
+        "segments": [
+          { "departure_at": "2027-01-10T00:35:00+08:00", "arrival_at": "2027-01-10T05:50:00+09:00", "flight_legs": [{ "flight_number": "188" }] },
+          { "departure_at": "2027-01-17T07:00:00+09:00", "arrival_at": "2027-01-17T10:15:00+08:00", "flight_legs": [{ "flight_number": "189" }] }
+        ]
+      },
+      {
+        "value": 214, "currency": "usd", "main_airline": "7C", "number_of_changes": 0,
+        "departure_at": "2027-01-10T01:10:00+08:00", "return_at": "2027-01-17T20:15:00+09:00",
+        "ticket_link": "/MNL1001SEL17011?t=7C17999&expected_price=214",
+        "segments": [
+          { "departure_at": "2027-01-10T01:10:00+08:00", "arrival_at": "2027-01-10T06:20:00+09:00", "flight_legs": [{ "flight_number": "2302" }] },
+          { "departure_at": "2027-01-17T20:15:00+09:00", "arrival_at": "2027-01-17T23:25:00+08:00", "flight_legs": [{ "flight_number": "2301" }] }
+        ]
+      },
+      {
+        "value": 260, "currency": "usd", "main_airline": "KE", "number_of_changes": 1,
+        "departure_at": "2027-01-10T23:35:00+08:00", "return_at": "2027-01-17T18:40:00+09:00",
+        "ticket_link": "/MNL1001SEL17011?t=KE17999&expected_price=260",
+        "segments": [
+          { "departure_at": "2027-01-10T23:35:00+08:00", "arrival_at": "2027-01-11T07:25:00+09:00", "flight_legs": [{ "flight_number": "623" }, { "flight_number": "1101" }] },
+          { "departure_at": "2027-01-17T18:40:00+09:00", "arrival_at": "2027-01-17T21:50:00+08:00", "flight_legs": [{ "flight_number": "624" }] }
+        ]
+      }
+    ]
+  }
+}

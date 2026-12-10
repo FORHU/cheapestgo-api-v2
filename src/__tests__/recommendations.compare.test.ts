@@ -119,7 +119,7 @@ describe('rankOffers', () => {
     });
 
     it('keeps at most MAX_OFFERS rows and MAX_COMPARE links', () => {
-        const fares = Array.from({ length: 8 }, (_, i) => fare(`a${i}`, 100 + i, `Brand ${i}`));
+        const fares = Array.from({ length: MAX_OFFERS + 3 }, (_, i) => fare(`a${i}`, 100 + i, `Brand ${i}`));
         const links = Array.from({ length: 8 }, (_, i) => link(`l${i}`, `Other ${i}`, 'flight'));
         const { offers, compare } = rankOffers([...fares, ...links], 'flight', 1);
         expect(offers).toHaveLength(MAX_OFFERS);
