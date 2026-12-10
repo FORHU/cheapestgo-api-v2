@@ -1,0 +1,23 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        tls: {cert_file: /tls/cert.pem, key_file: /tls/key.pem, client_ca_file: /tls/ca.pem}
+processors:
+  memory_limiter: {check_interval: 1s, limit_mib: 155, spike_limit_mib: 32}
+exporters:
+  otlphttp/prometheus:
+    metrics_endpoint: https://prometheus:9090/api/v1/otlp/v1/metrics
+    tls: &tls {ca_file: /tls/ca.pem, cert_file: /tls/cert.pem, key_file: /tls/key.pem}
+  otlphttp/loki:
+    logs_endpoint: https://loki:3100/otlp/v1/logs
+    tls: *tls
+  otlphttp/tempo:
+    traces_endpoint: https://tempo:4318/v1/traces
+    tls: *tls
+service:
+  pipelines:
+    metrics: {receivers: [otlp], processors: [memory_limiter], exporters: [otlphttp/prometheus]}
+    logs: {receivers: [otlp], processors: [memory_limiter], exporters: [otlphttp/loki]}
+    traces: {receivers: [otlp], processors: [memory_limiter], exporters: [otlphttp/tempo]}

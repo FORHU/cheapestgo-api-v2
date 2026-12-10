@@ -1,0 +1,11 @@
+global: {scrape_interval: 15s}
+alerting:
+  alertmanagers:
+    - scheme: https
+      tls_config: &tls {ca_file: /tls/ca.pem, cert_file: /tls/cert.pem, key_file: /tls/key.pem}
+      static_configs: [{targets: ['alertmanager:9093']}]
+scrape_configs:
+  - job_name: prometheus
+    scheme: https
+    tls_config: *tls
+    static_configs: [{targets: ['prometheus:9090']}]
