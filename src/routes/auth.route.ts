@@ -1,3 +1,4 @@
+import { emitEvent } from '@/lib/observability/events';
 import { Router, Request, Response, NextFunction } from 'express';
 import { clampName } from '@/lib/users/names';
 import { fromNoReply } from '@/lib/brand';
@@ -318,8 +319,7 @@ router.get('/google/callback', async (req: Request, res: Response) => {
         });
 
         if (!tokenRes.ok) {
-            const body = await tokenRes.text();
-            console.error('[OAuth/google] Token exchange failed:', body);
+            emitEvent('ERROR', 'oauth.exchange_failed', { status: tokenRes.status });
             return failRedirect('oauth_failed');
         }
 
