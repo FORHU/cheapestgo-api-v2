@@ -1,0 +1,31 @@
+services:
+  alertmanager:
+    volumes:
+      - ./config/alertmanager-discord.yml:/etc/alertmanager/config.yml:ro
+    networks: [monitor, discord-internal]
+  discord-receiver:
+    image: python:3.13-alpine
+    command: [python, -B, -u, /app/discord_incidents.py, receive]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.15
+    mem_limit: 48m
+    pids_limit: 20
+    environment:
+      DISCORD_ENVIRONMENT: ${DISCORD_ENVIRONMENT:?set staging or production}
+    volumes:
+      - ./discord_incidents.py:/app/discord_incidents.py:ro
+      - discord-state:/state
+    secrets: [discord-cheapestgo, discord-airanggo, discord-role]
+    networks: [discord-internal, discord-egress]
+secrets:
+  discord-cheapestgo: {file: '${DISCORD_SECRET_DIR:?set DISCORD_SECRET_DIR}/cheapestgo'}
+  discord-airanggo: {file: '${DISCORD_SECRET_DIR}/airanggo'}
+  discord-role: {file: '${DISCORD_SECRET_DIR}/role'}
+networks:
+  discord-internal: {internal: true}
+  discord-egress: {}
+volumes:
+  discord-state: {}

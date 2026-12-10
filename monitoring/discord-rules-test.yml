@@ -1,0 +1,48 @@
+rule_files: [rules/discord.yml]
+evaluation_interval: 30s
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'cheapestgo_api_server_errors_total{brand="cheapestgo",environment="production"}'
+        values: '0+2x5 10+0x8'
+      - series: 'cheapestgo_provider_failures_total{brand="cheapestgo",environment="production",provider="duffel"}'
+        values: '0+1x5 5+0x8'
+      - series: 'cheapestgo_api_server_errors_total{brand="airanggo",environment="production"}'
+        values: '0+40x14'
+      - series: 'cheapestgo_provider_failures_total{brand="airanggo",environment="production",provider="duffel"}'
+        values: '0+1x5 5+0x8'
+      - series: 'cheapestgo_api_server_errors_total{brand="unknown",environment="production"}'
+        values: '0+40x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CheapestGoServerErrors
+        exp_alerts:
+          - exp_labels: {brand: cheapestgo, environment: production}
+          - exp_labels: {brand: airanggo, environment: production}
+      - eval_time: 5m
+        alertname: CheapestGoSupplierFailures
+        exp_alerts:
+          - exp_labels: {brand: cheapestgo, environment: production, provider: duffel}
+          - exp_labels: {brand: airanggo, environment: production, provider: duffel}
+      - eval_time: 13m
+        alertname: CheapestGoServerErrors
+        exp_alerts:
+          - exp_labels: {brand: airanggo, environment: production}
+      - eval_time: 13m
+        alertname: CheapestGoSupplierFailures
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'cheapestgo_database_available{environment="production"}'
+        values: '1 0 0 0 1 1'
+      - series: 'cheapestgo_api_server_errors_total{brand="cheapestgo",environment="production"}'
+        values: '0+5x5'
+      - series: 'cheapestgo_api_server_errors_total{brand="airanggo",environment="production"}'
+        values: '0+5x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CheapestGoServerErrors
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CheapestGoServerErrors
+        exp_alerts: []

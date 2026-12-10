@@ -10,6 +10,7 @@ services:
     volumes: ['${MONITOR_KEYS:?set MONITOR_KEYS}/api:/run/monitoring:ro']
     environment:
       NODE_ENV: test
+      BRAND_NAME: AirangGo
       CRON_SECRET: local-cron-fixture
       DATABASE_URL: postgresql://postgres:local-only@db/postgres
       JWT_SECRET: ci-stub-not-a-secret

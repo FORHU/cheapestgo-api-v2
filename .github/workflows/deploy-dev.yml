@@ -499,8 +499,15 @@ jobs:
         env:
           REGISTRY: ${{ steps.tag.outputs.registry }}
           TAG: ${{ steps.tag.outputs.tag }}
+          MONITOR_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT }}
+          MONITOR_CERTS: ${{ vars.TELEMETRY_CERT_HOST_DIR }}
         run: |
           set -euo pipefail
+          # The collector may live on a separate host. Mount only this API's client identity.
+          # Validate values before interpolating options into the remote SSM shell command.
+          monitor_certs="${MONITOR_CERTS:-/srv/cheapestgo-monitoring/keys/api}"
+          [[ "$monitor_certs" =~ ^/[a-zA-Z0-9_./-]+$ && "$monitor_certs" != *..* ]] || { echo 'Invalid monitoring client certificate directory'; exit 1; }
+          [[ -z "$MONITOR_ENDPOINT" || "$MONITOR_ENDPOINT" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]] || { echo 'Invalid monitoring endpoint'; exit 1; }
           IMAGE="${REGISTRY}/${{ env.ECR_REPOSITORY }}:${TAG}"
           CRON_IMAGE="${REGISTRY}/${{ env.ECR_REPOSITORY }}:cron-${TAG}"
 
@@ -579,7 +586,7 @@ jobs:
             "LOGDIR=\$(dirname ${{ steps.cfg.outputs.merged_env }})/logs; mkdir -p \$LOGDIR; docker inspect ${{ steps.cfg.outputs.container }} >/dev/null 2>&1 && docker logs ${{ steps.cfg.outputs.container }} > \$LOGDIR/${{ steps.cfg.outputs.container }}-\$(date -u +%Y%m%dT%H%M%SZ).log 2>&1; find \$LOGDIR -name '*.log' -mtime +30 -delete 2>/dev/null; true"
             # The stack can live on another host. A remote origin only needs the mounted API
             # identity. Local Compose service names additionally require the ingest network.
-            "MONITOR_ARGS=; MONITOR_LOCAL=; if grep -Eq '^(TELEMETRY_ENDPOINT|MONITORING_QUERY_ORIGIN)=https://' ${{ steps.cfg.outputs.merged_env }}; then test -s /srv/cheapestgo-monitoring/keys/api/cert.pem && test -s /srv/cheapestgo-monitoring/keys/api/key.pem && test -s /srv/cheapestgo-monitoring/keys/api/ca.pem || exit 1; MONITOR_ARGS='--group-add 19091 --mount type=bind,source=/srv/cheapestgo-monitoring/keys/api,target=/run/monitoring,readonly'; fi"
+            "MONITOR_ARGS=; MONITOR_LOCAL=; if grep -Eq '^(TELEMETRY_ENDPOINT|MONITORING_QUERY_ORIGIN)=https://' ${{ steps.cfg.outputs.merged_env }}; then test -s $monitor_certs/cert.pem && test -s $monitor_certs/key.pem && test -s $monitor_certs/ca.pem || exit 1; MONITOR_ARGS='--group-add 19091 --mount type=bind,source=$monitor_certs,target=/run/monitoring,readonly -e TELEMETRY_CERT_DIR=/run/monitoring'; fi"
             "if grep -Eq '^TELEMETRY_ENDPOINT=https://collector:4318/?$|^MONITORING_QUERY_ORIGIN=https://monitoring-reader:8443/?$' ${{ steps.cfg.outputs.merged_env }}; then docker network inspect cheapestgo-monitoring_ingest >/dev/null || exit 1; MONITOR_LOCAL=true; fi"
             "docker rm -f ${{ steps.cfg.outputs.container }} 2>/dev/null || true"
             "docker run -d \$MONITOR_ARGS --name ${{ steps.cfg.outputs.container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -p 127.0.0.1:${{ steps.cfg.outputs.host_port }}:${{ env.APP_PORT }} ${IMAGE}"

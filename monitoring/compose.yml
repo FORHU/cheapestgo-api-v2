@@ -29,6 +29,7 @@ services:
     command: [--config.file=/etc/prometheus/config.yml, --web.config.file=/etc/prometheus/tls.yml, --storage.tsdb.path=/prometheus, --web.enable-otlp-receiver, --enable-feature=exemplar-storage, "--storage.tsdb.retention.time=${METRIC_RETENTION:-14d}"]
     tmpfs: ["/prometheus:size=256m,uid=65534,gid=65534"]
     volumes:
+      - ./rules:/etc/prometheus/rules:ro
       - ./config/prometheus.yml:/etc/prometheus/config.yml:ro
       - ./config/web-tls.yml:/etc/prometheus/tls.yml:ro
       - ${MONITOR_KEYS}/prometheus:/tls:ro

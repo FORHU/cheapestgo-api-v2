@@ -47,7 +47,8 @@ def main():
               data=json.dumps({'nested': [{'password': marker}]}).encode(), headers={'Authorization': 'Bearer '+marker,
               'Cookie': 'probe='+marker, 'X-Request-ID': marker, 'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=10) as response:
-        assert json.load(response)['status'] == 'ok'
+        health = json.load(response)
+        assert (health['status'], health['brand']) == ('ok', 'AirangGo')
         request_id = response.headers['X-Request-ID']
     assert request_id and marker not in request_id
     assert query('/api/dashboards/uid/cheapestgo-api')['dashboard']['panels']
@@ -111,6 +112,10 @@ def main():
             query='{service_name="cheapestgo-api"} |= "error.group" | error_operation="/api/v2/hotels/search" | error_count="2"')
         return result['data']['result']
 
+    # Verify the metric names and tenant labels actually stored by the OTLP receiver.
+    for expression in ['cheapestgo_api_server_errors_total{brand="airanggo",environment="test"}',
+                       'cheapestgo_provider_failures_total{brand="airanggo",environment="test",provider="duffel"}']:
+        assert eventually(lambda: query(base+'prometheus/api/v1/query', query=expression)['data']['result'])
     grouped = eventually(grouped_error)
     assert marker not in json.dumps(grouped)
     # Format the full record, including structured metadata, for the marker check.

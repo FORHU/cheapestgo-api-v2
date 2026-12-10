@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Agent, request } from 'node:https';
 import { join } from 'node:path';
+import { canonicalBrandName } from '../brand';
 import type { SafeEvent } from './events';
 import { operationalEvents } from './events';
 
@@ -33,6 +34,7 @@ class Exporter {
     private busy = false;
     private latest?: RequestContext;
     private timer: NodeJS.Timeout;
+    private serverErrors = 0;
     private transport: Agent;
 
     constructor(private endpoint: URL, directory: string) {
@@ -60,6 +62,7 @@ class Exporter {
     }
 
     completed(context: RequestContext, status: number, durationMs: number): void {
+        if (status >= 500 && status < 600 && context.route !== '/api/v2/health/ready') this.serverErrors++;
         const health = context.route === '/api/v2/health' && context.method === 'GET' && status === 200;
         if (health) { this.count++; this.latest = context; }
         const labels = [attr('http.route', context.route), attr('http.request.method', context.method),
@@ -129,6 +132,13 @@ class Exporter {
             metrics.push(sum('cheapestgo_http_duration_ms', routes.map(r => ({ startTimeUnixNano: this.started, timeUnixNano,
                 asDouble: r.duration, attributes: r.attributes }))));
             const evidence = supplierEvidence();
+            // Initialize each counter at zero, including on a quiet service. Both production brands
+            // can export to the same collector, so the alert must carry its own tenant label.
+            const deployment = [attr('brand', canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME).toLowerCase()),
+                attr('environment', environment)];
+            metrics.push(sum('cheapestgo_api_server_errors', [{ ...point(this.serverErrors), attributes: deployment }]));
+            metrics.push(sum('cheapestgo_provider_failures', evidence.map(e => ({ ...point(e.failures ?? 0),
+                attributes: [...deployment, attr('provider', e.provider)] }))));
             const metricData = [...metrics as RecordData[], { name: 'cheapestgo_supplier_evidence_seconds', gauge: {
                 dataPoints: evidence.flatMap(e => (['success', 'failure'] as const).map(outcome => ({
                     timeUnixNano, asDouble: e[outcome] ?? 0, attributes: [attr('provider', e.provider), attr('outcome', outcome)],
@@ -138,7 +148,7 @@ class Exporter {
                 ...['rakuten', 'mystifly_search'].map(provider => ({ timeUnixNano, asInt: '0', attributes: [attr('provider', provider)] })),
             ] } }];
             await Promise.all([
-                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: metricData }] }] }, 6 + 3 * evidence.length + 2 * routes.length),
+                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: metricData }] }] }, 7 + 4 * evidence.length + 2 * routes.length),
                 ...(logs.length ? [this.post('logs', { resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords: logs }] }] }, logs.length)] : []),
                 ...(spans.length ? [this.post('traces', { resourceSpans: [{ resource, scopeSpans: [{ scope, spans }] }] }, spans.length)] : []),
             ]);
