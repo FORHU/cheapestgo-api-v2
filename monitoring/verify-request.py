@@ -72,6 +72,18 @@ def main():
     span = eventually(trace)
     assert request_id in json.dumps(span) and marker not in json.dumps(span)
 
+    client = urllib.request.Request(api+'/api/v2/client-events', method='POST',
+        data=json.dumps({'surface': 'staff', 'kind': 'rejection', 'requestId': request_id}).encode(),
+        headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(client, timeout=5) as response:
+        assert response.status == 204
+
+    def linked_client_event():
+        return query(base+'loki/loki/api/v1/query_range', start=str(start*10**9),
+            query='{service_name="cheapestgo-api"} |= "client.error" | client_request_id="'+request_id+'"')['data']['result']
+
+    assert eventually(linked_client_event)
+
     metric = 'cheapestgo_health_requests_total'
 
     def exemplar():

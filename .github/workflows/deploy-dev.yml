@@ -368,6 +368,7 @@ jobs:
           # PORT must match APP_PORT above and the Dockerfile's EXPOSE, or Caddy
           # proxies to a port nothing listens on.
           printf 'NODE_ENV=production\n'                   > env.tmp
+          printf 'DEPLOY_ENV=%s\n' "${{ startsWith(inputs.environment, 'production') && 'production' || 'staging' }}" >> env.tmp
           printf 'PORT=%s\n' '${{ env.APP_PORT }}'        >> env.tmp
           printf 'AWS_REGION=%s\n' '${{ env.AWS_REGION }}' >> env.tmp
 

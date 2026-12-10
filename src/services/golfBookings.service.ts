@@ -425,10 +425,14 @@ export class GolfBookingsService {
         try {
             await this.payments.capture(booking.paymentIntentId, `golf-capture-${booking.id}`);
         } catch (err) {
+            workflowStep('payment', 'failed', booking.paymentIntentId);
             throw new AppError(502, (err as Error)?.message || 'The payment could not be captured.', 'CAPTURE_FAILED');
         }
         const confirmed = await this.repo.markConfirmed(booking.id, now);
-        if (confirmed) await this.tell(() => this.email('confirmed', confirmed));
+        if (confirmed) {
+            workflowStep('confirmation', 'succeeded', booking.paymentIntentId);
+            await this.tell(() => this.email('confirmed', confirmed));
+        }
         return confirmed ?? booking;
     }
 
