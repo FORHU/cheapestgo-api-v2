@@ -4,7 +4,7 @@ import { channel } from 'node:diagnostics_channel';
 import type { RequestHandler, Router } from 'express';
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-export interface RequestContext { requestId: string; traceId: string; spanId: string; start: string; route: string; method: string; workflowId?: string; paymentKey?: string }
+export interface RequestContext { requestId: string; traceId: string; spanId: string; start: string; route: string; method: string; errorCategory?: string; errorKind?: string; errorSite?: string; deliveryKey?: string; scheduled?: boolean; workflowId?: string; paymentKey?: string }
 export const requestContext = new AsyncLocalStorage<RequestContext>();
 export const completedRequests = channel('cheapestgo.request.completed');
 const children = new WeakMap<Router, { path: string; router: Router }[]>();

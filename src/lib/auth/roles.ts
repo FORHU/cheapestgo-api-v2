@@ -18,7 +18,7 @@
  */
 
 export const SUPPORT_DESK_ROLES = ['admin', 'support_agent', 'support_manager'] as const;
-export const STAFF_ROLES = [...SUPPORT_DESK_ROLES, 'finance_manager', 'operations_manager'] as const;
+export const STAFF_ROLES = [...SUPPORT_DESK_ROLES, 'finance_manager', 'operations_manager', 'monitoring_reader'] as const;
 export const ROLES = ['user', ...STAFF_ROLES] as const;
 
 export type Role = (typeof ROLES)[number];
@@ -44,5 +44,6 @@ export function roleLabel(role: Role | null | undefined): string {
     if (role === 'support_agent') return 'Support Agent';
     if (role === 'finance_manager') return 'Finance Manager';
     if (role === 'operations_manager') return 'Operations Manager';
+    if (role === 'monitoring_reader') return 'Monitoring Reader';
     return 'Standard User';
 }
