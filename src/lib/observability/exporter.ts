@@ -11,6 +11,8 @@ import { supplierEvents, supplierEvidence, type SupplierEvent } from './supplier
 
 import { startWorkflows } from './workflow';
 
+import { captureOperationalFailure, startErrorGroups } from './error-groups';
+
 const environment = ['production', 'staging', 'development', 'test'].find(e => e === (process.env.DEPLOY_ENV ?? process.env.NODE_ENV)) ?? 'unknown';
 const now = () => (BigInt(Date.now()) * 1_000_000n).toString();
 const attr = (key: string, text: string) => ({ key, value: { stringValue: text } });
@@ -42,7 +44,7 @@ class Exporter {
         this.timer.unref();
     }
 
-    dropLog() { this.dropped.logs++; }
+    dropLog(count = 1) { this.dropped.logs += count; }
 
     log(event: SafeEvent, context?: RequestContext, attributes: RecordData[] = []): void {
         if (this.logs.length >= 256) { this.dropped.logs++; return; }
@@ -144,10 +146,20 @@ export function configureMonitoring(): void {
     try {
         exporter = new Exporter(new URL(process.env.TELEMETRY_ENDPOINT), process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring');
         operationalEvents.subscribe(value => exporter?.log(value as SafeEvent, requestContext.getStore()));
-        startWorkflows(e => exporter?.log({ level: e.outcome === 'failed' ? 'ERROR' : 'INFO', name: 'booking.workflow' }, e.context,
-            [attr('workflow.stage', e.stage), attr('workflow.outcome', e.outcome)]), () => exporter?.dropLog());
+        const workflows = startWorkflows(e => {
+            if (e.outcome === 'failed') captureOperationalFailure(e.stage === 'payment' ? 'payment' : 'booking', e.stage, e.outcome, e.context);
+            exporter?.log({ level: e.outcome === 'failed' ? 'ERROR' : 'INFO', name: 'booking.workflow' }, e.context,
+            [attr('workflow.stage', e.stage), attr('workflow.outcome', e.outcome)]);
+        }, () => exporter?.dropLog());
+        startErrorGroups(workflows.sql, (g, count) => exporter?.log({ level: 'ERROR', name: 'error.group' }, g.context, [
+            attr('error.group', g.fingerprint), attr('error.category', g.category), attr('error.operation', g.operation),
+            attr('error.kind', g.kind), { key: 'error.count', value: { intValue: count } },
+        ]), n => exporter?.dropLog(n));
         supplierEvents.subscribe(value => {
             const e = value as SupplierEvent;
+            if ((e.business === 'failed' || e.business === 'timeout') && (e.phase === 'attempt' || (e.status ?? 0) < 400)) {
+                captureOperationalFailure(e.provider === 'stripe' ? 'payment' : 'supplier', `${e.provider}.${e.operation}`, e.code ?? e.business);
+            }
             exporter?.log({ level: e.business === 'failed' || e.business === 'timeout' ? 'WARN' : 'INFO',
                 name: `supplier.${e.phase}`, status: e.status }, requestContext.getStore(), [attr('provider', e.provider),
                 attr('operation', e.operation), attr('attempt.id', e.attemptId), attr('transport', e.transport), attr('business', e.business),

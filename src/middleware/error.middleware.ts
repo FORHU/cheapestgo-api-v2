@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
+import { captureException } from '@/lib/observability/error-groups';
 import { logger } from '@/lib/logger';
 
 export class AppError extends Error {
@@ -25,6 +26,9 @@ export function errorMiddleware(
     res: Response,
     _next: NextFunction,
 ) {
+    if (!(err instanceof AppError) || err.statusCode >= 500) {
+        if (!(err instanceof ZodError)) captureException(err);
+    }
     if (err instanceof ZodError) {
         return res.status(422).json({
             error: 'VALIDATION_ERROR',

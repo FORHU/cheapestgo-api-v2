@@ -54,7 +54,7 @@ export function startWorkflows(output: WorkflowOutput, dropped: () => void, data
         return found?.workflow_id;
     }, output, dropped);
     enqueue = queue.push;
-    return { drain: queue.drain, close: async () => {
+    return { sql, drain: queue.drain, close: async () => {
         if (enqueue === queue.push) enqueue = undefined;
         await queue.drain();
         await sql.end({ timeout: 2 });

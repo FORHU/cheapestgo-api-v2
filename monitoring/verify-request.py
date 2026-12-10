@@ -83,6 +83,29 @@ def main():
     assert series['data'] and marker not in json.dumps([sample, series])
     leaks = query(base+'loki/loki/api/v1/query_range', query='{service_name="cheapestgo-api"} |= "'+marker+'"', start=str(start*10**9))
     assert not leaks['data']['result']
+    # The existing JSON parser rejects both requests before a supplier is called. The
+    # parser exception retains the input locally; only a grouped, allowlisted event may leave.
+    for _ in range(2):
+        invalid = urllib.request.Request(api+'/api/v2/hotels/search?secret='+marker,
+            data=('{"password":"'+marker+'"').encode(), headers={'Content-Type': 'application/json'})
+        try:
+            urllib.request.urlopen(invalid, timeout=5)
+            raise AssertionError('Malformed JSON unexpectedly succeeded')
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 500
+
+    def grouped_error():
+        result = query(base+'loki/loki/api/v1/query_range', start=str(start*10**9),
+            query='{service_name="cheapestgo-api"} |= "error.group" | error_operation="/api/v2/hotels/search" | error_count="2"')
+        return result['data']['result']
+
+    grouped = eventually(grouped_error)
+    assert marker not in json.dumps(grouped)
+    # Format the full record, including structured metadata, for the marker check.
+    all_records = query(base+'loki/loki/api/v1/query_range', query='{service_name="cheapestgo-api"}',
+        start=str(start*10**9), limit=1000)
+    assert marker not in json.dumps(all_records)
+    print('Grafana verified the scrubbed parser exception, grouped twice')
     print(f'Grafana verified request {request_id}, trace {trace_id}, and its Prometheus exemplar')
 
 
