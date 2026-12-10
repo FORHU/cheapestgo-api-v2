@@ -1,0 +1,56 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
+import type { RequestHandler, Router } from 'express';
+
+export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export interface RequestContext { requestId: string; traceId: string; spanId: string; start: string; route: string; method: string }
+export const requestContext = new AsyncLocalStorage<RequestContext>();
+export const completedRequests = channel('cheapestgo.request.completed');
+const children = new WeakMap<Router, { path: string; router: Router }[]>();
+
+// Remember the literal mount at registration. Express baseUrl contains client values
+// and may already have been restored by the time an error response finishes.
+export function mount(parent: Router, path: string, router: Router) {
+    parent.use(path, router);
+    const mounts = children.get(parent) ?? [];
+    mounts.push({ path, router });
+    children.set(parent, mounts);
+}
+
+function templates(prefix: string, router: Router): { prefix: string; path: string; regexp: RegExp; methods: Record<string, boolean> }[] {
+    const routes = router.stack.flatMap(layer => {
+        const route = layer.route;
+        return typeof route?.path === 'string' ? [{ prefix, path: prefix + (route.path === '/' ? '' : route.path),
+            regexp: layer.regexp, methods: (route as typeof route & { methods: Record<string, boolean> }).methods }] : [];
+    });
+    for (const child of children.get(router) ?? []) routes.push(...templates(prefix + child.path, child.router));
+    return routes;
+}
+
+export function instrumentRequests(roots: [string, Router][]): RequestHandler {
+    const routes = roots.flatMap(([prefix, router]) => templates(prefix, router));
+    const methods = new Set(['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']);
+    return (req, res, next) => {
+        const path = req.path;
+        const lower = path.toLowerCase();
+        const method = methods.has(req.method) ? req.method : 'OTHER';
+        const route = routes.find(r => (r.methods[method.toLowerCase()] || (method === 'HEAD' && r.methods.get)) &&
+            (lower === r.prefix || lower.startsWith(r.prefix + '/')) && r.regexp.test(path.slice(r.prefix.length) || '/'));
+        const incoming = req.header('x-request-id');
+        const context: RequestContext = { requestId: incoming && uuid.test(incoming) ? incoming.toLowerCase() : randomUUID(),
+            traceId: randomBytes(16).toString('hex'), spanId: randomBytes(8).toString('hex'),
+            start: String(BigInt(Date.now()) * 1_000_000n), route: route?.path ?? 'unmatched', method };
+        const started = process.hrtime.bigint();
+        res.setHeader('X-Request-ID', context.requestId);
+        const finish = () => {
+            res.off('finish', finish);
+            res.off('close', finish);
+            completedRequests.publish({ context, status: res.writableFinished ? res.statusCode : 499,
+                durationMs: Number(process.hrtime.bigint() - started) / 1e6 });
+        };
+        res.once('finish', finish);
+        res.once('close', finish);
+        requestContext.run(context, next);
+    };
+}
