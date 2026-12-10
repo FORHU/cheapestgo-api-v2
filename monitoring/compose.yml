@@ -1,0 +1,89 @@
+name: cheapestgo-monitoring
+x-common: &common
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 160
+  group_add: ["19091"]
+  logging: {driver: json-file, options: {max-size: 2m, max-file: "2"}}
+  networks: [monitor]
+services:
+  collector:
+    <<: *common
+    image: otel/opentelemetry-collector-contrib:0.130.0
+    cpus: 0.5
+    mem_limit: 224m
+    command: [--config=/etc/otelcol.yaml]
+    ports: ["127.0.0.1:${OTLP_PORT:-14318}:4318"]
+    networks: [operator, monitor, ingest]
+    volumes:
+      - ./config/collector.yml:/etc/otelcol.yaml:ro
+      - ${MONITOR_KEYS:?set MONITOR_KEYS}/collector:/tls:ro
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v3.5.0
+    cpus: 0.75
+    mem_limit: 512m
+    command: [--config.file=/etc/prometheus/config.yml, --web.config.file=/etc/prometheus/tls.yml, --storage.tsdb.path=/prometheus, --web.enable-otlp-receiver, --enable-feature=exemplar-storage, --storage.tsdb.retention.time=14d]
+    tmpfs: ["/prometheus:size=256m,uid=65534,gid=65534"]
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/config.yml:ro
+      - ./config/web-tls.yml:/etc/prometheus/tls.yml:ro
+      - ${MONITOR_KEYS}/prometheus:/tls:ro
+  loki:
+    <<: *common
+    image: grafana/loki:3.5.3
+    cpus: 0.75
+    mem_limit: 512m
+    command: [-config.file=/etc/loki/config.yml, -config.expand-env=true]
+    tmpfs: ["/loki:size=256m,uid=10001,gid=10001"]
+    volumes:
+      - ./config/loki.yml:/etc/loki/config.yml:ro
+      - ${MONITOR_KEYS}/loki:/tls:ro
+  tempo:
+    <<: *common
+    image: grafana/tempo:2.8.1
+    cpus: 0.5
+    mem_limit: 384m
+    command: [-config.file=/etc/tempo.yml, -config.expand-env=true]
+    tmpfs: ["/var/tempo:size=192m,uid=10001,gid=10001"]
+    volumes:
+      - ./config/tempo.yml:/etc/tempo.yml:ro
+      - ${MONITOR_KEYS}/tempo:/tls:ro
+  alertmanager:
+    <<: *common
+    image: prom/alertmanager:v0.28.1
+    cpus: 0.25
+    mem_limit: 96m
+    command: [--config.file=/etc/alertmanager/config.yml, --web.config.file=/etc/alertmanager/tls.yml, --storage.path=/alertmanager, --cluster.listen-address=]
+    tmpfs: ["/alertmanager:size=16m,uid=65534,gid=65534"]
+    volumes:
+      - ./config/alertmanager.yml:/etc/alertmanager/config.yml:ro
+      - ./config/web-tls.yml:/etc/alertmanager/tls.yml:ro
+      - ${MONITOR_KEYS}/alertmanager:/tls:ro
+  grafana:
+    <<: *common
+    networks: [operator, monitor]
+    image: grafana/grafana:12.1.0
+    cpus: 0.5
+    mem_limit: 320m
+    ports: ["127.0.0.1:${GRAFANA_PORT:-13000}:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /tls/admin-password
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_PLUGINS_PREINSTALL_DISABLED: 'true'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_SERVER_PROTOCOL: https
+      GF_SERVER_CERT_FILE: /tls/cert.pem
+      GF_SERVER_CERT_KEY: /tls/key.pem
+    tmpfs: ["/var/lib/grafana:size=64m,uid=472,gid=0", "/tmp:size=16m"]
+    volumes:
+      - ${MONITOR_KEYS}/grafana:/tls:ro
+networks:
+  monitor: {internal: true}
+  ingest: {internal: true}
+  operator: {}
