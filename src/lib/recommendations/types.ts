@@ -44,8 +44,9 @@ const TripSchema = z.object({
         { message: 'returnDate must be on or after departDate', path: ['returnDate'] });
 
 /**
- * The body of POST /api/v2/recommendations. `ownResults` comes from the browser and is untrusted:
- * it is capped here, and every own pick links back to a CheapestGo page that prices it again.
+ * A trip and the page's own results, as the candidate builders read them. `ownResults` comes from
+ * the browser and is untrusted: it is capped here, and every own offer links back to a CheapestGo
+ * page that prices it again. `want` narrows the kinds the builders gather.
  */
 export const RecommendationsRequest = z.object({
     surface: z.enum(SURFACES),
@@ -69,8 +70,7 @@ export const RecommendationsRequest = z.object({
             departAt:        short,
         })).max(10).optional(),
     }).optional(),
-    want:  z.array(z.enum(PICK_KINDS)).min(1).optional(),
-    limit: z.number().int().min(1).max(6).default(4),
+    want: z.array(z.enum(PICK_KINDS)).min(1).optional(),
 });
 export type RecommendationsRequest = z.infer<typeof RecommendationsRequest>;
 export type Trip = RecommendationsRequest['trip'];
@@ -94,33 +94,31 @@ export type Facts = Record<string, string | number | boolean>;
 export type PickDeal = { endsOn: string | null; code: string | null; terms: string | null };
 
 /**
- * One option Grok may choose. For Travelpayouts partners, `target.url` is the unconverted partner
- * URL; for Partnerize and direct partners it is already the tracked link.
+ * One option a builder gathered. For Travelpayouts partners, `target.url` is the unconverted
+ * partner URL; for Partnerize and direct partners it is already the tracked link. `facts` were what
+ * Grok ranked on; nothing reads them now (spec, out of scope).
  */
 export type Candidate = {
     id:      string;
     kind:    PickKind;
     source:  Source;
-    network: Network | null;   // null for CheapestGo's own; never sent to Grok or to the browser
+    network: Network | null;   // null for CheapestGo's own; never sent to the browser
     title:   string;
     brand:   string | null;
     facts:   Facts;
     price:   Price | null;
     target:  Target;
-    deal?:   PickDeal;         // only on a deal; Grok sees `facts.deal` instead
+    deal?:   PickDeal;         // only on a deal
 };
 /** A candidate before the service numbers it. */
 export type CandidateDraft = Omit<Candidate, 'id'>;
 
-export type RankedId = { id: string; reason: string | null };
-export type Ranker = 'grok' | 'fallback' | 'disabled';
-
+/** A candidate as the browser sees it (toPick, recommendations.service.ts). */
 export type RecommendedPick = {
     kind:      PickKind;
     source:    Source;
     title:     string;
     brand:     string | null;
-    reason:    string | null;
     price:     Price | null;
     target:    Target;
     sponsored: boolean;
@@ -128,13 +126,9 @@ export type RecommendedPick = {
 };
 /**
  * Who the answer was for: the visitor's country as Cloudflare reported it (null without the header),
- * and the Traveloka campaign that country got (null when there is none). Not cached: two visitors
- * on the same campaign share a cached answer, and each sees their own country here.
+ * and the Traveloka campaign that country got (null when there is none).
  */
 export type RecommendationsMarket = { country: string | null; traveloka: TravelokaMarket | null };
-export type RecommendationsResponse = {
-    requestId: string; ranker: Ranker; picks: RecommendedPick[]; market: RecommendationsMarket;
-};
 
 export function wants(req: { want?: PickKind[] }, kind: PickKind): boolean {
     return !req.want || req.want.includes(kind);

@@ -1,5 +1,5 @@
 /**
- * Manual check of the Grokbot recommender. Needs the usual api-v2 .env (config validates on import).
+ * Manual check of the partner links behind the price comparison. Needs the usual api-v2 .env (config validates on import).
  *
  * Usage: npm run recommendations-smoke [-- <country>]
  *
@@ -27,10 +27,6 @@
  * 6. With the three Travelpayouts values set (a real call): converts a link for each Travelpayouts
  *    program, Aviasales included, and prints OK or FAIL. FAIL means the account has not joined that
  *    program: leave it out of TRAVELPAYOUTS_PROGRAMS, and name every OK one.
- * 7. With at least one partner program or deal set: runs one full recommendation, as a visitor
- *    from <country> if given (e.g. KR; none is a visitor with no country: the global campaign),
- *    and prints the answer. With XAI_API_KEY and XAI_MODEL set it is a real xAI call (a fraction of a cent);
- *    without them, the fallback ranking.
  */
 import 'dotenv/config';
 import { config } from '@/config';
@@ -42,7 +38,6 @@ import { travelpayoutsConfigured, travelpayoutsJoined } from '@/lib/recommendati
 import { travelokaCampaign, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import { BANNER_SLOTS, bannerFor } from '@/lib/recommendations/banners';
 import { RecommendationsRequest } from '@/lib/recommendations/types';
-import { recommend, recommenderEnabled } from '@/services/recommendations.service';
 import { redis } from '@/lib/redis';
 
 const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
@@ -170,15 +165,6 @@ async function main() {
             console.log(`   ${links.has(url) ? 'OK  ' : 'FAIL'}  ${brand} (${kind})${offered}`);
         }
     }
-
-    console.log('\n7) Full recommendation:');
-    if (!recommenderEnabled()) {
-        console.log('   SKIP: set at least one partner program (Travelpayouts, a TRAVELOKA_*CAMREF or COMFORTPASS_REFERRAL_URL) or a RECOMMENDATION_DEAL_ variable.');
-        return;
-    }
-    const country = process.argv[2];
-    console.log(`   as a visitor from ${country ?? 'nowhere known'}:`);
-    console.log(JSON.stringify(await recommend(SAMPLE, country), null, 2));
 }
 
 main()

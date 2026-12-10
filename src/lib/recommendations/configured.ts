@@ -1,12 +1,9 @@
 import { config } from '@/config';
 
 /**
- * Which optional parts of the recommender have their keys. Each part works without the others:
- * without Grok the picks come from the fixed fallback ranking; without Travelpayouts its catalogue
- * entries and Aviasales fares are left out instead of being tried and dropped.
+ * Whether Travelpayouts has its keys. Without them its catalogue entries and Aviasales fares are
+ * left out instead of being tried and dropped.
  */
-export const grokConfigured = (): boolean => Boolean(config.XAI_API_KEY && config.XAI_MODEL);
-
 export const travelpayoutsConfigured = (): boolean => Boolean(
     config.TRAVELPAYOUTS_API_TOKEN && config.TRAVELPAYOUTS_MARKER && config.TRAVELPAYOUTS_TRS,
 );

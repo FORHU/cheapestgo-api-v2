@@ -42,14 +42,9 @@ const schema = z.object({
     CHAT_WONDER_API_URL: z.string().default('https://chat-dev.forhu.ai'),
     CHAT_WONDER_API_KEY: z.string().optional(),
     CHAT_WONDER_MODEL: z.string().default('gpt-4o-mini'),
-    // Grokbot recommender (/api/v2/recommendations). It is on once at least one partner program
-    // below is set (all three Travelpayouts values, the Traveloka camref, or the ComfortPass link)
-    // or one RECOMMENDATION_DEAL_* variable parses (read below the schema: their names vary); with
-    // none, the endpoint answers { ranker: 'disabled', picks: [] }. xAI is optional: without
-    // XAI_API_KEY and XAI_MODEL the picks come from the fixed fallback ranking, with no reasons.
-    XAI_API_KEY: z.string().optional(),
-    // No default on purpose: the model is always an explicit choice, never one that quietly retires.
-    XAI_MODEL: z.string().optional(),
+    // Partner offers for the price comparison (/api/v2/recommendations/compare). It is on once at
+    // least one partner program below is set or one RECOMMENDATION_DEAL_* variable parses (read
+    // below the schema: their names vary); with none, it answers empty lists.
     TRAVELPAYOUTS_API_TOKEN: z.string().optional(),
     // Partner ID (formerly "marker"), bottom-left of the Travelpayouts dashboard.
     TRAVELPAYOUTS_MARKER: z.string().regex(/^\d+$/).optional(),
@@ -174,14 +169,9 @@ if (
     process.exit(1);
 }
 
-if (parsed.data.XAI_API_KEY && !parsed.data.XAI_MODEL) {
-    console.error('❌ XAI_API_KEY is set but XAI_MODEL is not. Name the Grok model the recommender should use.');
-    process.exit(1);
-}
-
-// Grokbot deals and other tracking links: one RECOMMENDATION_DEAL_<NAME> variable each
+// Deals and other tracking links: one RECOMMENDATION_DEAL_<NAME> variable each
 // (lib/recommendations/deals.ts). One that does not parse is left out with a warning, and the API
-// still starts: the recommender is optional, bookings are not.
+// still starts: the price comparison is optional, bookings are not.
 const deals = parseDeals(process.env);
 for (const problem of deals.problems) console.warn(`⚠️  ${problem}`);
 

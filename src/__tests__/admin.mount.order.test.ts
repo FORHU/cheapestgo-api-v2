@@ -74,7 +74,7 @@ vi.mock('@/routes/staff-invitations.route', () => {
 for (const m of [
     'auth.route', 'users.route', 'bookings.route', 'hotels.route', 'flights.route',
     'airports.route', 'destinations.route', 'exchange-rates.route', 'internal.route',
-    'vouchers.route', 'golf.route', 'photos.route', 'chat.route', 'mobile.route',
+    'vouchers.route', 'golf.route', 'photos.route', 'chat.route', 'recommendations.route', 'mobile.route',
     'weather.route', 'invoices.route', 'price-alerts.route', 'saved-trips.route',
     'support.route', 'autocomplete.route', 'google.route', 'email.route', 'cron.route',
 ]) {
