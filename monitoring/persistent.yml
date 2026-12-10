@@ -1,0 +1,42 @@
+services:
+  collector: {restart: "no"}
+  prometheus:
+    restart: "no"
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/prometheus/data
+        target: /prometheus
+        bind: {create_host_path: false}
+  loki:
+    restart: "no"
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/loki/data
+        target: /loki
+        bind: {create_host_path: false}
+  tempo:
+    restart: "no"
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/tempo/data
+        target: /var/tempo
+        bind: {create_host_path: false}
+  grafana:
+    restart: "no"
+    tmpfs: !override ["/tmp:size=16m"]
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/grafana/data
+        target: /var/lib/grafana
+        bind: {create_host_path: false}
+  alertmanager:
+    restart: "no"
+    tmpfs: !override []
+    volumes:
+      - type: bind
+        source: ${MONITOR_DATA:?set MONITOR_DATA}/alertmanager/data
+        target: /alertmanager
+        bind: {create_host_path: false}

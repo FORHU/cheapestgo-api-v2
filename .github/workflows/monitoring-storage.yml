@@ -1,0 +1,16 @@
+name: Monitoring storage
+on:
+  push:
+    paths: ['monitoring/**', '.github/workflows/monitoring-storage.yml']
+  pull_request:
+    paths: ['monitoring/**', '.github/workflows/monitoring-storage.yml']
+jobs:
+  encrypted-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install encrypted volume tools
+        run: sudo apt-get update -qq && sudo apt-get install -y cryptsetup
+      - name: Verify encrypted stores and restart durability
+        run: sudo bash monitoring/test-storage.sh

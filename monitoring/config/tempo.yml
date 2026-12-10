@@ -15,7 +15,7 @@ distributor:
           tls: {cert_file: /tls/cert.pem, key_file: /tls/key.pem, client_ca_file: /tls/ca.pem}
 ingester:
   lifecycler: {address: 127.0.0.1, ring: {kvstore: {store: inmemory}, replication_factor: 1}}
-compactor: {compaction: {block_retention: 48h}}
+compactor: {compaction: {block_retention: "${TRACE_RETENTION}"}}
 storage:
   trace:
     backend: local

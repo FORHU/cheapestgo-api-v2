@@ -16,7 +16,7 @@ def provision(root):
         subprocess.run(['openssl', *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     openssl('req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '365', '-subj', '/CN=CheapestGo monitoring CA',
-            '-keyout', ca/'key.pem', '-out', ca/'ca.pem')
+            '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', ca/'key.pem', '-out', ca/'ca.pem')
     for name in ['collector', 'prometheus', 'loki', 'tempo', 'alertmanager', 'grafana', 'api']:
         directory = root / name
         directory.mkdir()
@@ -27,7 +27,7 @@ def provision(root):
             extensions = 'extendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:'+name
             if name in ['grafana', 'collector']:
                 extensions += ',DNS:localhost,IP:127.0.0.1'
-        (ca/'extensions').write_text(extensions+'\n')
+        (ca/'extensions').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'+extensions+'\n')
         openssl('x509', '-req', '-in', ca/'request.csr', '-CA', ca/'ca.pem', '-CAkey', ca/'key.pem',
                 '-CAcreateserial', '-days', '90', '-extfile', ca/'extensions', '-out', directory/'cert.pem')
         (directory/'ca.pem').write_bytes((ca/'ca.pem').read_bytes())
