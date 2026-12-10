@@ -2,6 +2,7 @@
  * Flights repository — all Prisma queries for the flight booking domain.
  */
 
+import { canonicalBrandName } from '@/lib/brand';
 import { prisma } from '@/lib/prisma';
 import type { FxLock } from '@/lib/payments/fxLock';
 
@@ -47,6 +48,7 @@ export class FlightsRepository {
             data: {
                 user_id: data.userId,
                 provider: data.provider,
+                source_brand: canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
                 flight: data.flight,
                 passengers: data.passengers,
                 contact: data.contact,

@@ -1196,6 +1196,7 @@ export class HotelsService {
             bookingRow = await prisma.bookings.create({
                 data: {
                     booking_id:        bookingId,
+                    source_brand:      canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
                     user_id:           params.userId,
                     property_name:     params.propertyName || '',
                     property_image:    params.propertyImage ?? null,
@@ -1246,7 +1247,6 @@ export class HotelsService {
                     fx_rate:        fx.fx_rate,
                     fx_captured_at: fx.fx_captured_at,
                     fx_source:      fx.fx_source,
-                    source_brand:   process.env.BRAND_NAME ?? 'CheapestGo',
                 },
             });
         } catch (fxErr) {

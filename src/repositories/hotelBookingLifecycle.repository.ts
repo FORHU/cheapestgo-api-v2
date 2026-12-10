@@ -19,6 +19,7 @@
  * outage for having lost a race and must fall back to the previous behaviour.
  */
 
+import { canonicalBrandName } from '@/lib/brand';
 import { prisma } from '@/lib/prisma';
 import {
     assertTransition,
@@ -193,8 +194,8 @@ export class HotelBookingLifecycleRepository {
             const rows = await prisma.$queryRawUnsafe<Row[]>(
                 `INSERT INTO hotel_bookings (
                      booking_reference, user_id, status, provider, prebook_ref, payment_intent_id,
-                     currency, amount_minor, hotel_code, property_name, room_name, check_in, check_out, draft
-                 ) VALUES ($1, $2::uuid, 'PAYMENT_PENDING', $3, $4, $5, $6, $7::bigint, $8, $9, $10, $11::date, $12::date, $13::jsonb)
+                     currency, amount_minor, hotel_code, property_name, room_name, check_in, check_out, draft, source_brand
+                 ) VALUES ($1, $2::uuid, 'PAYMENT_PENDING', $3, $4, $5, $6, $7::bigint, $8, $9, $10, $11::date, $12::date, $13::jsonb, $14)
                  ON CONFLICT (booking_reference) DO UPDATE SET
                      payment_intent_id = COALESCE(hotel_bookings.payment_intent_id, EXCLUDED.payment_intent_id),
                      draft = CASE WHEN EXCLUDED.draft = '{}'::jsonb THEN hotel_bookings.draft ELSE EXCLUDED.draft END,
@@ -203,7 +204,7 @@ export class HotelBookingLifecycleRepository {
                 input.reference, input.userId, input.provider, input.prebookRef, input.paymentIntentId,
                 input.currency.toUpperCase(), String(input.amountMinor),
                 input.hotelCode ?? null, input.propertyName ?? null, input.roomName ?? null,
-                input.checkIn ?? null, input.checkOut ?? null, draft,
+                input.checkIn ?? null, input.checkOut ?? null, draft, canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
             );
             const record = rows[0] ? toRecord(rows[0]) : null;
             if (!record) return null;

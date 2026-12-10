@@ -31,9 +31,9 @@ const ROUTE_FILES: Record<string, string> = {
 };
 
 /** `POST /internal/auto-recover`, as the schedule asks for it; query string discarded. */
-function scheduled(): string[] {
+function scheduled(crontab = repo('docker/cron/crontab') + '\n' + repo('docker/cron/discord.crontab')): string[] {
     const line = /^[^#\n]*?-X\s+(GET|POST)\b[^\n]*?\/api\/v2\/(cron|internal)\/([a-z0-9-]+)/gm;
-    return [...repo('docker/cron/crontab').matchAll(line)]
+    return [...crontab.matchAll(line)]
         .map(([, method, group, name]) => `${method} /${group}/${name}`);
 }
 
@@ -84,6 +84,12 @@ describe('the cron schedule and the cron routes agree', () => {
     it('schedules nothing that has no route — this is the 404 that went unnoticed for a year', () => {
         const have = new Set(routed());
         expect(scheduled().filter(j => !have.has(j))).toEqual([]);
+    });
+
+    it('runs only Discord delivery on the brand-specific worker and schedules it once on the full worker', () => {
+        const delivery = 'POST /cron/discord-deliveries';
+        expect(scheduled(repo('docker/cron/discord.crontab'))).toEqual([delivery]);
+        expect(scheduled().filter(job => job === delivery)).toEqual([delivery]);
     });
 
     it('covers both routers, so neither can drift unwatched', () => {
