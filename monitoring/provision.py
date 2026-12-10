@@ -4,6 +4,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+from datasources import render
 
 
 def provision(root):
@@ -39,4 +40,6 @@ def provision(root):
 
 
 if __name__ == '__main__':
-    provision(Path(sys.argv[1]).resolve())
+    root = Path(sys.argv[1]).resolve()
+    provision(root)
+    render(root/'grafana')

@@ -1,0 +1,22 @@
+name: Monitoring request
+on:
+  push:
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+  pull_request:
+    paths: ['monitoring/**', 'src/lib/observability/**', 'src/routes/index.ts', '.github/workflows/monitoring-request.yml']
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - name: Build API
+        env: {DATABASE_URL: 'postgresql://localhost/test'}
+        run: |
+          npm ci --ignore-scripts
+          npx prisma generate
+          npm run build
+      - name: Bring up stack and verify production route
+        run: sudo --preserve-env=PATH bash monitoring/test-request.sh
