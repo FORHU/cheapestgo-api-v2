@@ -1,7 +1,10 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
+import { recommendationsRateLimit } from '@/middleware/rate-limit.middleware';
 import { BANNER_SLOTS } from '@/lib/recommendations/banners';
+import { CompareRequest } from '@/lib/recommendations/types';
 import { partnerBanner } from '@/services/recommendations.service';
+import { compareOffers } from '@/services/priceComparison.service';
 
 /**
  * /api/v2/recommendations — partner offers beside CheapestGo's own.
@@ -14,6 +17,20 @@ import { partnerBanner } from '@/services/recommendations.service';
  * local run, a server-side call) the visitor gets the global campaign.
  */
 const router: Router = Router();
+
+/**
+ * POST /api/v2/recommendations/compare — the price comparison on the hotel and flight search
+ * pages: each provider's cheapest offer, ranked by price, and the partners with no price as links.
+ * Spec: cheapestgo-app-v2/docs/superpowers/specs/2026-12-10-price-comparison-design.md
+ */
+router.post('/compare', recommendationsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const body = CompareRequest.parse(req.body);
+        res.json(await compareOffers(body, req.get('cf-ipcountry')));
+    } catch (err) {
+        next(err);
+    }
+});
 
 const BannerQuery = z.object({ slot: z.enum(BANNER_SLOTS) });
 

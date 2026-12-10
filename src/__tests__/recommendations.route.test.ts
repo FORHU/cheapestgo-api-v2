@@ -5,6 +5,8 @@ import type { AddressInfo } from 'net';
 
 const partnerBanner = vi.hoisted(() => vi.fn());
 vi.mock('@/services/recommendations.service', () => ({ partnerBanner }));
+const compareOffers = vi.hoisted(() => vi.fn());
+vi.mock('@/services/priceComparison.service', () => ({ compareOffers }));
 vi.mock('@/middleware/rate-limit.middleware', () => ({
     recommendationsRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
@@ -28,7 +30,7 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 // Braces matter: a function returned from beforeEach is run as teardown, and mockReset() returns
 // the mock — so the bare arrow would call partnerBanner() after each test.
-beforeEach(() => { partnerBanner.mockReset(); });
+beforeEach(() => { partnerBanner.mockReset(); compareOffers.mockReset(); });
 
 describe('GET /recommendations/banner', () => {
     const NO_BANNER = { banner: null, market: { country: null, traveloka: null } };
@@ -61,5 +63,51 @@ describe('GET /recommendations/banner', () => {
             expect(res.status).toBe(422);
         }
         expect(partnerBanner).not.toHaveBeenCalled();
+    });
+});
+
+const postCompare = (body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/recommendations/compare`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+});
+const COMPARE = {
+    surface: 'flight_search',
+    trip: { destination: { city: 'Seoul', iata: 'SEL' }, adults: 1, currency: 'usd', locale: 'en' },
+};
+
+describe('POST /recommendations/compare', () => {
+    it('refuses a page that is not a search page with 422, and compares nothing', async () => {
+        const res = await postCompare({ ...COMPARE, surface: 'property' });
+        expect(res.status).toBe(422);
+        expect(((await res.json()) as { error: string }).error).toBe('VALIDATION_ERROR');
+        expect(compareOffers).not.toHaveBeenCalled();
+    });
+
+    it("passes the parsed request and the visitor's country on, and returns the comparison", async () => {
+        const answer = { requestId: 'r1', kind: 'flight', offers: [], compare: [], market: { country: 'MY', traveloka: null } };
+        compareOffers.mockResolvedValue(answer);
+        const res = await postCompare(COMPARE, { 'CF-IPCountry': 'MY' });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual(answer);
+        expect(compareOffers).toHaveBeenCalledWith(expect.objectContaining({
+            surface: 'flight_search', trip: expect.objectContaining({ currency: 'USD' }),
+        }), 'MY');
+    });
+
+    it('passes an unknown country on when the header is missing', async () => {
+        compareOffers.mockResolvedValue({ requestId: 'r1', kind: 'flight', offers: [], compare: [], market: { country: null, traveloka: null } });
+        await postCompare(COMPARE);
+        expect(compareOffers).toHaveBeenCalledWith(expect.anything(), undefined);
+    });
+
+    it('answers 500 when the comparison throws', async () => {
+        compareOffers.mockRejectedValue(new Error('boom'));
+        expect((await postCompare(COMPARE)).status).toBe(500);
+    });
+
+    it('no longer serves the strip', async () => {
+        const res = await fetch(`${base}/recommendations`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(COMPARE),
+        });
+        expect(res.status).toBe(404);
     });
 });
