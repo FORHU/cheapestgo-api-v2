@@ -1550,10 +1550,12 @@ export class HotelsService {
 
         const params = await this.lifecycle.confirmParamsFor(record);
         if (!params) {
+            workflowStep('confirmation', 'pending', paymentIntentId);
             return { handled: true, completed: false, reason: 'awaiting the traveller\'s details', reference: record.reference };
         }
 
         const result: any = await this.confirmBooking(params as any, { actor: 'webhook' });
+        workflowStep('confirmation', result?.success === true ? (result.data?.status === 'pending' ? 'pending' : 'succeeded') : 'failed', paymentIntentId);
         return {
             handled: true, completed: result?.success === true, reference: record.reference,
             ...(result?.success === true ? {} : { reason: result?.error ?? 'not completed' }),

@@ -370,7 +370,8 @@ router.post(
                         try {
                             const { GolfBookingsService } = await import('@/services/golfBookings.service');
                             const booking = await new GolfBookingsService().onAuthorised(pi.id);
-                            if (booking) workflowStep('confirmation', booking.status === 'confirmed' ? 'succeeded' : 'pending');
+                            if (booking) workflowStep('confirmation', booking.status === 'confirmed' ? 'succeeded' :
+                                ['declined', 'cancelled', 'expired'].includes(booking.status) ? 'failed' : 'pending');
                                 logger.info('[webhooks/stripe] Golf payment authorised', {
                                 paymentIntentId: pi.id, reference: booking?.reference, status: booking?.status,
                             });
@@ -387,7 +388,6 @@ router.post(
                     try {
                         const { HotelsService } = await import('@/services/hotels.service');
                         const out = await new HotelsService().completeFromPayment(pi.id);
-                        if (out.handled) workflowStep('confirmation', out.completed ? 'succeeded' : 'pending');
                         logger.info('[webhooks/stripe] Hotel payment authorised', { paymentIntentId: pi.id, ...out });
                     } catch (err: any) {
                         // Not rethrown: the lifecycle and the browser both still stand, and a retry
