@@ -4,7 +4,8 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 
 const partnerBanner = vi.hoisted(() => vi.fn());
-vi.mock('@/services/recommendations.service', () => ({ partnerBanner }));
+const recommend = vi.hoisted(() => vi.fn());
+vi.mock('@/services/recommendations.service', () => ({ partnerBanner, recommend }));
 const compareOffers = vi.hoisted(() => vi.fn());
 vi.mock('@/services/priceComparison.service', () => ({ compareOffers }));
 vi.mock('@/middleware/rate-limit.middleware', () => ({
@@ -30,7 +31,44 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 // Braces matter: a function returned from beforeEach is run as teardown, and mockReset() returns
 // the mock — so the bare arrow would call partnerBanner() after each test.
-beforeEach(() => { partnerBanner.mockReset(); compareOffers.mockReset(); });
+beforeEach(() => { partnerBanner.mockReset(); recommend.mockReset(); compareOffers.mockReset(); });
+
+const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/recommendations`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+});
+const VALID = { surface: 'property', trip: { destination: { city: 'Seoul' }, adults: 2, currency: 'usd', locale: 'en' } };
+const NO_PICKS = { requestId: 'r1', picks: [], market: { country: null, traveloka: null } };
+
+describe('POST /recommendations', () => {
+    it('refuses an invalid body with 422 and does not run the recommender', async () => {
+        const res = await post({ surface: 'nowhere', trip: {} });
+        expect(res.status).toBe(422);
+        expect(((await res.json()) as { error: string }).error).toBe('VALIDATION_ERROR');
+        expect(recommend).not.toHaveBeenCalled();
+    });
+
+    it('passes the parsed request to the recommender and returns its answer', async () => {
+        recommend.mockResolvedValue(NO_PICKS);
+        const res = await post(VALID);
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual(NO_PICKS);
+        // no CF-IPCountry header: a visitor whose country is unknown
+        expect(recommend).toHaveBeenCalledWith(expect.objectContaining({
+            limit: 4, trip: expect.objectContaining({ currency: 'USD' }),
+        }), undefined);
+    });
+
+    it("passes on the visitor's country from Cloudflare's CF-IPCountry header", async () => {
+        recommend.mockResolvedValue(NO_PICKS);
+        await post(VALID, { 'CF-IPCountry': 'MY' });
+        expect(recommend).toHaveBeenCalledWith(expect.objectContaining({ surface: 'property' }), 'MY');
+    });
+
+    it('answers 500 when the recommender throws', async () => {
+        recommend.mockRejectedValue(new Error('boom'));
+        expect((await post(VALID)).status).toBe(500);
+    });
+});
 
 describe('GET /recommendations/banner', () => {
     const NO_BANNER = { banner: null, market: { country: null, traveloka: null } };
@@ -102,12 +140,5 @@ describe('POST /recommendations/compare', () => {
     it('answers 500 when the comparison throws', async () => {
         compareOffers.mockRejectedValue(new Error('boom'));
         expect((await postCompare(COMPARE)).status).toBe(500);
-    });
-
-    it('no longer serves the strip', async () => {
-        const res = await fetch(`${base}/recommendations`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(COMPARE),
-        });
-        expect(res.status).toBe(404);
     });
 });

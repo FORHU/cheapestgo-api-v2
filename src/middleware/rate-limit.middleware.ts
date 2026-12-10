@@ -88,9 +88,9 @@ export const photosRateLimit = rateLimit({
 });
 
 /**
- * The price comparison (/recommendations/compare). Each request can call Aviasales and the
- * Travelpayouts Links API, so it is held to what a page needs — a few a minute — and keyed by
- * address, because the route takes no session.
+ * The strip and the price comparison (POST /recommendations, /recommendations/compare). Each
+ * request can call Aviasales and the Travelpayouts Links API, so it is held to what a page needs —
+ * a few a minute — and keyed by address, because the route takes no session.
  */
 export const recommendationsRateLimit = rateLimit({
     windowMs: 60 * 1000,

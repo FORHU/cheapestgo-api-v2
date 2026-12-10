@@ -8,10 +8,11 @@ const BASE = {
 const withTrip = (trip: Record<string, unknown>) => ({ ...BASE, trip: { ...BASE.trip, ...trip } });
 
 describe('RecommendationsRequest', () => {
-    it('accepts a minimal request and normalises codes', () => {
+    it('accepts a minimal request, normalises codes and fills the default limit', () => {
         const r = RecommendationsRequest.parse(BASE);
         expect(r.trip.currency).toBe('USD');
         expect(r.trip.destination.iata).toBe('SEL');
+        expect(r.limit).toBe(4);
     });
 
     it('refuses a checkOut that is not after checkIn', () => {
@@ -34,6 +35,10 @@ describe('RecommendationsRequest', () => {
     it('refuses a hotel name longer than 120 characters', () => {
         const hotels = [{ id: 'h1', name: 'x'.repeat(121), nightlyRate: 50 }];
         expect(() => RecommendationsRequest.parse({ ...BASE, ownResults: { hotels } })).toThrow();
+    });
+
+    it('refuses a limit above 6', () => {
+        expect(() => RecommendationsRequest.parse({ ...BASE, limit: 7 })).toThrow();
     });
 
     it('refuses an unknown surface', () => {

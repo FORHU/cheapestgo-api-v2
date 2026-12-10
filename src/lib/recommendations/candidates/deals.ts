@@ -5,7 +5,7 @@ import { partnerizeLink } from '@/lib/recommendations/partnerize';
 import { opensOn, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import {
     compactFacts, subIdFor, wants,
-    type CandidateDraft, type Network, type RecommendationsRequest, type Surface, type Trip,
+    type CandidateDraft, type CandidateRequest, type Network, type Surface, type Trip,
 } from '@/lib/recommendations/types';
 
 /**
@@ -15,7 +15,7 @@ import {
  * Like the catalogue's partners, a deal has no price: a price typed into an env var goes stale.
  */
 export function dealCandidates(
-    req: RecommendationsRequest,
+    req: CandidateRequest,
     ctx: LinkContext,
     deals: Deal[] = config.RECOMMENDATION_DEALS,
     today: string = new Date().toISOString().slice(0, 10),

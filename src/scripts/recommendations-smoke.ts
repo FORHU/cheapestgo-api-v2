@@ -1,5 +1,6 @@
 /**
- * Manual check of the partner links behind the price comparison. Needs the usual api-v2 .env (config validates on import).
+ * Manual check of the partner links behind the strip and the price comparison. Needs the usual
+ * api-v2 .env (config validates on import).
  *
  * Usage: npm run recommendations-smoke [-- <country>]
  *
@@ -27,11 +28,14 @@
  * 6. With the three Travelpayouts values set (a real call): converts a link for each Travelpayouts
  *    program, Aviasales included, and prints OK or FAIL. FAIL means the account has not joined that
  *    program: leave it out of TRAVELPAYOUTS_PROGRAMS, and name every OK one.
- * 7. With at least one partner program or deal set: runs the price comparison for the sample's
- *    hotel search and for a MNL → SEL flight search, as a visitor from <country> if given (e.g. KR;
- *    none is a visitor with no country: the global campaign), and prints both answers. The flight
- *    one asks Aviasales for fares (a real call, with the Travelpayouts values set). Each answer's
- *    offers must be cheapest first, and its links one per brand.
+ * 7. With at least one partner program or deal set: runs the strip for the sample's hotel search,
+ *    as a visitor from <country> if given (e.g. KR; none is a visitor with no country: the global
+ *    campaign), and prints the answer: our cheapest stay first, then the cheapest fare, then one
+ *    partner offer of each kind.
+ * 8. The same, for the price comparison: the sample's hotel search and a MNL → SEL flight search,
+ *    both answers printed. The flight one asks Aviasales for fares (a real call, with the
+ *    Travelpayouts values set). Each answer's offers must be cheapest first, and its links one per
+ *    brand.
  */
 import 'dotenv/config';
 import { config } from '@/config';
@@ -43,7 +47,7 @@ import { travelpayoutsConfigured, travelpayoutsJoined } from '@/lib/recommendati
 import { travelokaCampaign, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import { BANNER_SLOTS, bannerFor } from '@/lib/recommendations/banners';
 import { CompareRequest, RecommendationsRequest } from '@/lib/recommendations/types';
-import { recommenderEnabled } from '@/services/recommendations.service';
+import { recommend, recommenderEnabled } from '@/services/recommendations.service';
 import { compareOffers } from '@/services/priceComparison.service';
 import { redis } from '@/lib/redis';
 
@@ -173,12 +177,16 @@ async function main() {
         }
     }
 
-    console.log('\n7) Price comparison:');
+    console.log('\n7) Picked for your trip:');
     if (!recommenderEnabled()) {
-        console.log('   SKIP: set at least one partner program (Travelpayouts or a TRAVELOKA_*CAMREF) or a RECOMMENDATION_DEAL_ variable.');
+        console.log('   SKIP (7 and 8): set at least one partner program (Travelpayouts, a TRAVELOKA_*CAMREF or COMFORTPASS_REFERRAL_URL) or a RECOMMENDATION_DEAL_ variable.');
         return;
     }
     const country = process.argv[2];
+    console.log(`   as a visitor from ${country ?? 'nowhere known'}:`);
+    console.log(JSON.stringify(await recommend(SAMPLE, country), null, 2));
+
+    console.log('\n8) Price comparison:');
     const flightSearch = CompareRequest.parse({
         surface: 'flight_search',
         trip: SAMPLE.trip,

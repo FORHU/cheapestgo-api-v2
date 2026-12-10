@@ -1,7 +1,7 @@
 import { PARTNER_CATALOGUE, type LinkContext, type PartnerEntry } from '@/lib/recommendations/partnerCatalogue';
 import { travelpayoutsJoined } from '@/lib/recommendations/configured';
 import { partnerizeLink } from '@/lib/recommendations/partnerize';
-import { subIdFor, wants, type CandidateDraft, type RecommendationsRequest } from '@/lib/recommendations/types';
+import { subIdFor, wants, type CandidateDraft, type CandidateRequest } from '@/lib/recommendations/types';
 
 /**
  * One candidate per catalogue entry the request wants and the trip can use. Partner picks from the
@@ -13,7 +13,7 @@ import { subIdFor, wants, type CandidateDraft, type RecommendationsRequest } fro
  * visitor has no Traveloka campaign (`ctx`).
  */
 export function partnerCandidates(
-    req: RecommendationsRequest,
+    req: CandidateRequest,
     ctx: LinkContext,
     catalogue: PartnerEntry[] = PARTNER_CATALOGUE,
 ): CandidateDraft[] {
@@ -32,7 +32,7 @@ export function partnerCandidates(
 }
 
 /** The entry's URL, already wrapped in its campaign's Partnerize tracking link for a Partnerize entry. */
-function linkFor(entry: PartnerEntry, req: RecommendationsRequest, ctx: LinkContext): string | null {
+function linkFor(entry: PartnerEntry, req: CandidateRequest, ctx: LinkContext): string | null {
     if (entry.network !== 'partnerize') return entry.buildUrl(req.trip);
     const campaign = entry.campaign(ctx);
     if (!campaign) return null;

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { config } from '@/config';
 import { logger } from '@/lib/logger';
 import { travelpayoutsJoined } from '@/lib/recommendations/configured';
-import { compactFacts, wants, type CandidateDraft, type RecommendationsRequest } from '@/lib/recommendations/types';
+import { compactFacts, wants, type CandidateDraft, type CandidateRequest } from '@/lib/recommendations/types';
 
 const ENDPOINT   = 'https://api.travelpayouts.com/aviasales/v3/prices_for_dates';
 const AVIASALES  = 'https://www.aviasales.com';
@@ -25,7 +25,7 @@ const PricesForDates = z.object({ success: z.literal(true), currency: z.string()
  * A "from" price, not a live one: the fare may be gone by the time someone clicks. Any failure
  * yields no candidates; the rest of the recommendation carries on without them.
  */
-export async function aviasalesCandidates(req: RecommendationsRequest): Promise<CandidateDraft[]> {
+export async function aviasalesCandidates(req: CandidateRequest): Promise<CandidateDraft[]> {
     const { trip } = req;
     const origin = trip.origin?.iata;
     const destination = trip.destination.iata;

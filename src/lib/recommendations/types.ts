@@ -44,9 +44,10 @@ const TripSchema = z.object({
         { message: 'returnDate must be on or after departDate', path: ['returnDate'] });
 
 /**
- * A trip and the page's own results, as the candidate builders read them. `ownResults` comes from
- * the browser and is untrusted: it is capped here, and every own offer links back to a CheapestGo
- * page that prices it again. `want` narrows the kinds the builders gather.
+ * The body of POST /api/v2/recommendations (the "Picked for your trip" strip), and the trip the
+ * candidate builders read. `ownResults` comes from the browser and is untrusted: it is capped here,
+ * and every own offer links back to a CheapestGo page that prices it again. `want` narrows the
+ * kinds the builders gather; `limit` caps the strip's picks.
  */
 export const RecommendationsRequest = z.object({
     surface: z.enum(SURFACES),
@@ -70,9 +71,12 @@ export const RecommendationsRequest = z.object({
             departAt:        short,
         })).max(10).optional(),
     }).optional(),
-    want: z.array(z.enum(PICK_KINDS)).min(1).optional(),
+    want:  z.array(z.enum(PICK_KINDS)).min(1).optional(),
+    limit: z.number().int().min(1).max(6).default(4),
 });
 export type RecommendationsRequest = z.infer<typeof RecommendationsRequest>;
+/** What the candidate builders read: a request without the strip's `limit`, so the comparison's will do. */
+export type CandidateRequest = Omit<RecommendationsRequest, 'limit'>;
 export type Trip = RecommendationsRequest['trip'];
 
 /** Whose product a pick is. */
@@ -129,17 +133,20 @@ export type RecommendedPick = {
  * and the Traveloka campaign that country got (null when there is none).
  */
 export type RecommendationsMarket = { country: string | null; traveloka: TravelokaMarket | null };
+/** The strip's answer: its picks in order (rankPicks, ranking.ts). */
+export type RecommendationsResponse = { requestId: string; picks: RecommendedPick[]; market: RecommendationsMarket };
 
 /** The pages a price comparison is for. The page decides the kind: hotels, or flights. */
 export const COMPARE_SURFACES = ['hotel_search', 'flight_search'] as const;
 
 /**
  * The body of POST /api/v2/recommendations/compare: a trip and the page's own results, for one of
- * the two search pages. No `want`: only the page's kind is compared.
+ * the two search pages. No `want`: only the page's kind is compared. No `limit`: the comparison
+ * keeps to its own (MAX_OFFERS and MAX_COMPARE, compare.ts).
  * Spec: cheapestgo-app-v2/docs/superpowers/specs/2026-12-10-price-comparison-design.md
  */
 export const CompareRequest = RecommendationsRequest
-    .omit({ want: true })
+    .omit({ want: true, limit: true })
     .extend({ surface: z.enum(COMPARE_SURFACES) });
 export type CompareRequest = z.infer<typeof CompareRequest>;
 export type CompareKind = Extract<PickKind, 'hotel' | 'flight'>;

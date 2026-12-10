@@ -2,8 +2,8 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod';
 import { recommendationsRateLimit } from '@/middleware/rate-limit.middleware';
 import { BANNER_SLOTS } from '@/lib/recommendations/banners';
-import { CompareRequest } from '@/lib/recommendations/types';
-import { partnerBanner } from '@/services/recommendations.service';
+import { CompareRequest, RecommendationsRequest } from '@/lib/recommendations/types';
+import { partnerBanner, recommend } from '@/services/recommendations.service';
 import { compareOffers } from '@/services/priceComparison.service';
 
 /**
@@ -17,6 +17,20 @@ import { compareOffers } from '@/services/priceComparison.service';
  * local run, a server-side call) the visitor gets the global campaign.
  */
 const router: Router = Router();
+
+/**
+ * POST /api/v2/recommendations — the "Picked for your trip" strip on the hotel and flight search
+ * pages and the property page: a trip in, a few picks out, CheapestGo's own hotels and flights
+ * alongside partner offers, in a fixed order (ranking.ts).
+ */
+router.post('/', recommendationsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const body = RecommendationsRequest.parse(req.body);
+        res.json(await recommend(body, req.get('cf-ipcountry')));
+    } catch (err) {
+        next(err);
+    }
+});
 
 /**
  * POST /api/v2/recommendations/compare — the price comparison on the hotel and flight search

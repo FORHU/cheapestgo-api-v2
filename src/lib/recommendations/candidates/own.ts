@@ -1,11 +1,11 @@
-import { compactFacts, wants, type CandidateDraft, type RecommendationsRequest } from '@/lib/recommendations/types';
+import { compactFacts, wants, type CandidateDraft, type CandidateRequest } from '@/lib/recommendations/types';
 
 /**
  * The page's own results, as candidates. They come from the browser, so they are only as
  * trustworthy as the browser. That is enough for ranking: an own pick links to the CheapestGo
  * page, and that page prices the stay or the flight again before anyone pays.
  */
-export function ownCandidates(req: RecommendationsRequest): CandidateDraft[] {
+export function ownCandidates(req: CandidateRequest): CandidateDraft[] {
     const currency = req.trip.currency;
     const out: CandidateDraft[] = [];
 
