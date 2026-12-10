@@ -17,10 +17,11 @@ for name in "${stores[@]}"; do
   cryptsetup open --key-file "$scratch/$name.key" "$image" "$mapping"
   mkfs.ext4 -q "/dev/mapper/$mapping"
   mount "/dev/mapper/$mapping" "$MONITOR_DATA/$name"
+  mkdir "$MONITOR_DATA/$name/data"
 done
-chown 65534:65534 "$MONITOR_DATA"/{prometheus,alertmanager}
-chown 10001:10001 "$MONITOR_DATA"/{tempo,loki}
-chown 472:0 "$MONITOR_DATA/grafana"
+chown 65534:65534 "$MONITOR_DATA"/{prometheus,alertmanager}/data
+chown 10001:10001 "$MONITOR_DATA"/{tempo,loki}/data
+chown 472:0 "$MONITOR_DATA/grafana/data"
 python3 monitoring/persistent.py up -d
 health() {
   curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 \
@@ -28,10 +29,10 @@ health() {
 }
 health
 for name in "${stores[@]}"; do
-  test -n "$(find "$MONITOR_DATA/$name" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" || test "$name" = alertmanager
+  test -n "$(find "$MONITOR_DATA/$name/data" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" || test "$name" = alertmanager
 done
 python3 monitoring/persistent.py down
-sha256sum "$MONITOR_DATA/grafana/grafana.db" > "$scratch/digest"
+sha256sum "$MONITOR_DATA/grafana/data/grafana.db" > "$scratch/digest"
 for name in "${stores[@]}"; do
   mapping="cg-${scratch##*.}-$name"
   umount "$MONITOR_DATA/$name"
