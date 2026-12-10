@@ -26,6 +26,11 @@
  * 6. With the three Travelpayouts values set (a real call): converts a link for each Travelpayouts
  *    program, Aviasales included, and prints OK or FAIL. FAIL means the account has not joined that
  *    program: leave it out of TRAVELPAYOUTS_PROGRAMS, and name every OK one.
+ * 7. With at least one partner program or deal set: runs the price comparison for the sample's
+ *    hotel search and for a MNL → SEL flight search, as a visitor from <country> if given (e.g. KR;
+ *    none is a visitor with no country: the global campaign), and prints both answers. The flight
+ *    one asks Aviasales for fares (a real call, with the Travelpayouts values set). Each answer's
+ *    offers must be cheapest first, and its links one per brand.
  */
 import 'dotenv/config';
 import { config } from '@/config';
@@ -36,7 +41,9 @@ import { toAffiliateLinks } from '@/lib/recommendations/affiliate';
 import { travelpayoutsConfigured, travelpayoutsJoined } from '@/lib/recommendations/configured';
 import { travelokaCampaign, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import { BANNER_SLOTS, bannerFor } from '@/lib/recommendations/banners';
-import { RecommendationsRequest } from '@/lib/recommendations/types';
+import { CompareRequest, RecommendationsRequest } from '@/lib/recommendations/types';
+import { recommenderEnabled } from '@/services/recommendations.service';
+import { compareOffers } from '@/services/priceComparison.service';
 import { redis } from '@/lib/redis';
 
 const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
@@ -163,6 +170,24 @@ async function main() {
             const offered = travelpayoutsJoined(brand) ? '' : ' (not in TRAVELPAYOUTS_PROGRAMS, so never offered)';
             console.log(`   ${links.has(url) ? 'OK  ' : 'FAIL'}  ${brand} (${kind})${offered}`);
         }
+    }
+
+    console.log('\n7) Price comparison:');
+    if (!recommenderEnabled()) {
+        console.log('   SKIP: set at least one partner program (Travelpayouts or a TRAVELOKA_*CAMREF) or a RECOMMENDATION_DEAL_ variable.');
+        return;
+    }
+    const country = process.argv[2];
+    const flightSearch = CompareRequest.parse({
+        surface: 'flight_search',
+        trip: SAMPLE.trip,
+        ownResults: { flights: [
+            { offerId: 'sample-f1', carrier: 'Sample Air', total: 520, stops: 0, durationMinutes: 250, departAt: `${SAMPLE.trip.departDate}T08:00:00` },
+        ] },
+    });
+    for (const request of [CompareRequest.parse(SAMPLE), flightSearch]) {
+        console.log(`   ${request.surface}, as a visitor from ${country ?? 'nowhere known'}:`);
+        console.log(JSON.stringify(await compareOffers(request, country), null, 2));
     }
 }
 
