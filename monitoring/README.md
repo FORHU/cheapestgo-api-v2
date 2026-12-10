@@ -44,3 +44,25 @@ Set `TELEMETRY_ENDPOINT=https://collector:4318` and `TELEMETRY_CERT_DIR=/run/mon
 On an existing installation run `python3 monitoring/datasources.py "$MONITOR_KEYS"` before recreating Grafana. Fresh provisioning already renders the three authenticated datasource definitions. In Grafana open **CheapestGo API health**, paste the response's `X-Request-ID` in the Request ID field, expand the log, and follow TraceID. Prometheus stores trace links in exemplars, keeping IDs out of time-series labels. The metric carries one exemplar per flush and steady-state traces follow the sampler.
 
 For an acceptance run, set `TRACE_SAMPLE_PERCENT=100`, recreate the collector, and send a single request through the target API. `MONITOR_KEYS` points to the local monitoring credentials. `GRAFANA_URL` defaults to `https://localhost:13000`, reachable through an SSH tunnel. `API_BASE_URL` is the origin without `/api/v2`. Run `python3 monitoring/verify-request.py` during a quiet interval and keep the printed IDs as evidence. Restore the normal sampling percentage after the test.
+
+## Host, container and database health
+
+`GET /api/v2/health` reports process liveness. `GET /api/v2/health/ready` returns 200 after `SELECT 1` succeeds or 503 when the application cannot use its PostgreSQL connection. Results are shared for five seconds. A public caller waits at most 1.5s and concurrent probes use a single bounded transaction. Redis is an optional cache for this API.
+
+On the Linux Docker host, install Python 3, Docker CLI and `psql`. Install `cheapestgo-observer.service` and `.timer` into `/etc/systemd/system`, and put the checkout in `/opt/cheapestgo-api` or adjust `ExecStart`. Create the `cheapestgo-monitor` host account and grant access to Docker. Docker group membership is privileged. Restrict modification of the script, unit and environment file to the host administrator. The observer reads selected Linux counters and container statistics locally and sends OTLP over loopback mTLS. No Docker socket is exposed over the network or mounted into Grafana.
+
+Create `/etc/cheapestgo-monitoring/observer.env` and set these values for the host. Install the three files from the provisioned `observer` directory into `MONITOR_CLIENT_DIR`, readable only by the observer. Keep the key parent accessible to the service account. Store the database credential in a mode-0600 pgpass file owned by the service account. Configure a dedicated database login with `CONNECT` and access to count `pg_catalog.pg_stat_activity`. For remote databases set `sslmode=verify-full` and the CA path in the libpq service definition.
+
+```ini
+MONITOR_HOST_ID=booking-api-1
+MONITOR_CONTAINERS=cheapestgo-api-v2-api-1,cheapestgo-api-v2-db-1
+MONITOR_FILESYSTEMS=/,/srv/cheapestgo-monitoring/data/loki
+MONITOR_CLIENT_DIR=/etc/cheapestgo-monitoring/observer
+PGSERVICE=cheapestgo-observer
+PGSERVICEFILE=/etc/cheapestgo-monitoring/pg_service.conf
+PGPASSFILE=/etc/cheapestgo-monitoring/pgpass
+PGCONNECT_TIMEOUT=2
+PGOPTIONS="-c statement_timeout=1500"
+```
+
+`MONITOR_CONTAINERS` is an explicit list of up to 32 exact names. `MONITOR_FILESYSTEMS` defaults to `/`. `MONITOR_INTERFACES` optionally selects interfaces instead of the default-route interfaces. Run `systemctl daemon-reload` and `systemctl enable --now cheapestgo-observer.timer`. Each cycle reports CPU time, memory, filesystem space, network counters, container state, CPU and memory usage, database connections, availability and probe duration. The database measurement runs a SQL query with a three-second client deadline. In Grafana Explore use `cheapestgo_database_available`, `cheapestgo_container_running`, or `rate(cheapestgo_host_cpu_seconds_total[2m])`. A missing sample stream also warrants investigation. The timer's exit status and the service journal report observer failures.
