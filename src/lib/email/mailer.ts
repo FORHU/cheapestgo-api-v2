@@ -1,4 +1,4 @@
-import { attempt, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
+import { attempt, observeErrorText, observeResult, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * The one place mail leaves the API.
  *
@@ -133,6 +133,7 @@ async function sendResend(m: MailMessage & { from: string }): Promise<MailResult
         });
         if (!res.ok) {
             const text = await res.text().catch(() => '');
+            observeErrorText(res, text);
             return { ok: false, error: `Resend ${res.status}: ${text.slice(0, 200)}` };
         }
         // The id is a nicety. Accepted is accepted, whatever the body turns out to be.
@@ -193,8 +194,9 @@ export async function sendBulk(
                     headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
                     body:    JSON.stringify(batch.map(to => ({ from, to: [to], subject: message.subject, html: message.html }))),
                 });
-                if (res.ok) { result.sent += batch.length; continue; }
+                if (res.ok) { observeResult(res, 'success'); result.sent += batch.length; continue; }
                 const text = await res.text().catch(() => '');
+                observeErrorText(res, text);
                 for (const to of batch) result.failed.push({ to, error: `Resend ${res.status}: ${text.slice(0, 200)}` });
             } catch (err: any) {
                 for (const to of batch) result.failed.push({ to, error: String(err?.message ?? err).slice(0, 200) });

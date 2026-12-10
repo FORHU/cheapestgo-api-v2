@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
@@ -897,3 +898,82 @@ describe('HotelsService.cancelBooking() as an admin', () => {
     });
 });
 
+
+it.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('follows a hotel search through real HTTP routes, payment creation, confirmation and a later signed callback', async () => {
+    const { default: express } = await import('express');
+
+    const { randomUUID } = await import('node:crypto');
+    const { default: Stripe } = await import('stripe');
+    const { instrumentRequests, completedRequests, requestContext } = await import('@/lib/observability/request');
+    const { startWorkflows } = await import('@/lib/observability/workflow');
+    const { supplierEvents, supplierFetch, supplierJson } = await import('@/lib/observability/suppliers');
+    const { getHotelProvider } = await import('@/lib/hotels/providers/factory');
+    const { HotelsRepository } = await import('@/repositories/hotels.repository');
+    const { config } = await import('@/config');
+    const sdk = new Stripe('sk_test_local'), signingSecret = 'whsec_local_fixture';
+    Object.assign(config, { STRIPE_WEBHOOK_SECRET: signingSecret });
+    Object.assign(stripe, { webhooks: sdk.webhooks });
+    Object.assign(prisma, { stripe_processed_events: { create: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({}) } });
+    Object.assign(prisma.bookings, { updateMany: vi.fn().mockResolvedValue({ count: 1 }) });
+    vi.doMock('@/middleware/auth.middleware', () => ({ requireAuth: (req: any, _res: unknown, next: () => void) => { req.user = { sub: USER_ID }; next(); } }));
+    const { default: hotels } = await import('@/routes/hotels.route');
+    const { default: hooks } = await import('@/routes/webhooks.route');
+    const flow = randomUUID(), paymentId = 'pi_fixture_' + randomUUID(), prebook = 'TGX:' + OPTION_REF;
+    const dates = { checkIn: '2031-09-01', checkOut: '2031-09-05' }, price = { net: 300, gross: 300, currency: 'USD' };
+    const quote = vi.spyOn(getHotelProvider(), 'prebook').mockResolvedValue({ prebookRef: prebook, price, ...dates, surcharges: [], rooms: [], cancellation: null } as any);
+    for (const repo of vi.mocked(HotelsRepository).mock.instances) vi.mocked(repo.findPrebookQuote).mockResolvedValue({ ...price, expires_at: new Date(Date.now() + 60000) } as any);
+    vi.mocked(stripe.paymentIntents.create).mockResolvedValue({ id: paymentId, client_secret: 'fixture' } as any);
+    vi.mocked(stripe.paymentIntents.retrieve).mockResolvedValue({ id: paymentId, status: 'requires_capture', amount: 30037, currency: 'usd', metadata: { userId: USER_ID } } as any);
+    vi.mocked(stripe.paymentIntents.capture).mockResolvedValue({} as any);
+    vi.mocked(stripe.paymentIntents.update).mockResolvedValue({} as any);
+    vi.mocked(bookTgx).mockResolvedValue({ status: 'confirmed', clientRef: BOOKING_REF, price } as any);
+    const api = express();
+    api.use(instrumentRequests([['/api/v2/hotels', hotels], ['/api/v2/webhooks', hooks]]));
+    api.use('/api/v2/webhooks', hooks);
+    api.use('/api/v2/hotels', express.json(), hotels);
+    api.post('/supplier-fixture', (_req, res) => res.json({ data: { hotelX: { search: { options: [{ offerId: 'offer' }] } } } }));
+    const server = api.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${(server.address() as import('net').AddressInfo).port}`;
+    vi.mocked(runTgxSearch).mockImplementationOnce(async () => {
+        const res = await supplierFetch('travelgatex', 'search', base + '/supplier-fixture', { method: 'POST' });
+        const json = await supplierJson(res);
+        return { data: json.data.hotelX.search.options, totalCount: 1 } as any;
+    });
+    const completed: any[] = [], attempts: any[] = [], stages: any[] = [];
+    const onRequest = (e: unknown) => { completed.push(e); };
+    const onSupplier = (e: unknown) => { attempts.push({ e, flow: requestContext.getStore()?.workflowId }); };
+    const output: Parameters<typeof startWorkflows>[0] = e => stages.push({ stage: e.stage, outcome: e.outcome, flow: e.context.workflowId });
+    const dropped = vi.fn();
+    let worker = startWorkflows(output, dropped, process.env.STAFF_AUTH_TEST_DATABASE_URL!);
+    completedRequests.subscribe(onRequest); supplierEvents.subscribe(onSupplier);
+    try {
+        const post = async (path: string, body: object) => {
+            const res = await fetch(base + '/api/v2/hotels/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workflow-ID': flow }, body: JSON.stringify(body) });
+            const text = await res.text();
+            expect(res.status, text).toBe(200);
+            return JSON.parse(text);
+        };
+        const search = await post('search', { destination: 'Bangkok', ...dates });
+        const selected = await post('prebook', { offerId: search.data[0].offerId });
+        const payment = await post('create-payment', { prebookId: selected.data.prebookId, amount: 300, currency: 'USD' });
+        const confirmation = await post('confirm', { paymentIntentId: payment.data.paymentIntentId, prebookId: prebook,
+            holder: { firstName: 'Test', lastName: 'Guest', email: 'fixture@example.invalid' }, ...dates });
+        expect(confirmation.success).toBe(true);
+        await worker.close();
+        worker = startWorkflows(output, dropped, process.env.STAFF_AUTH_TEST_DATABASE_URL!);
+        const payload = JSON.stringify({ id: 'evt_fixture', type: 'payment_intent.succeeded', data: { object: { id: paymentId } } });
+        const sig = sdk.webhooks.generateTestHeaderString({ payload, secret: signingSecret });
+        const callback = await fetch(base + '/api/v2/webhooks/stripe', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': sig }, body: payload });
+        expect(await callback.json()).toEqual({ received: true });
+        await worker.drain();
+        for (const route of ['search', 'prebook', 'create-payment', 'confirm']) expect(completed).toContainEqual(expect.objectContaining({ context: expect.objectContaining({ route: '/api/v2/hotels/' + route, workflowId: flow }) }));
+        expect(attempts).toContainEqual({ flow, e: expect.objectContaining({ business: 'success', phase: 'result' }) });
+        expect(stages).toEqual([{ stage: 'booking', outcome: 'started', flow }, { stage: 'confirmation', outcome: 'succeeded', flow },
+            { stage: 'webhook', outcome: 'received', flow }, { stage: 'payment', outcome: 'succeeded', flow }]);
+        expect(dropped).not.toHaveBeenCalled();
+    } finally {
+        completedRequests.unsubscribe(onRequest); supplierEvents.unsubscribe(onSupplier);
+        await worker.close(); quote.mockRestore(); server.closeAllConnections(); server.close();
+    }
+});
