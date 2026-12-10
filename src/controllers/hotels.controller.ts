@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { AppError } from '@/middleware/error.middleware';
@@ -420,8 +421,9 @@ export class HotelsController {
                 board:                 z.string().max(120).optional(),
             }).parse(req.body);
             const result = await svc.confirmBooking({ ...body, userId: req.user!.sub });
+            workflowStep('confirmation', result.success ? (result.data?.status === 'pending' ? 'pending' : 'succeeded') : 'failed', body.paymentIntentId);
             res.json(result);
-        } catch (err) { next(err); }
+        } catch (err) { workflowStep('confirmation', err?.code === 'BOOKING_PROCESSING' ? 'pending' : 'failed'); next(err); }
     };
 
     bookingStatus = async (req: Request, res: Response, next: NextFunction) => {

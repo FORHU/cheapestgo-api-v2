@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 /**
  * Flights service — all business logic for the flight booking domain.
  *
@@ -502,6 +503,7 @@ export class FlightsService {
         }, { idempotencyKey: piIdempotencyKey });
 
         // ── Update session with PI ─────────────────────────────────────────────
+        workflowStep('booking', 'started', paymentIntent.id, true);
         try {
             await this.repo.updateBookingSessionPayment(sessionId, paymentIntent.id);
         } catch (sessionUpdateError: any) {

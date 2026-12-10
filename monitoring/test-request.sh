@@ -12,7 +12,11 @@ trap '"${app[@]}" down; "${compose[@]}" down' EXIT
 curl -fsS --retry 35 --retry-delay 2 --retry-all-errors --cacert "$MONITOR_KEYS/grafana/ca.pem" https://localhost:13000/api/health
 curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$API_BASE_URL/api/v2/health"
 sleep 2
+for migration in db/migrations/2026121000000{1_monitoring_payment_workflows,2_monitoring_error_groups}.sql; do
+    sed '/^-- migrate:down/,$d' "$migration" | "${app[@]}" exec -T db psql -q -U postgres -v ON_ERROR_STOP=1
+done
 python3 monitoring/verify-request.py
+"${app[@]}" exec -T db psql -At -U postgres -c "SELECT count(*), SUM(occurrences) FROM monitoring_error_groups WHERE category='backend' AND operation='/api/v2/hotels/search'" | grep -qx '1|2'
 # Run real SQL, capture the outage in Prometheus and keep liveness available.
 export PGHOST=127.0.0.1 PGPORT=15432 PGUSER=postgres PGDATABASE=postgres PGPASSWORD=local-only PGCONNECT_TIMEOUT=2
 export TEST_DB_CONTAINER=cg-monitor-acceptance-db-1

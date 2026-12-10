@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Is this flight offer still buyable, and at the price the traveller was shown?
  *
@@ -67,7 +68,7 @@ export async function revalidateFlight(input: { provider?: string; flightPayload
 
     let priceData: any;
     try {
-        const res = await fetch(`https://api.duffel.com/air/offers/${offerId}/actions/price`, {
+        const res = await supplierFetch('duffel', 'quote', `https://api.duffel.com/air/offers/${offerId}/actions/price`, {
             method: 'POST',
             headers: {
                 Authorization:     `Bearer ${token}`,
@@ -91,7 +92,7 @@ export async function revalidateFlight(input: { provider?: string; flightPayload
             // can surface the real error in its own words.
             return { success: true, seatsAvailable: true, priceChanged: false };
         }
-        priceData = await res.json();
+        priceData = await supplierJson(res);
     } catch (err: any) {
         console.error('[revalidate] Duffel price action threw:', err?.message);
         return { success: true, seatsAvailable: true, priceChanged: false };

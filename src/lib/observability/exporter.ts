@@ -1,34 +1,36 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Agent, request } from 'node:https';
 import { join } from 'node:path';
 import type { SafeEvent } from './events';
 import { operationalEvents } from './events';
 
-const route = 'GET /api/v2/health';
+import { completedRequests, requestContext, type RequestContext } from './request';
+
+import { supplierEvents, supplierEvidence, type SupplierEvent } from './suppliers';
+
+import { startWorkflows } from './workflow';
+
+import { captureOperationalFailure, startErrorGroups } from './error-groups';
+
+const environment = ['production', 'staging', 'development', 'test'].find(e => e === (process.env.DEPLOY_ENV ?? process.env.NODE_ENV)) ?? 'unknown';
 const now = () => (BigInt(Date.now()) * 1_000_000n).toString();
 const attr = (key: string, text: string) => ({ key, value: { stringValue: text } });
 const numbers = { DEBUG: 5, INFO: 9, WARN: 13, ERROR: 17, FATAL: 21 };
-const resource = { attributes: [attr('service.name', 'cheapestgo-api'), attr('service.instance.id', randomUUID())] };
+const resource = { attributes: [attr('service.name', 'cheapestgo-api'), attr('deployment.environment.name', environment), attr('service.instance.id', randomUUID())] };
 const scope = { name: 'cheapestgo.api' };
 type Signal = 'logs' | 'metrics' | 'traces';
 type RecordData = Record<string, unknown>;
-
-interface Correlation { requestId: string; traceId: string; spanId: string; start: string }
-
-// IDs are always minted here. No incoming header, baggage, URL or request object crosses this boundary.
-export function startHealthRequest(): Correlation {
-    return { requestId: randomUUID(), traceId: randomBytes(16).toString('hex'), spanId: randomBytes(8).toString('hex'), start: now() };
-}
 
 class Exporter {
     private logs: RecordData[] = [];
     private spans: RecordData[] = [];
     private count = 0;
+    private series = new Map<string, { attributes: ReturnType<typeof attr>[]; count: number; duration: number }>();
     private dropped = { logs: 0, metrics: 0, traces: 0 };
     private started = now();
     private busy = false;
-    private latest?: Correlation;
+    private latest?: RequestContext;
     private timer: NodeJS.Timeout;
     private transport: Agent;
 
@@ -42,22 +44,39 @@ class Exporter {
         this.timer.unref();
     }
 
-    log(event: SafeEvent, context?: Correlation): void {
+    dropLog(count = 1) { this.dropped.logs += count; }
+
+    log(event: SafeEvent, context?: RequestContext, attributes: RecordData[] = []): void {
         if (this.logs.length >= 256) { this.dropped.logs++; return; }
         this.logs.push({ timeUnixNano: now(), severityText: event.level, severityNumber: numbers[event.level],
             body: { stringValue: event.name }, attributes: [
+                ...attributes,
+                ...(context?.workflowId ? [attr('workflow.id', context.workflowId)] : []),
+                ...(context?.paymentKey ? [attr('payment.link', context.paymentKey)] : []),
                 ...(event.status === undefined ? [] : [{ key: 'http.response.status_code', value: { intValue: String(event.status) } }]),
                 ...(context ? [attr('request.id', context.requestId)] : []),
             ], ...(context ? { traceId: context.traceId, spanId: context.spanId } : {}) });
     }
 
-    health(context: Correlation): void {
-        this.count++;
-        this.latest = context;
-        this.log({ level: 'INFO', name: 'api.health', status: 200 }, context);
+    completed(context: RequestContext, status: number, durationMs: number): void {
+        const health = context.route === '/api/v2/health' && context.method === 'GET' && status === 200;
+        if (health) { this.count++; this.latest = context; }
+        const labels = [attr('http.route', context.route), attr('http.request.method', context.method),
+            attr('http.status_class', Math.floor(status / 100) + 'xx')];
+        const key = [context.method, context.route, Math.floor(status / 100)].join(' ');
+        const series = this.series.get(key) ?? { attributes: labels, count: 0, duration: 0 };
+        series.count++;
+        series.duration += durationMs;
+        this.series.set(key, series);
+        const attributes = [...labels, { key: 'duration.ms', value: { doubleValue: durationMs } }];
+        const stage = /\/search(?:\/stream)?$/.test(context.route) ? 'search' :
+            /\/(prebook|revalidate|offers\/:offerId|property\/:id)$/.test(context.route) ? 'selection' : undefined;
+        if (context.workflowId && stage) attributes.push(attr('workflow.stage', stage));
+        this.log({ level: status >= 500 ? 'ERROR' : 'INFO', name: health ? 'api.health' : 'api.request', status }, context, attributes);
         if (this.spans.length >= 256) { this.dropped.traces++; return; }
-        this.spans.push({ traceId: context.traceId, spanId: context.spanId, name: route, kind: 2,
-            startTimeUnixNano: context.start, endTimeUnixNano: now(), attributes: [attr('request.id', context.requestId)] });
+        this.spans.push({ traceId: context.traceId, spanId: context.spanId, name: context.method + ' ' + context.route, kind: 2,
+            startTimeUnixNano: context.start, endTimeUnixNano: String(BigInt(context.start) + BigInt(Math.round(durationMs * 1e6))),
+            attributes: [...attributes, attr('request.id', context.requestId), { key: 'http.response.status_code', value: { intValue: String(status) } }] });
     }
 
     private post(signal: Signal, data: RecordData, items: number): Promise<void> {
@@ -99,8 +118,21 @@ class Exporter {
                 asInt: '1', timeUnixNano: latest.start, traceId: latest.traceId, spanId: latest.spanId,
             }] } : {}) }]), sum('cheapestgo_telemetry_dropped', (Object.entries(this.dropped)).map(([signal, value]) =>
                 ({ ...point(value), attributes: [attr('signal', signal)] })))];
+            const routes = Array.from(this.series.values());
+            metrics.push(sum('cheapestgo_http_requests', routes.map(r => ({ ...point(r.count), attributes: r.attributes }))));
+            metrics.push(sum('cheapestgo_http_duration_ms', routes.map(r => ({ startTimeUnixNano: this.started, timeUnixNano,
+                asDouble: r.duration, attributes: r.attributes }))));
+            const evidence = supplierEvidence();
+            const metricData = [...metrics as RecordData[], { name: 'cheapestgo_supplier_evidence_seconds', gauge: {
+                dataPoints: evidence.flatMap(e => (['success', 'failure'] as const).map(outcome => ({
+                    timeUnixNano, asDouble: e[outcome] ?? 0, attributes: [attr('provider', e.provider), attr('outcome', outcome)],
+                }))),
+            } }, { name: 'cheapestgo_supplier_active', gauge: { dataPoints: [
+                ...evidence.map(e => ({ timeUnixNano, asInt: '1', attributes: [attr('provider', e.provider)] })),
+                ...['rakuten', 'mystifly_search'].map(provider => ({ timeUnixNano, asInt: '0', attributes: [attr('provider', provider)] })),
+            ] } }];
             await Promise.all([
-                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics }] }] }, 4),
+                this.post('metrics', { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: metricData }] }] }, 6 + 3 * evidence.length + 2 * routes.length),
                 ...(logs.length ? [this.post('logs', { resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords: logs }] }] }, logs.length)] : []),
                 ...(spans.length ? [this.post('traces', { resourceSpans: [{ resource, scopeSpans: [{ scope, spans }] }] }, spans.length)] : []),
             ]);
@@ -113,9 +145,37 @@ export function configureMonitoring(): void {
     if (!process.env.TELEMETRY_ENDPOINT || exporter) return;
     try {
         exporter = new Exporter(new URL(process.env.TELEMETRY_ENDPOINT), process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring');
-        operationalEvents.subscribe(value => exporter?.log(value as SafeEvent));
+        operationalEvents.subscribe(value => exporter?.log(value as SafeEvent, requestContext.getStore()));
+        const workflows = startWorkflows(e => {
+            if (e.outcome === 'failed') captureOperationalFailure(e.stage === 'payment' ? 'payment' : 'booking', e.stage, e.outcome, e.context);
+            exporter?.log({ level: e.outcome === 'failed' ? 'ERROR' : 'INFO', name: 'booking.workflow' }, e.context,
+            [attr('workflow.stage', e.stage), attr('workflow.outcome', e.outcome)]);
+        }, () => exporter?.dropLog());
+        startErrorGroups(workflows.sql, (g, count) => exporter?.log({ level: 'ERROR', name: 'error.group' }, g.context, [
+            attr('error.group', g.fingerprint), attr('error.category', g.category), attr('error.operation', g.operation),
+            attr('error.kind', g.kind), { key: 'error.count', value: { intValue: count } },
+        ]), n => exporter?.dropLog(n));
+        supplierEvents.subscribe(value => {
+            const e = value as SupplierEvent;
+            if ((e.business === 'failed' || e.business === 'timeout') && (e.phase === 'attempt' || (e.status ?? 0) < 400)) {
+                captureOperationalFailure(e.provider === 'stripe' ? 'payment' : 'supplier', `${e.provider}.${e.operation}`, e.code ?? e.business);
+            }
+            exporter?.log({ level: e.business === 'failed' || e.business === 'timeout' ? 'WARN' : 'INFO',
+                name: `supplier.${e.phase}`, status: e.status }, requestContext.getStore(), [attr('provider', e.provider),
+                attr('operation', e.operation), attr('attempt.id', e.attemptId), attr('transport', e.transport), attr('business', e.business),
+                { key: 'duration.ms', value: { doubleValue: e.durationMs } }, ...(e.code ? [attr('provider.code', e.code)] : [])]);
+        });
+        completedRequests.subscribe(value => {
+            const { context, status, durationMs } = value as { context: RequestContext; status: number; durationMs: number };
+            exporter?.completed(context, status, durationMs);
+        });
     } catch {
         console.error('[monitoring] Export disabled: check HTTPS endpoint and certificate files');
     }
 }
-export function finishHealthRequest(context: Correlation): void { exporter?.health(context); }
+
+export function recordClientEvent(event: { surface: string; kind: string; requestId: string }): void {
+    exporter?.log({ level: 'WARN', name: 'client.error' }, requestContext.getStore(), [
+        attr('client.surface', event.surface), attr('client.kind', event.kind), attr('client.request_id', event.requestId),
+    ]);
+}

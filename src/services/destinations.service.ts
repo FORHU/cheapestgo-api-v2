@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { config } from '@/config';
 import { CITY_ALIASES, matchAliasQuery, resolveHotelDbCities } from '@/lib/cityAliases';
 import { storedCountryCodes } from '@/lib/geo/territories';
@@ -269,9 +270,9 @@ export class DestinationsService {
             + `?types=${types}&limit=8&language=${language}&proximity=${proximity}&access_token=${token}`;
 
         try {
-            const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+            const res = await supplierFetch('mapbox', 'search', url, { signal: AbortSignal.timeout(6000) });
             if (!res.ok) return [];
-            const data = await res.json() as { features?: any[] };
+            const data = await supplierJson(res) as { features?: any[] };
 
             const mapped: AutocompleteResult[] = (data.features ?? []).map((feature: any) => {
                 const cityName  = feature.text_en ?? feature.text ?? '';
@@ -378,9 +379,9 @@ export class DestinationsService {
             `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(name)}.json`
             + `?types=place,region,locality&limit=1&language=en${country}&access_token=${token}`;
         try {
-            const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+            const res = await supplierFetch('mapbox', 'search', url, { signal: AbortSignal.timeout(6000) });
             if (!res.ok) return null;
-            const feature = ((await res.json() as { features?: any[] }).features ?? [])[0];
+            const feature = ((await supplierJson(res) as { features?: any[] }).features ?? [])[0];
             if (!feature || !Array.isArray(feature.center)) return null;
             return {
                 lng:       feature.center[0],

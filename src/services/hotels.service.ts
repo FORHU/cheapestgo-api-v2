@@ -1,3 +1,5 @@
+import { workflowStep } from '@/lib/observability/workflow';
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { HotelsRepository } from '@/repositories/hotels.repository';
 import type { FeaturedStay } from '@/types/hotels';
 import { hotelCountry } from '@/lib/geo/territories';
@@ -51,14 +53,14 @@ function getEtgToken(): string {
 
 async function fetchEtgByHid(hid: number): Promise<{ id: string; amenities: string[] } | null> {
     try {
-        const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+        const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
             method:  'POST',
             headers: { 'Authorization': `Basic ${getEtgToken()}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({ hid, language: 'en' }),
             signal:  AbortSignal.timeout(8_000),
         });
         if (!res.ok) return null;
-        const json: any = await res.json();
+        const json: any = await supplierJson(res);
         const d = json?.data;
         if (!d) return null;
         const amenities: string[] = (d.amenity_groups ?? [])
@@ -72,14 +74,14 @@ async function fetchEtgBySlugs(slugs: string[]): Promise<Map<string, string[]>> 
     const map = new Map<string, string[]>();
     if (!slugs.length) return map;
     try {
-        const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+        const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
             method:  'POST',
             headers: { 'Authorization': `Basic ${getEtgToken()}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({ ids: slugs, language: 'en' }),
             signal:  AbortSignal.timeout(12_000),
         });
         if (!res.ok) return map;
-        const json: any   = await res.json();
+        const json: any   = await supplierJson(res);
         const hotels: any[] = json?.data?.hotels ?? [];
         for (const h of hotels) {
             const amenities: string[] = (h.amenity_groups ?? [])
@@ -133,7 +135,7 @@ async function enrichHotelRating(content: {
 
         const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
         if (!res.ok) return null;
-        const json = await res.json() as any;
+        const json = await supplierJson(res) as any;
 
         const candidate = json?.candidates?.[0];
         if (!candidate?.rating) return null;
@@ -906,6 +908,7 @@ export class HotelsService {
             automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
         }, { idempotencyKey });
 
+        workflowStep('booking', 'started', paymentIntent.id, true);
         // The attempt, opened beside the sale it may become. Best-effort and never fatal:
         // the charge exists either way, and a missing record is a gap, not a failed payment.
         const attempt = await this.lifecycle.open({
@@ -1547,10 +1550,12 @@ export class HotelsService {
 
         const params = await this.lifecycle.confirmParamsFor(record);
         if (!params) {
+            workflowStep('confirmation', 'pending', paymentIntentId);
             return { handled: true, completed: false, reason: 'awaiting the traveller\'s details', reference: record.reference };
         }
 
         const result: any = await this.confirmBooking(params as any, { actor: 'webhook' });
+        workflowStep('confirmation', result?.success === true ? (result.data?.status === 'pending' ? 'pending' : 'succeeded') : 'failed', paymentIntentId);
         return {
             handled: true, completed: result?.success === true, reference: record.reference,
             ...(result?.success === true ? {} : { reason: result?.error ?? 'not completed' }),

@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * ETG (WorldOTA / RateHawk) B2B content client.
  *
@@ -117,7 +118,7 @@ export async function fetchEtgHotelContent(hotelIds: string[]): Promise<Map<stri
     for (let i = 0; i < hotelIds.length; i += BATCH) {
         const batch = hotelIds.slice(i, i + BATCH);
         try {
-            const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+            const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
                 method:  'POST',
                 headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
                 body:    JSON.stringify({ ids: batch, language: 'en' }),
@@ -128,7 +129,7 @@ export async function fetchEtgHotelContent(hotelIds: string[]): Promise<Map<stri
                 continue;
             }
 
-            const json = await res.json() as any;
+            const json = await supplierJson(res) as any;
             const hotels: any[] = json?.data?.hotels ?? json?.hotels ?? [];
 
             for (const h of hotels) {

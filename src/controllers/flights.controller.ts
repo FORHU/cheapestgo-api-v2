@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 import { Request, Response, NextFunction } from 'express';
 import { revalidateFlight } from '@/lib/flights/revalidate';
 import { z } from 'zod';
@@ -80,8 +81,9 @@ export class FlightsController {
                 sessionId:       z.string(),
             }).parse(req.body);
             const result = await svc.confirm(paymentIntentId, sessionId, req.user!.sub);
+            workflowStep('confirmation', 'succeeded', paymentIntentId);
             res.json(result);
-        } catch (err) { next(err); }
+        } catch (err) { workflowStep('confirmation', err?.code === 'BOOKING_PROCESSING' ? 'pending' : 'failed'); next(err); }
     };
 
     bookingStatus = async (req: Request, res: Response, next: NextFunction) => {

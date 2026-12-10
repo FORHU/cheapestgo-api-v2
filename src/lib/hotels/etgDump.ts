@@ -1,3 +1,4 @@
+import { observeResult, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import zlib from 'zlib';
 import { once } from 'events';
 import { Prisma } from '@prisma/client';
@@ -63,7 +64,7 @@ export async function getDumpUrl(type: 'full' | 'incremental'): Promise<string> 
         ? `${ETG_BASE}/hotel/info/incremental_dump/`
         : `${ETG_BASE}/hotel/info/dump/`;
 
-    const res = await fetch(endpoint, {
+    const res = await supplierFetch('etg', 'lookup', endpoint, {
         method:  'POST',
         headers: { Authorization: `Basic ${etgToken()}`, 'Content-Type': 'application/json' },
         body:    JSON.stringify({ language: 'en' }),
@@ -71,7 +72,7 @@ export async function getDumpUrl(type: 'full' | 'incremental'): Promise<string> 
     });
     if (!res.ok) throw new Error(`ETG dump endpoint ${res.status}`);
 
-    const json = await res.json() as { data?: { url?: string } };
+    const json = await supplierJson(res) as { data?: { url?: string } };
     const url = json?.data?.url;
     if (!url) throw new Error(`No dump URL in response: ${JSON.stringify(json).slice(0, 200)}`);
     return url;
@@ -195,7 +196,7 @@ export async function processDump(
 
     let res: Response;
     try {
-        res = await fetch(dumpUrl, { signal: stall.signal });
+        res = await supplierFetch('etg', 'download', dumpUrl, { signal: stall.signal });
     } catch (err) {
         clearTimeout(stallTimer);
         throw err;
@@ -310,7 +311,8 @@ export async function processDump(
         clearTimeout(stallTimer);
     }
     await pump;
-    if (pumpError) throw pumpError;
+    if (pumpError) { observeResult(res, 'failed'); throw pumpError; }
+    observeResult(res, 'success');
 
     if (!options.dryRun) await flushBatch(batch, stats);
     return stats;

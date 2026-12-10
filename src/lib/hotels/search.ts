@@ -1,4 +1,5 @@
-﻿/**
+import { attempt, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
+/**
  * TravelgateX hotel search — core logic ported from the Next.js monolith.
  * Handles caching, OTV portfolio queries, ETG fallback, and result normalization.
  */
@@ -555,7 +556,7 @@ async function fetchEtgHotelNames(hotelIds: string[]): Promise<Map<string, strin
         try {
             const abort   = new AbortController();
             const timeout = setTimeout(() => abort.abort(), 5_000);
-            const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+            const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
                 method:  'POST',
                 headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
                 body:    JSON.stringify({ ids: batch, language: 'en' }),
@@ -563,7 +564,7 @@ async function fetchEtgHotelNames(hotelIds: string[]): Promise<Map<string, strin
             });
             clearTimeout(timeout);
             if (!res.ok) { console.warn(`[tgx-search] ETG hotel/info ${res.status}`); continue; }
-            const json: any   = await res.json();
+            const json: any   = await supplierJson(res);
             const hotels: any[] = json?.data?.hotels ?? json?.hotels ?? [];
             for (const h of hotels) {
                 const id   = String(h.id ?? h.hotel_id ?? '');
@@ -603,14 +604,14 @@ async function fetchEtgAmenitiesByHids(
             const hid = parseInt(id, 10);
             if (isNaN(hid)) return;
             try {
-                const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+                const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
                     method:  'POST',
                     headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
                     body:    JSON.stringify({ hid, language: 'en' }),
                     signal:  AbortSignal.timeout(8_000),
                 });
                 if (!res.ok) return;
-                const json: any = await res.json();
+                const json: any = await supplierJson(res);
                 const d = json?.data;
                 if (!d) return;
                 // Same response, parsed for everything it carries rather than
@@ -839,7 +840,7 @@ async function getEtgRegionId(cityName: string, countryCode?: string, rung?: str
         const query = cityName.split(',')[0].trim();
         const abort = new AbortController();
         const t     = setTimeout(() => abort.abort(), 5_000);
-        const res   = await fetch('https://api.worldota.net/api/b2b/v3/search/multicomplete/', {
+        const res   = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/search/multicomplete/', {
             method:  'POST',
             headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({ query, language: 'en' }),
@@ -847,7 +848,7 @@ async function getEtgRegionId(cityName: string, countryCode?: string, rung?: str
         });
         clearTimeout(t);
         if (!res.ok) return null;
-        const data: any    = await res.json();
+        const data: any    = await supplierJson(res);
         return pickEtgRegion(data?.data?.regions ?? [], query, { iso: resolveIsoCode(countryCode), rung });
     } catch {
         return null;
@@ -859,7 +860,7 @@ async function fetchEtgHotelInfo(id: string): Promise<any | null> {
         const token = getEtgToken();
         const abort = new AbortController();
         const t     = setTimeout(() => abort.abort(), 4_000);
-        const res   = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+        const res   = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
             method:  'POST',
             headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({ id, language: 'en' }),
@@ -867,7 +868,7 @@ async function fetchEtgHotelInfo(id: string): Promise<any | null> {
         });
         clearTimeout(t);
         if (!res.ok) return null;
-        const json: any = await res.json();
+        const json: any = await supplierJson(res);
         const data = json?.data ?? null;
         if (process.env.NODE_ENV === 'development' && data) {
             console.log(`[etg-info] hotel ${id} amenity_groups:`, JSON.stringify(data.amenity_groups ?? 'MISSING').slice(0, 300));
@@ -896,7 +897,7 @@ async function searchEtgCity(
 
         const serpAbort   = new AbortController();
         const serpTimeout = setTimeout(() => serpAbort.abort(), 20_000);
-        const serpRes     = await fetch('https://api.worldota.net/api/b2b/v3/search/serp/region/', {
+        const serpRes     = await supplierFetch('etg', 'search', 'https://api.worldota.net/api/b2b/v3/search/serp/region/', {
             method:  'POST',
             headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -914,7 +915,7 @@ async function searchEtgCity(
 
         if (!serpRes.ok) { console.warn(`[tgx-search] ETG SERP ${serpRes.status}`); return empty; }
 
-        const serpData: any  = await serpRes.json();
+        const serpData: any  = await supplierJson(serpRes);
         const hotels: any[] = serpData?.data?.hotels ?? [];
         console.log(`[tgx-search] ETG SERP: ${hotels.length} hotels for "${cityName}"`);
         if (!hotels.length) return empty;
@@ -1748,6 +1749,7 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
     // answer we already had. See ADR-0005.
     const cached = await timed('cache-read', () => readCachedSearch(key));
     if (cached) {
+        attempt('travelgatex', 'search')('cache', 'none', 'cache_hit');
         console.log(`[tgx-search] HIT ${key}`);
         return boundToSubArea(cached, params);
     }
