@@ -147,16 +147,18 @@ export class SupportRepository {
         body:           string;
         senderAdminId?: string | null;
         noticeCode?:    string | null;
+        sourceBrand?:   string;
     }): Promise<SupportMessageRow> {
         const [message] = await prisma.$transaction([
             prisma.$queryRaw<SupportMessageRow[]>(Prisma.sql`
-                INSERT INTO support_messages (conversation_id, sender_type, sender_admin_id, body, notice_code)
+                INSERT INTO support_messages (conversation_id, sender_type, sender_admin_id, body, notice_code, source_brand)
                 VALUES (
                     ${input.conversationId}::uuid,
                     ${input.sender},
                     ${input.senderAdminId ?? null}::uuid,
                     ${input.body},
-                    ${input.noticeCode ?? null}
+                    ${input.noticeCode ?? null},
+                    ${input.sourceBrand ?? null}
                 )
                 RETURNING id, conversation_id, sender_type, sender_admin_id, body, notice_code, created_at,
                           translated_body, translated_lang, translation_status

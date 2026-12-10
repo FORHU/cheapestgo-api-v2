@@ -1265,6 +1265,7 @@ model support_messages {
   id                          String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   conversation_id             String                        @db.Uuid
   sender_type                 String
+  source_brand                String?
   sender_admin_id             String?                       @db.Uuid
   body                        String
   created_at                  DateTime                      @default(now()) @db.Timestamptz(6)
