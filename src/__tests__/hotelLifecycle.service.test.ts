@@ -3,8 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('@/lib/stripe', () => ({
     stripe: { paymentIntents: { capture: vi.fn(), retrieve: vi.fn(), cancel: vi.fn() } },
 }));
+vi.mock('@/lib/admin/notify', () => ({ createNotification: vi.fn().mockResolvedValue(undefined) }));
 
 import { stripe } from '@/lib/stripe';
+import { createNotification } from '@/lib/admin/notify';
 import { HotelBookingLifecycleService } from '@/services/hotelBookingLifecycle.service';
 import type { HotelBookingLifecycleRepository, LifecycleRecord } from '@/repositories/hotelBookingLifecycle.repository';
 import { HotelProviderError, type HotelProvider } from '@/lib/hotels/providers/types';
@@ -255,6 +257,23 @@ describe('recording outcomes', () => {
         expect(transitions()).toEqual(['SUPPLIER_BOOKING→NEEDS_REVIEW', 'SUPPLIER_BOOKING→NEEDS_REVIEW']);
         expect(repo.transition.mock.calls[0][3].patch.failureCode).toBe('CAPTURE_FAILED');
         expect(repo.transition.mock.calls[1][3].patch.failureCode).toBe('PRICE_CHANGED_AFTER_BOOKING');
+    });
+
+    /**
+     * NEEDS_REVIEW out of SUPPLIER_BOOKING is a supplier reservation we have not been paid
+     * for, held by an authorisation that Stripe cancels seven days on. Nothing sweeps for it —
+     * reconciliation only looks at payments that already succeeded — so the notification is
+     * the only thing standing between that state and a silently lost charge.
+     */
+    it('tells someone about every road to NEEDS_REVIEW', async () => {
+        await svc.flagCaptureFailure(REF, 'declined', 'browser');
+        await svc.flagPriceMoved(REF, 100, 130, 'browser');
+        await svc.cancelUnconfirmed(REF, 'no answer', 'browser');
+
+        expect(createNotification).toHaveBeenCalledTimes(3);
+        const bodies = vi.mocked(createNotification).mock.calls.map((c) => `${c[0]} ${c[1]}`);
+        expect(bodies.filter((b) => /authorisation expires seven days/.test(b))).toHaveLength(2);
+        expect(bodies.every((b) => b.includes(REF))).toBe(true);
     });
 });
 

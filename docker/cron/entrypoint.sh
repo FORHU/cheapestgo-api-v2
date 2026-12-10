@@ -14,7 +14,7 @@ set -eu
 : "${CRON_SECRET:?CRON_SECRET is not set — every job would 401}"
 
 umask 077
-printf 'Authorization: Bearer %s\n' "$CRON_SECRET" > /run/cron-auth
+printf 'Authorization: Bearer %s\nX-Job-Source: supercronic\n' "$CRON_SECRET" > /run/cron-auth
 
 case "${CRON_SCHEDULE:-full}" in
     full) exec supercronic /app/crontab ;;

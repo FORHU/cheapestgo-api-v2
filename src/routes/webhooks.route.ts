@@ -1,3 +1,4 @@
+import { webhookDelivery } from '@/lib/monitoring/schedule';
 import { workflowStep } from '@/lib/observability/workflow';
 import { emitEvent } from '@/lib/observability/events';
 /**
@@ -96,6 +97,7 @@ router.post(
         logger.info('[webhooks/flight-supplier] Received event', { type: event.type, id: event.id });
 
         const eventType: string = event?.type ?? '';
+        webhookDelivery('duffel', event?.id);
         logger.info('[webhooks/duffel] Received event', { type: eventType, id: event?.id });
 
         try {
@@ -262,6 +264,7 @@ router.post(
         }
 
         if (event.type.startsWith('payment_intent.')) workflowStep('webhook', 'received', (event.data.object as Stripe.PaymentIntent).id);
+        webhookDelivery('stripe', event.id);
         logger.info('[webhooks/stripe] Received event', { type: event.type, id: event.id });
 
         // ── Claim the event before handling it ────────────────────────────────────

@@ -24,6 +24,7 @@
  */
 
 import { stripe } from '@/lib/stripe';
+import { createNotification } from '@/lib/admin/notify';
 import {
     isHotelProviderError,
     type HotelProvider,
@@ -234,10 +235,9 @@ export class HotelBookingLifecycleService {
                 } else {
                     // The supplier said no but the hold could not be released: the customer's
                     // money is stuck, which is for a person to fix rather than a failure to file.
-                    await this.repo.transition(ctx.reference, 'SUPPLIER_BOOKING', 'NEEDS_REVIEW', {
-                        actor: ctx.actor, reason: 'supplier refused and the authorisation could not be voided',
-                        patch: { failureCode: 'VOID_FAILED', failureMessage: message },
-                    });
+                    await this.needsReview(ctx.reference, 'SUPPLIER_BOOKING', ctx.actor,
+                        'supplier refused and the authorisation could not be voided',
+                        { failureCode: 'VOID_FAILED', failureMessage: message });
                 }
             }
             return { kind: 'failed', response: { success: false, providerConfirmed: false, reference: ctx.reference, error: message } };
@@ -261,10 +261,9 @@ export class HotelBookingLifecycleService {
         }
 
         if (ctx.reference && ctx.claimed) {
-            await this.repo.transition(ctx.reference, 'SUPPLIER_BOOKING', 'NEEDS_REVIEW', {
-                actor: ctx.actor, reason: 'supplier outcome unknown; payment kept',
-                patch: { failureCode: code ?? 'UNKNOWN_OUTCOME', failureMessage: message },
-            });
+            await this.needsReview(ctx.reference, 'SUPPLIER_BOOKING', ctx.actor,
+                'supplier outcome unknown; payment kept',
+                { failureCode: code ?? 'UNKNOWN_OUTCOME', failureMessage: message });
         }
         return {
             kind: 'failed',
@@ -328,20 +327,50 @@ export class HotelBookingLifecycleService {
         await this.repo.markPayment(paymentIntentId, 'captured');
     }
 
+    /**
+     * Every road to NEEDS_REVIEW, so that none of them is silent.
+     *
+     * NEEDS_REVIEW out of SUPPLIER_BOOKING means a supplier reservation exists that we have
+     * not been paid for. The hold on that money is an authorisation, and Stripe cancels an
+     * uncaptured one exactly seven days after it was made; it cannot be renewed. Nothing
+     * announced the state until now, and nothing sweeps for it either — the reconciliation
+     * job only considers payments that already succeeded, so a never-captured one is invisible
+     * to it by construction. CG-EK8YNF sat here for six days and was eleven hours from losing
+     * both the money and the free-cancellation window when a person found it by hand.
+     */
+    private async needsReview(
+        reference: string,
+        from: HotelBookingStatus,
+        actor: LifecycleActor,
+        reason: string,
+        patch: { failureCode: string; failureMessage: string },
+    ): Promise<TransitionResult> {
+        const moved = await this.repo.transition(reference, from, 'NEEDS_REVIEW', { actor, reason, patch });
+        await createNotification(
+            `Hotel booking ${reference} needs review — ${patch.failureCode}`,
+            `${reason}. ${patch.failureMessage}`.slice(0, 400) + (from === 'SUPPLIER_BOOKING'
+                ? ' The supplier reservation stands and the card is only authorised, so no money '
+                  + 'has been taken. The authorisation expires seven days after it was made and '
+                  + 'cannot be renewed: capture it, or cancel with the supplier and void, before '
+                  + 'then. Check the free-cancellation deadline too — it may fall first.'
+                : ' Nothing has been refunded. A person decides what happens to the money.'),
+            'alert',
+        );
+        return moved;
+    }
+
     /** The supplier holds a reservation and we could not take the money for it. */
     flagCaptureFailure(reference: string, message: string, actor: LifecycleActor) {
-        return this.repo.transition(reference, 'SUPPLIER_BOOKING', 'NEEDS_REVIEW', {
-            actor, reason: 'supplier booked but the payment could not be captured',
-            patch: { failureCode: 'CAPTURE_FAILED', failureMessage: message },
-        });
+        return this.needsReview(reference, 'SUPPLIER_BOOKING', actor,
+            'supplier booked but the payment could not be captured',
+            { failureCode: 'CAPTURE_FAILED', failureMessage: message });
     }
 
     /** The supplier booked at a price beyond what the guest agreed to. A person decides. */
     flagPriceMoved(reference: string, quoted: number, booked: number, actor: LifecycleActor) {
-        return this.repo.transition(reference, 'SUPPLIER_BOOKING', 'NEEDS_REVIEW', {
-            actor, reason: 'supplier booked at a higher price than quoted',
-            patch: { failureCode: 'PRICE_CHANGED_AFTER_BOOKING', failureMessage: `quoted ${quoted}, booked ${booked}` },
-        });
+        return this.needsReview(reference, 'SUPPLIER_BOOKING', actor,
+            'supplier booked at a higher price than quoted',
+            { failureCode: 'PRICE_CHANGED_AFTER_BOOKING', failureMessage: `quoted ${quoted}, booked ${booked}` });
     }
 
     // ── Cancellation, recorded alongside the existing flow ──────────────────
@@ -364,10 +393,9 @@ export class HotelBookingLifecycleService {
 
     /** The supplier did not say, and could not be asked: a person finds out before money moves. */
     cancelUnconfirmed(reference: string, message: string, actor: LifecycleActor) {
-        return this.repo.transition(reference, 'CANCEL_REQUESTED', 'NEEDS_REVIEW', {
-            actor, reason: 'supplier outcome unknown for the cancellation; nothing refunded',
-            patch: { failureCode: 'CANCEL_UNCONFIRMED', failureMessage: message },
-        });
+        return this.needsReview(reference, 'CANCEL_REQUESTED', actor,
+            'supplier outcome unknown for the cancellation; nothing refunded',
+            { failureCode: 'CANCEL_UNCONFIRMED', failureMessage: message });
     }
 
     /**

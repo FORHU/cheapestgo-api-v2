@@ -1,4 +1,4 @@
-﻿import { randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 
 export type Provider = 'travelgatex' | 'etg' | 'duffel' | 'mystifly' | 'stripe' | 'resend' | 'smtp' | 'mapbox';
@@ -12,7 +12,7 @@ export const supplierEvents = channel('cheapestgo.supplier');
 const knownCodes = new Set(['ALL_PROCESSES_FAILED', 'WRONG_FIELD', 'NO_RESULTS', 'ACCESS_ERROR', 'VALIDATION_ERROR',
     'offer_no_longer_available', 'invalid_request', 'rate_limit', 'card_declined', 'payment_intent_unexpected_state',
     'insufficient_balance', 'validation_error', 'invalid_api_key', 'rate_limit_exceeded', 'missing_required_field', 'application_error', 'invalid', 'timeout', '104', '204']);
-function codeOf(code: unknown) {
+export function codeOf(code: unknown) {
     if (typeof code !== 'string' && typeof code !== 'number') return undefined;
     return knownCodes.has(String(code)) || /^\d{3}$/.test(String(code)) ? String(code) : 'other';
 }

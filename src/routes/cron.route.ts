@@ -1,3 +1,4 @@
+import { scheduledRequest } from '@/lib/monitoring/schedule';
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Cron endpoints — all require Bearer <CRON_SECRET> authorization.
@@ -45,6 +46,7 @@ function requireCronSecret(req: Request, res: Response, next: NextFunction) {
     if (!cronSecret || req.headers.authorization !== `Bearer ${cronSecret}`) {
         return res.status(401).json({ error: 'Unauthorized' });
     }
+    scheduledRequest(req.headers['x-job-source']);
     next();
 }
 

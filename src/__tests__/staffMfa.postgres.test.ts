@@ -33,6 +33,7 @@ import { prisma } from '@/lib/prisma';
 import { config } from '@/config';
 import authRouter from '@/routes/auth.route';
 import adminRouter from '@/routes/admin.route';
+import monitoringRouter from '@/routes/admin-monitoring.route';
 import supportRouter from '@/routes/admin-support.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 import { authenticate } from '@/middleware/auth.middleware';
@@ -47,6 +48,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         const app = express();
         app.use(express.json(), cookieParser());
         app.use('/auth', authRouter);
+        app.use('/admin/monitoring', monitoringRouter);
         app.use('/admin/support', supportRouter);
         app.use('/admin', adminRouter);
         app.get('/live', authenticate, (_req, res) => { void openEventStream(res, { conversationId: null }); });
@@ -60,7 +62,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         await prisma.$disconnect();
     });
 
-    async function account(role: 'admin' | 'support_agent' | 'support_manager') {
+    async function account(role: 'admin' | 'support_agent' | 'support_manager' | 'monitoring_reader') {
         const user = await prisma.users.create({ data: { email: `${randomUUID()}@example.test`, role,
             password_hash: await bcrypt.hash(password, 4) } });
         ids.push(user.id);
@@ -90,6 +92,21 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'login', adminEmail: email }));
         return { cookie: cookies(complete), totp, challenge };
     }
+
+    it('checks independently granted monitoring rights on the next request after revocation', async () => {
+        const reader = await account('monitoring_reader');
+        const { cookie } = await enroll(reader.email);
+        const get = (path:string) => request('GET', '/admin/monitoring/'+path, cookie).then(r=>r.status);
+        expect(await get('errors')).toBe(200);
+        for (const path of ['incidents','rules']) expect(await get(path)).toBe(403);
+        expect((await request('GET','/admin/users',cookie)).status).toBe(403);
+        const permission = {role:'monitoring_reader', permission:'monitoring.diagnostics.view'};
+        await prisma.role_permissions.deleteMany({where:permission});
+        try {
+            for (const path of ['errors','apis','logs','jobs','integrations','infrastructure','traces/'+'a'.repeat(32)]) expect(await get(path)).toBe(403);
+            expect(await get('overview?range=all')).toBe(400);
+        } finally { await prisma.role_permissions.create({data:permission}); }
+    });
 
     it('enforces manager-only assignment and holder-only return across real staff sessions', async () => {
         const manager = await account('support_manager');

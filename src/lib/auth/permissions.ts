@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma';
  * checks a permission needs to know the list grew.
  */
 export const PERMISSIONS = [
+    'monitoring.summary.view', 'monitoring.diagnostics.view', 'monitoring.incidents.manage', 'monitoring.rules.manage',
     'dashboard.view',
     'users.view', 'users.manage',
     'bookings.view', 'bookings.cancel', 'bookings.modify',
