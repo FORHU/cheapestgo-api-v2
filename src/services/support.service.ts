@@ -1,4 +1,5 @@
 import { AppError } from '@/middleware/error.middleware';
+import { canonicalBrandName } from '@/lib/brand';
 import { randomUUID } from 'node:crypto';
 import {
     ATTACHMENT_RETENTION_DAYS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES,
@@ -192,6 +193,7 @@ export class SupportService {
         const message = await this.repo.appendMessage({
             conversationId: row.id,
             sender:         'guest',
+            sourceBrand:    canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
             body:           text,
         });
         // Bound before anyone is told, so a reader never sees the message without its files.
