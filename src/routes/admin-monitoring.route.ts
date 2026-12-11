@@ -3,10 +3,12 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import type { Permission } from '@/lib/auth/permissions';
-import { bounds, filters, type Filters } from '@/lib/monitoring/source';
+import { bounds, filters, MonitoringIdentityMissing, type Filters } from '@/lib/monitoring/source';
 import { eventPage, logRows, traceRows } from '@/lib/monitoring/events';
 import { incidents, infrastructure, integrations, overview, rules } from '@/lib/monitoring/metrics';
-import { schedule, lastScheduled } from '@/lib/monitoring/schedule';
+import { boundedRead } from '@/repositories/adminOperations.repository';
+import { scheduledJobs } from '@/services/adminOperations.service';
+import { databaseReady } from '@/lib/observability/readiness';
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -28,17 +30,19 @@ function view(path: string, permission: Permission, load: (query: Filters, id: s
             return res.status(400).json({ message: 'Invalid trace ID.' });
         try {
             return res.json(await load(parsed.data, id));
-        } catch {
+        } catch (error) {
+            if (error instanceof MonitoringIdentityMissing) {
+                return res.status(503).json({ error: 'MONITORING_IDENTITY_MISSING', message: 'The API has no monitoring client certificate.' });
+            }
             return res.status(503).json({ message: 'Monitoring data is temporarily unavailable.' });
         }
     });
 }
-async function readDatabase<T>(query: Prisma.PrismaPromise<T>) {
-    const [, rows] = await prisma.$transaction([prisma.$executeRaw`SET LOCAL statement_timeout = '2500ms'`, query]);
-    return rows;
-}
 const diagnostic = 'monitoring.diagnostics.view';
-view('/overview', 'monitoring.summary.view', overview);
+view('/overview', 'monitoring.summary.view', async q => {
+    const summary = await overview(q);
+    return { ...summary, databaseReadyNow: summary.host.available ? undefined : await databaseReady() };
+});
 view('/apis', diagnostic, (q) => eventPage(q, true));
 view('/logs', diagnostic, (q) => eventPage(q, false));
 view('/traces/:id', diagnostic, (_q, id) => traceRows(id));
@@ -49,7 +53,7 @@ view('/rules', 'monitoring.rules.manage', rules);
 view('/errors', diagnostic, async (q) => {
     const { start, end } = bounds(q);
     if (q.service !== 'all' && q.service !== 'cheapestgo-api') return { rows: [], hasMore: false, end };
-    const rows = await readDatabase(prisma.$queryRaw<
+    const rows = await boundedRead(prisma.$queryRaw<
         Array<{ category: string; operation: string; kind: string; count: string; first: Date; last: Date }>
     >`
         SELECT category, operation, error_kind AS kind, occurrences::text AS count, first_seen AS first, last_seen AS last
@@ -58,34 +62,20 @@ view('/errors', diagnostic, async (q) => {
     return { end, rows: rows.slice(0, 25), hasMore: rows.length > 25 && q.page < 40 };
 });
 view('/jobs', diagnostic, async (q) => {
-    const inventory = schedule();
-    const [history, events] = await Promise.all([
-        readDatabase(
-            prisma.$queryRaw<
-                Array<{
-                    endpoint: string;
-                    last_run: Date;
-                    last_success: Date | null;
-                    status: number;
-                    duration_ms: number;
-                }>
-            >`SELECT endpoint,last_run,last_success,status,duration_ms FROM monitoring_scheduled_jobs ORDER BY endpoint LIMIT 100`,
-        ),
+    const [jobs, events] = await Promise.all([
+        scheduledJobs(),
         logRows(
             { ...q, service: 'cheapestgo-api' },
             ' | job_source="supercronic" or http_route=~"/api/v2/webhooks/.*" or job_outcome=~"failed|succeeded|skipped"',
-        ),
+        ).catch(() => null),
     ]);
     return {
-        jobs: inventory.map((job) => ({
-            ...job,
-            expected: lastScheduled(job.schedule, Date.now() - 120000),
-            last: history.find((r) => r.endpoint === job.endpoint) ?? null,
-        })),
-        attempts: events.rows.slice((q.page - 1) * 25, q.page * 25),
-        total: events.rows.length,
-        limited: events.limited,
-        end: events.end,
+        jobs,
+        attemptsAvailable: events !== null,
+        attempts: events?.rows.slice((q.page - 1) * 25, q.page * 25) ?? [],
+        total: events?.rows.length ?? 0,
+        limited: events?.limited ?? false,
+        end: events?.end ?? bounds(q).end,
     };
 });
 export default router;
