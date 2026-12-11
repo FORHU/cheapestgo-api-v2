@@ -351,6 +351,7 @@ export class HotelsController {
         try {
             const body = z.object({
                 offerId:  z.string().min(1),
+                locale:   z.string().optional(),
                 currency: z.string().length(3).optional(),
                 roomName: z.string().optional(),
                 adults:   z.coerce.number().int().min(1).optional(),
@@ -378,6 +379,7 @@ export class HotelsController {
                 checkOut:       z.string().optional(),
                 bundleFlightId: z.string().optional(),
                 displayedTotal: z.coerce.number().positive().optional(),
+                locale:         z.string().optional(),
                 // What the confirmation will need, if the traveller has already said. Optional and
                 // additive: with these, a booking can be finished from the payment event alone.
                 holder:         z.object({ firstName: z.string(), lastName: z.string(), email: z.string().email() }).optional(),

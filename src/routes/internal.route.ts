@@ -65,7 +65,7 @@ internalRouter.post('/create-booking', requireInternalAuth, async (req: Request,
             WHERE id = ${sessionId}::uuid
               AND status IN ('pending', 'initiated', 'payment_initiated', 'payment_authorized')
             RETURNING
-                id, user_id, provider, flight, passengers, contact,
+                id, user_id, provider, locale, flight, passengers, contact,
                 payment_intent_id, fare_policy,
                 duffel_pre_order_id, duffel_pre_order_pnr,
                 duffel_pre_order_tickets, duffel_pre_order_ticketed,
@@ -243,6 +243,7 @@ async function handleMystifly(
         data: {
             user_id: session.user_id,
             session_id: sessionId,
+            locale: session.locale,
             provider: 'mystifly',
             pnr,
             status: 'pnr_created',
@@ -307,8 +308,8 @@ async function markFailed(sessionId: string, paymentIntentId: string, reason: st
     // Insert a failed booking row so confirm/webhook can surface a clear error
     try {
         await prisma.$executeRaw`
-            INSERT INTO flight_bookings (session_id, provider, status, payment_intent_id)
-            SELECT bs.id, bs.provider, 'failed', ${paymentIntentId || null}::text
+            INSERT INTO flight_bookings (session_id, provider, status, locale, payment_intent_id)
+            SELECT bs.id, bs.provider, 'failed', bs.locale, ${paymentIntentId || null}::text
             FROM booking_sessions bs
             WHERE bs.id = ${sessionId}::uuid
             ON CONFLICT DO NOTHING

@@ -25,6 +25,7 @@ import { AppError } from '@/middleware/error.middleware';
 import { assertStripeAccount, productOf } from '@/lib/admin/reconciliation';
 import { fromStripeAmount } from '@/lib/pricing';
 import { lockFx } from '@/lib/payments/fxLock';
+import { normaliseLocale } from '@/lib/i18n/locale';
 import { canonicalBrandName } from '@/lib/brand';
 import { snapshotFromPolicy } from '@/lib/policies/snapshotFromPolicy';
 import { parseTgxOptionToken } from '@/lib/hotels/providers/travelgatex.provider';
@@ -239,6 +240,7 @@ export class BookingRebuildService {
             row = await prisma.bookings.create({
                 data: {
                     booking_id:        reference,
+                    locale:            normaliseLocale(draft.locale),
                     booking_reference: reference,
                     user_id:           userId,
                     property_name:     input.propertyName,

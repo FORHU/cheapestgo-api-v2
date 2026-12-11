@@ -234,11 +234,13 @@ export class HotelsService {
 
     /** The purchase options a confirmation needs that are not people. Undefined fields are left out. */
     private lifecycleDraft(p: {
+        locale?: string;
         adults?: number; children?: number; propertyImage?: string; specialRequests?: string;
         voucherCode?: string; discountAmount?: number; cancellationPolicies?: unknown;
         quotedPrice?: number; board?: string; holderPhone?: string;
     }): Record<string, unknown> {
         return Object.fromEntries(Object.entries({
+            locale: normaliseLocale(p.locale) ?? undefined,
             adults: p.adults, children: p.children, propertyImage: p.propertyImage,
             specialRequests: p.specialRequests, voucherCode: p.voucherCode,
             discountAmount: p.discountAmount, cancellationPolicies: p.cancellationPolicies,
@@ -631,6 +633,7 @@ export class HotelsService {
     // ââ Pre-book (validate + quote) âââââââââââââââââââââââââââââââââââââââââââ
 
     async preBook(params: {
+        locale?:   string;
         offerId:   string;
         currency?: string;
         roomName?: string;
@@ -737,6 +740,7 @@ export class HotelsService {
     // ââ Create Stripe Payment Intent ââââââââââââââââââââââââââââââââââââââââââ
 
     async createPayment(params: {
+        locale?:         string;
         userId:          string;
         prebookId:       string;
         amount:          number;
