@@ -54,6 +54,12 @@
 0 6 * * * curl -sf -X GET $APP_URL/api/v2/cron/check-price-alerts      -H @/run/cron-auth -o /dev/null
 0 7 * * * curl -sf -X GET $APP_URL/api/v2/cron/refresh-hotel-content   -H @/run/cron-auth -o /dev/null
 
+# Bookings taken before property snapshots existed, and any whose capture failed at confirm
+# (ADR-0007). Scoped to bookings, not the catalogue: 1.27M hotels are listed and only the
+# ones somebody is sleeping in need a phone number on the voucher they carry to the desk.
+# Adds only, so a booking keeps the property record its guest was actually shown.
+15 7 * * * curl -sf -X GET $APP_URL/api/v2/cron/property-snapshot-backfill -H @/run/cron-auth -o /dev/null
+
 # ── Weekly (Sunday 01:00 UTC) ─────────────────────────────────────────────────
 0 1 * * 0 curl -sf -X GET $APP_URL/api/v2/cron/sync-dest-cache        -H @/run/cron-auth -o /dev/null
 

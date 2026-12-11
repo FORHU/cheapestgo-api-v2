@@ -142,6 +142,33 @@ describe('rebuild', () => {
         });
     });
 
+    /**
+     * CG-EK8YNF was rebuilt by hand on 2026-12-10 and came out as the only booking on
+     * production without a hotel code: the supplier had not echoed one back, and this path
+     * inherited the null. The voucher a guest carries to a front desk reads its address,
+     * phone and desk hours out of `hotel_content` by that code, so without it the one
+     * document that identifies the stay prints a name and nothing else.
+     */
+    it('recovers the hotel code from the option token when the supplier never sent one', async () => {
+        // `[d<code>` is where TravelgateX puts it; everything else here is noise from a real token.
+        lifecycle.findByReference.mockResolvedValue({ ...attempt, hotelCode: null, prebookRef: 'TGX:31[a1[b261211[c261213[d9866104[enomeal' });
+
+        await service.rebuild('pi_1', input, { id: 'admin-1', email: 'ops@example.test' });
+
+        const data = prismaMock.bookings.create.mock.calls[0][0].data;
+        expect(data.hotel_id).toBe('9866104');
+        expect(data.provider_metadata).toMatchObject({ hotelCode: '9866104' });
+    });
+
+    it('leaves the hotel code null when neither the attempt nor the token has one', async () => {
+        lifecycle.findByReference.mockResolvedValue({ ...attempt, hotelCode: null, prebookRef: 'LITEAPI:opaque' });
+
+        await service.rebuild('pi_1', input, { id: 'admin-1', email: 'ops@example.test' });
+
+        // Guessed is worse than absent: a wrong code would point the voucher at another property.
+        expect(prismaMock.bookings.create.mock.calls[0][0].data.hotel_id).toBeNull();
+    });
+
     it('records FX, the cancellation terms and a lifecycle note beside the booking', async () => {
         await service.rebuild('pi_1', input, { email: 'ops@example.test' });
 

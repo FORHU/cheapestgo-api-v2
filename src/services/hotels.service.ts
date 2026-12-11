@@ -36,6 +36,8 @@ import { sendTransactionalEmail } from '@/lib/email/send';
 import { buildHotelConfirmationHtml, buildHotelCancellationHtml } from '@/lib/email/templates';
 import { parseTgxOptionToken } from '@/lib/hotels/providers/travelgatex.provider';
 import { propertyContact } from '@/lib/hotels/propertyContact';
+import { capturePropertySnapshot } from '@/lib/hotels/propertySnapshot';
+import { deskDetailsFor } from '@/lib/hotels/deskDetails';
 import { policyEmailText } from '@/lib/email/policyText';
 import { bookingReferenceFromBytes, isBookingReference, mintBookingReference } from '@/lib/payments/bookingReference';
 import { extractStripeFee, STRIPE_FEE_EXPAND } from '@/lib/payments/stripeFee';
@@ -1287,7 +1289,23 @@ export class HotelsService {
         // The property's own address, phone and desk hours. Read now rather than trusted from
         // the request: these belong to the property, not to the booking. Best-effort on purpose,
         // because a confirmation that is missing a phone number is still a confirmation.
-        const property = await propertyContact(hotelCode);
+        // The property as the supplier describes it today, kept with the booking so every
+        // document it produces says the same thing for as long as the booking exists. The
+        // catalogue is shared and mutable and three different jobs write different columns
+        // of it; this is the booking's own copy. Best-effort: the money has moved and the
+        // booking is recorded, so a supplier that will not answer costs a phone number.
+        const snapshot = await capturePropertySnapshot(hotelCode);
+        if (snapshot) {
+            await prisma.hotel_bookings
+                .update({ where: { booking_reference: bookingId }, data: { property_snapshot: snapshot as never } })
+                .catch((err: any) => console.error('[confirm] could not store the property snapshot:', err?.message));
+        }
+
+        // Falls back to the catalogue for a booking whose snapshot could not be taken.
+        const property = snapshot
+            ? { address: [snapshot.address, snapshot.city, snapshot.country].filter(Boolean).join(', ') || null,
+                phone: snapshot.phone, checkInTime: snapshot.checkInTime, checkOutTime: snapshot.checkOutTime }
+            : await propertyContact(hotelCode);
 
         // Everyone on the reservation, lead guest first and no one twice: the holder is usually
         // also the first occupant, and the supplier holds all of them.
@@ -1340,6 +1358,17 @@ export class HotelsService {
                 policySummary: isRefundable ? 'Refundable rate' : 'Non-refundable rate',
                 totalPrice,
                 currency:     storedCurrency,
+                // What the guest needs at a front desk, which until 2026-12-11 only the
+                // confirmation email carried. Our reference means nothing to the property:
+                // it holds the reservation under the supplier's number, and a traveller
+                // cannot be expected to guess it. Same values the email is built from.
+                supplierReference: supplierRef ?? null,
+                propertyAddress:   property.address,
+                propertyPhone:     property.phone,
+                checkInTime:       property.checkInTime,
+                checkOutTime:      property.checkOutTime,
+                board:             params.board ?? null,
+                guestNames,
             },
         };
     }
@@ -1660,9 +1689,11 @@ export class HotelsService {
         if (attempt) {
             if (attempt.userId !== userId) throw new AppError(404, 'Booking not found', 'BOOKING_NOT_FOUND');
             const history = await this.lifecycle.repo.events(reference);
+            const desk = await deskDetailsFor(reference);
             return {
                 success: true,
                 data: {
+                    ...desk,
                     reference,
                     status:        attempt.status,
                     bookingStatus: projectLegacyStatus(attempt.status),
@@ -1687,9 +1718,11 @@ export class HotelsService {
             confirmed: 'CONFIRMED', cancelled: 'CANCELLED',
             cancelled_refunded: 'REFUNDED', cancelled_refund_failed: 'REFUND_FAILED',
         };
+        const desk = await deskDetailsFor(reference);
         return {
             success: true,
             data: {
+                ...desk,
                 reference,
                 status:        legacyToLifecycle[row.status ?? ""] ?? null,
                 bookingStatus: row.status,
