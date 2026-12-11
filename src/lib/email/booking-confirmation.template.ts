@@ -6,8 +6,11 @@
  * section degrades to a single readable column when a client ignores widths.
  */
 
+import { canonicalBrandName } from '@/lib/brand';
 import type { BookingEmailView } from './booking-view';
 import { formatDeadline, formatMoney, formatPropertyTime, intlTag } from '@/lib/i18n/format';
+import { normaliseLocale } from '@/lib/i18n/locale';
+import { documentText } from '@/lib/i18n/t';
 
 // ── Palette ──────────────────────────────────────────────────────────────────
 
@@ -83,26 +86,31 @@ function stars(rating: number): string {
 
 export function renderBookingConfirmationHtml(view: BookingEmailView): string {
     const { guest, hotel, stay, reservation, payment, policy, links } = view;
+    const brand = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
+    const t = documentText(view.locale);
+    const htmlText = (key: string, vars?: Record<string, string | number>) => esc(t(key, vars));
     const money = (amount: number) => esc(formatMoney(amount, payment.currency, view.locale));
+    const rooms = t(reservation.rooms === 1 ? 'common.roomOne' : 'common.rooms', { count: reservation.rooms });
+    const nights = t(stay.nights === 1 ? 'common.nightOne' : 'common.nights', { count: stay.nights });
 
     // 1 ── Confirmation header, name, reference, and the three booking actions.
     const header = `
   <tr><td style="padding:36px 32px 24px;">
-    <div style="font:700 24px/1.25 ${FONT};color:${INK};">Your stay is confirmed</div>
+    <div style="font:700 24px/1.25 ${FONT};color:${INK};">${htmlText('resend.title')}</div>
     <div style="font:400 15px/1.6 ${FONT};color:${BODY};padding-top:10px;">
-      Thanks, ${esc(guest.fullName)} — ${esc(hotel.name)} has your reservation.
+      ${htmlText('resend.thanks', { guest: guest.fullName, hotel: hotel.name })}
     </div>
     <div style="padding-top:16px;">
       <span style="display:inline-block;padding:8px 14px;border-radius:999px;background:${CANVAS};
                    border:1px solid ${HAIRLINE};font:600 13px/1 ${FONT};color:${INK};">
-        Booking reference&nbsp;&nbsp;<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${esc(view.reference)}</span>
+        ${htmlText('resend.reference')}&nbsp;&nbsp;<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${esc(view.reference)}</span>
       </span>
     </div>
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="padding-top:22px;">
       <tr>
-        <td style="padding-right:8px;">${button('View booking', links.view, 'primary')}</td>
-        <td style="padding-right:8px;">${button('Modify', links.modify, 'ghost')}</td>
-        <td>${button('Cancel', links.cancel, 'ghost')}</td>
+        <td style="padding-right:8px;">${button(t('resend.view'), links.view, 'primary')}</td>
+        <td style="padding-right:8px;">${button(t('resend.modify'), links.modify, 'ghost')}</td>
+        <td>${button(t('resend.cancel'), links.cancel, 'ghost')}</td>
       </tr>
     </table>
   </td></tr>`;
@@ -112,32 +120,32 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
     const contactParts = [
         hotel.contact.phone   ? `<a href="tel:${esc(hotel.contact.phone)}" style="color:${ACCENT};text-decoration:none;">${esc(hotel.contact.phone)}</a>` : null,
         hotel.contact.email   ? `<a href="mailto:${esc(hotel.contact.email)}" style="color:${ACCENT};text-decoration:none;">${esc(hotel.contact.email)}</a>` : null,
-        hotel.contact.website ? `<a href="${esc(hotel.contact.website)}" style="color:${ACCENT};text-decoration:none;">Website</a>` : null,
+        hotel.contact.website ? `<a href="${esc(hotel.contact.website)}" style="color:${ACCENT};text-decoration:none;">${htmlText('resend.website')}</a>` : null,
     ].filter(Boolean);
 
-    const bookingDetail = section('Booking detail', rows([
-        ['Hotel', `${esc(hotel.name)}${hotel.starRating > 0 ? ` &nbsp;${stars(hotel.starRating)}` : ''}`],
-        ['Address', location ? esc(location) : null],
-        ['Check in', `${esc(stay.checkInLabel)}${hotel.checkInTime ? ` <span style="font-weight:400;color:${MUTED};">from ${esc(formatPropertyTime(hotel.checkInTime, view.locale))}</span>` : ''}`],
-        ['Check out', `${esc(stay.checkOutLabel)}${hotel.checkOutTime ? ` <span style="font-weight:400;color:${MUTED};">until ${esc(formatPropertyTime(hotel.checkOutTime, view.locale))}</span>` : ''}`],
-        ['Property contact', contactParts.length > 0 ? contactParts.join(' &nbsp;·&nbsp; ') : null],
+    const bookingDetail = section(t('resend.detail'), rows([
+        [t('common.hotel'), `${esc(hotel.name)}${hotel.starRating > 0 ? ` &nbsp;${stars(hotel.starRating)}` : ''}`],
+        [t('resend.address'), location ? esc(location) : null],
+        [t('common.checkIn'), `${esc(stay.checkInLabel)}${hotel.checkInTime ? ` <span style="font-weight:400;color:${MUTED};">${htmlText('confirm.fromTime', { time: formatPropertyTime(hotel.checkInTime, view.locale) })}</span>` : ''}`],
+        [t('common.checkOut'), `${esc(stay.checkOutLabel)}${hotel.checkOutTime ? ` <span style="font-weight:400;color:${MUTED};">${htmlText('confirm.untilTime', { time: formatPropertyTime(hotel.checkOutTime, view.locale) })}</span>` : ''}`],
+        [t('resend.contact'), contactParts.length > 0 ? contactParts.join(' &nbsp;·&nbsp; ') : null],
     ]));
 
     // 3 ── Booking information: what was reserved and for whom.
     const amenities = view.amenities.length > 0
         ? `<div style="padding-top:14px;">
-             <div style="font:400 13px/1.5 ${FONT};color:${MUTED};padding-bottom:8px;">Hotel amenities</div>
+             <div style="font:400 13px/1.5 ${FONT};color:${MUTED};padding-bottom:8px;">${htmlText('resend.amenities')}</div>
              ${view.amenities.map(a => `<span style="display:inline-block;margin:0 6px 6px 0;padding:5px 11px;border-radius:999px;
                 background:${CANVAS};border:1px solid ${HAIRLINE};font:500 12px/1 ${FONT};color:${BODY};">${esc(a)}</span>`).join('')}
            </div>`
         : '';
 
-    const bookingInfo = section('Booking information', rows([
-        ['Reservation', `<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${esc(view.reference)}</span> <span style="font-weight:400;color:${MUTED};">· ${esc(view.status)}</span>`],
-        ['Room type', esc(reservation.roomName)],
-        ['Guest', `${esc(guest.fullName)}<br><span style="font-weight:400;color:${MUTED};">${esc(guest.email)}</span>`],
-        ['Occupancy', `${esc(reservation.occupancy)} · ${reservation.rooms} room${reservation.rooms === 1 ? '' : 's'}`],
-        ['Special request', reservation.specialRequests ? esc(reservation.specialRequests) : null],
+    const bookingInfo = section(t('resend.info'), rows([
+        [t('common.reservation'), `<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${esc(view.reference)}</span> <span style="font-weight:400;color:${MUTED};">· ${esc(view.status)}</span>`],
+        [t('common.roomType'), esc(reservation.roomName)],
+        [t('common.guest'), `${esc(guest.fullName)}<br><span style="font-weight:400;color:${MUTED};">${esc(guest.email)}</span>`],
+        [t('common.occupancy'), `${esc(reservation.occupancy)} · ${esc(rooms)}`],
+        [t('resend.request'), reservation.specialRequests ? esc(reservation.specialRequests) : null],
     ]) + amenities);
 
     // 4 ── Payment.
@@ -147,34 +155,34 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
         <td style="padding:7px 0;text-align:right;"><span style="font:${opts?.strong ? '700' : '500'} 14px/1.5 ${FONT};color:${opts?.color ?? INK};">${value}</span></td>
       </tr>`;
 
-    const payment_ = section('Payment details', `
+    const payment_ = section(t('receipt.paymentDetails'), `
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
       ${payLine(
-          `${esc(reservation.roomName)}<br><span style="font-size:13px;color:${MUTED};">${reservation.rooms} room${reservation.rooms === 1 ? '' : 's'} × ${stay.nights} night${stay.nights === 1 ? '' : 's'} · ${money(payment.ratePerNight)}/night</span>`,
+          `${esc(reservation.roomName)}<br><span style="font-size:13px;color:${MUTED};">${htmlText('resend.rate', { rooms, nights, rate: formatMoney(payment.ratePerNight, payment.currency, view.locale) })}</span>`,
           money(payment.roomSubtotal),
       )}
       ${payment.taxesAndFees != null
-          ? payLine('Taxes and fees', money(payment.taxesAndFees))
-          : payLine('Taxes and fees', `<span style="font-weight:400;color:${MUTED};">Included</span>`)}
+          ? payLine(t('resend.taxes'), money(payment.taxesAndFees))
+          : payLine(t('resend.taxes'), `<span style="font-weight:400;color:${MUTED};">${htmlText('resend.included')}</span>`)}
       ${payment.discount > 0
-          ? payLine(`Discount${payment.voucherCode ? ` (${esc(payment.voucherCode)})` : ''}`, `−${money(payment.discount)}`, { color: POSITIVE })
+          ? payLine(`${htmlText('receipt.discount')}${payment.voucherCode ? ` (${esc(payment.voucherCode)})` : ''}`, `−${money(payment.discount)}`, { color: POSITIVE })
           : ''}
       <tr><td colspan="2" style="padding:6px 0;"><div style="height:1px;background:${HAIRLINE};"></div></td></tr>
-      ${payLine('Total charge', money(payment.totalCharge), { strong: true })}
-      ${payLine('Total paid', money(payment.totalPaid), { strong: true, color: POSITIVE })}
+      ${payLine(t('resend.totalCharge'), money(payment.totalCharge), { strong: true })}
+      ${payLine(t('receipt.totalPaid'), money(payment.totalPaid), { strong: true, color: POSITIVE })}
     </table>`);
 
     // 5 ── Cancellation policy.
     const percent = new Intl.NumberFormat(intlTag(view.locale), { style: 'percent', maximumFractionDigits: 2 });
     const tierList = policy.tiers.length > 0
-        ? `<div style="padding-top:12px;">${policy.tiers.map(t => `
+        ? `<div style="padding-top:12px;">${policy.tiers.map(tier => `
             <div style="font:400 13px/1.7 ${FONT};color:${BODY};">
-              Cancel before ${esc(formatDeadline(t.deadline, view.locale))} —
-              <strong style="color:${INK};">${t.penalty === 0 ? 'no charge' : `${t.penaltyType === 'percent' ? percent.format(t.penalty / 100) : esc(formatMoney(t.penalty, t.currency, view.locale))} penalty`}</strong>
+              ${htmlText('resend.cancelBefore', { deadline: formatDeadline(tier.deadline, view.locale) })} —
+              <strong style="color:${INK};">${tier.penalty === 0 ? htmlText('resend.noCharge') : htmlText('resend.penalty', { amount: tier.penaltyType === 'percent' ? percent.format(tier.penalty / 100) : formatMoney(tier.penalty, tier.currency, view.locale) })}</strong>
             </div>`).join('')}</div>`
         : '';
 
-    const policySection = section('Cancellation policy', `
+    const policySection = section(t('resend.cancelPolicy'), `
     <div>
       <span style="display:inline-block;padding:6px 12px;border-radius:999px;
         background:${policy.refundable ? '#f0fdf4' : '#fff1f2'};
@@ -186,44 +194,44 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
     ${policy.summary ? `<div style="font:400 14px/1.6 ${FONT};color:${BODY};padding-top:12px;">${esc(policy.summary)}</div>` : ''}
     ${policy.freeCancelDeadline
         ? `<div style="font:400 14px/1.6 ${FONT};color:${BODY};padding-top:10px;">
-             Free cancellation until <strong style="color:${INK};">${esc(formatDeadline(policy.freeCancelDeadline, view.locale))}</strong>.
+             ${htmlText('resend.freeUntil', { deadline: formatDeadline(policy.freeCancelDeadline, view.locale) })}
            </div>`
         : ''}
     ${policy.currentFee != null
         ? `<div style="font:400 13px/1.6 ${FONT};color:${MUTED};padding-top:10px;">
-             Cancelling today would cost ${money(policy.currentFee)} and refund ${money(policy.currentRefund ?? 0)}.
+             ${htmlText('resend.feeToday', { fee: formatMoney(policy.currentFee, payment.currency, view.locale), refund: formatMoney(policy.currentRefund ?? 0, payment.currency, view.locale) })}
            </div>`
         : ''}
     ${tierList}`);
 
     // 6 ── Promotional: flights and things to do at the destination.
-    const place = hotel.city ?? hotel.country ?? 'your destination';
+    const place = hotel.city ?? hotel.country ?? t('resend.destination');
     const promo = `
   <tr><td style="padding:4px 32px 0;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
            style="background:${INK};border-radius:12px;margin-bottom:20px;">
       <tr><td style="padding:24px 20px;">
-        <div style="font:700 18px/1.3 ${FONT};color:#ffffff;">Make more of ${esc(place)}</div>
+        <div style="font:700 18px/1.3 ${FONT};color:#ffffff;">${htmlText('resend.promo', { place })}</div>
         <div style="font:400 14px/1.6 ${FONT};color:#94a3b8;padding-top:8px;">
-          You have got the room. Now sort the flights and fill the days in between.
+          ${htmlText('resend.promoBody')}
         </div>
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="padding-top:18px;">
           <tr>
             <td width="50%" style="vertical-align:top;padding-right:8px;">
-              <div style="font:600 15px/1.4 ${FONT};color:#ffffff;">Fly to ${esc(place)}</div>
+              <div style="font:600 15px/1.4 ${FONT};color:#ffffff;">${htmlText('resend.fly', { place })}</div>
               <div style="font:400 13px/1.6 ${FONT};color:#94a3b8;padding:6px 0 12px;">
-                Compare every major airline at once. Taxes and fees included, no booking fee.
+                ${htmlText('resend.compare')}
               </div>
               <a href="${esc(links.flights)}" style="font:600 13px/1 ${FONT};color:#ffffff;text-decoration:none;
-                 display:inline-block;padding:9px 16px;border-radius:8px;background:${ACCENT};">Search flights</a>
+                 display:inline-block;padding:9px 16px;border-radius:8px;background:${ACCENT};">${htmlText('resend.searchFlights')}</a>
             </td>
             <td width="50%" style="vertical-align:top;padding-left:8px;">
-              <div style="font:600 15px/1.4 ${FONT};color:#ffffff;">Things to do nearby</div>
+              <div style="font:600 15px/1.4 ${FONT};color:#ffffff;">${htmlText('resend.nearby')}</div>
               <div style="font:400 13px/1.6 ${FONT};color:#94a3b8;padding:6px 0 12px;">
-                See what is walkable from ${esc(hotel.name)} across your ${stay.nights}-night stay.
+                ${htmlText('resend.walk', { hotel: hotel.name, nights: stay.nights })}
               </div>
               <a href="${esc(links.thingsToDo)}" style="font:600 13px/1 ${FONT};color:#ffffff;text-decoration:none;
-                 display:inline-block;padding:9px 16px;border-radius:8px;border:1px solid rgba(255,255,255,.25);">Explore the map</a>
+                 display:inline-block;padding:9px 16px;border-radius:8px;border:1px solid rgba(255,255,255,.25);">${htmlText('resend.map')}</a>
             </td>
           </tr>
         </table>
@@ -235,22 +243,22 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
   <tr><td style="padding:8px 32px 36px;">
     <div style="height:1px;background:${HAIRLINE};margin-bottom:18px;"></div>
     <div style="font:400 13px/1.7 ${FONT};color:${MUTED};">
-      Your combined booking and payment receipt is attached as a PDF.
+      ${htmlText('resend.attachment')}
     </div>
     <div style="font:400 12px/1.7 ${FONT};color:${MUTED};padding-top:10px;">
-      Questions? Reply to this email or contact
+      ${htmlText('resend.contactHelp')}
       <a href="mailto:support@cheapestgo.com" style="color:${ACCENT};text-decoration:none;">support@cheapestgo.com</a>.
-      If you did not make this booking, tell us immediately.
+      ${htmlText('resend.unknownBooking')}
     </div>
-    <div style="font:400 12px/1.7 ${FONT};color:${MUTED};padding-top:14px;">© ${new Date().getFullYear()} CheapestGo · Manila</div>
+    <div style="font:400 12px/1.7 ${FONT};color:${MUTED};padding-top:14px;">© ${new Date().getFullYear()} ${esc(brand)} · Manila</div>
   </td></tr>`;
 
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${normaliseLocale(view.locale) ?? 'en'}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Booking confirmed — ${esc(view.reference)}</title>
+<title>${htmlText('resend.documentTitle', { ref: view.reference })}</title>
 </head>
 <body style="margin:0;padding:0;background:${CANVAS};">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;">

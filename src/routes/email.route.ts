@@ -18,11 +18,11 @@ import { mailConfigured, sendMail } from '@/lib/email/mailer';
 import { logger } from '@/lib/logger';
 import { loadBookingEmailView, type BookingEmailView } from '@/lib/email/booking-view';
 import { renderBookingConfirmationHtml } from '@/lib/email/booking-confirmation.template';
+import { fromNoReply } from '@/lib/brand';
+import { documentText } from '@/lib/i18n/t';
 import { createBookingInvoicePdf } from '@/services/invoicePdf.service';
 
 const router: Router = Router();
-
-const FROM_ADDRESS = 'CheapestGo <no-reply@mail.cheapestgo.com>';
 
 // ── In-memory sliding-window rate limiter ────────────────────────────────────
 // 3 emails per minute per authenticated user.
@@ -95,7 +95,7 @@ async function composeBookingConfirmation(view: BookingEmailView): Promise<Compo
     }
 
     return {
-        subject: `Booking confirmed — ${view.hotel.name}, ${view.stay.checkInLabel} (#${view.reference})`,
+        subject: documentText(view.locale)('subject.resend', { hotel: view.hotel.name, date: view.stay.checkInLabel, ref: view.reference }),
         html:    renderBookingConfirmationHtml(view),
         attachments,
     };
@@ -136,7 +136,7 @@ router.post('/', requireAuth, async (req: Request, res: Response, next: NextFunc
 
         const { subject, html, attachments } = await composeBookingConfirmation(view);
 
-        const sent = await sendMail({ from: FROM_ADDRESS, to: toEmail, subject, html, attachments });
+        const sent = await sendMail({ from: fromNoReply(), to: toEmail, subject, html, attachments });
 
         if (!sent.ok) {
             logger.error('[/api/email] Send failed', { error: sent.error });

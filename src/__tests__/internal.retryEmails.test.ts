@@ -96,8 +96,10 @@ describe('retry-emails', () => {
     it('regenerates and attaches the unified receipt when retrying a failed receipt email', async () => {
         db.email_logs.findMany.mockResolvedValue([{
             ...FAILED_ROW,
+            subject: '예약 확인',
             metadata: {
                 ...FAILED_ROW.metadata,
+                htmlBody: '<html lang="ko">예약 확인</html>',
                 receipt: { bookingId: 'hotel-uuid', type: 'hotel' },
             },
         }]);
@@ -107,6 +109,7 @@ describe('retry-emails', () => {
 
         expect(invoicePdf.createBookingInvoicePdf).toHaveBeenCalledWith('hotel-uuid', 'hotel');
         expect(mailer.sendMail).toHaveBeenCalledWith(expect.objectContaining({
+            subject: '예약 확인', html: '<html lang="ko">예약 확인</html>',
             attachments: [{
                 filename: 'CheapestGo-Receipt-INV-bk-1.pdf',
                 content: Buffer.from('%PDF').toString('base64'),

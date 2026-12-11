@@ -61,5 +61,19 @@ export function documentText(locale: string | null | undefined): Translate {
     };
 }
 
+/** Translate a known label or code, preserving unrecognised supplier values verbatim. */
+export function documentValue(t: Translate, group: string, value: string): string {
+    const key = `${group}.${value}`;
+    return Object.prototype.hasOwnProperty.call(en, key) ? t(key) : value;
+}
+
 /** Every locale that has a document catalogue. Used by the completeness test. */
 export const DOCUMENT_LOCALES = LOCALES;
+
+/** Translate a whole, recognised room description without dropping a supplier's qualifiers. */
+export function documentRoomName(locale: string | null | undefined, name: string): string {
+    const language = normaliseLocale(locale);
+    if (!language || language === 'en') return name;
+    const key = 'room.' + name.trim().toLowerCase().replace(/\s+/g, ' ').replace(/ room$/, '');
+    return Object.prototype.hasOwnProperty.call(en, key) ? documentText(language)(key) : name;
+}

@@ -225,6 +225,14 @@ describe('buildFlightConfirmationHtml', () => {
     });
 });
 
+describe('localized hotel confirmation', () => {
+    it.each([['en', 'en'], ['ko', 'ko'], ['ja', 'ja'], ['zh', 'zh'], ['de', 'en'], [null, 'en']])(
+        'sets the document language for %s', (locale, language) => {
+            expect(buildHotelConfirmationHtml({ ...HOTEL, locale })).toContain(`<html lang="${language}">`);
+        },
+    );
+});
+
 describe('policyEmailText', () => {
     it('names the date a refundable rate stops being free', () => {
         const text = policyEmailText({ policyType: 'tiered', freeCancelDeadline: new Date('2026-09-28T00:00:00Z') });
@@ -264,6 +272,17 @@ describe('sendFlightConfirmationEmail', () => {
         expect(sent.to).toEqual(['ana@example.test']);
         expect(sent.attachments[0].filename).toBe('CheapestGo-Receipt-INV-bk-1.pdf');
         expect(invoicePdf.createBookingInvoicePdf).toHaveBeenCalledWith('bk-1', 'flight');
+    });
+
+    it.each([['ticketed', '항공권 발권 완료'], ['awaiting_ticket', '항공편 예약 완료']])('uses the recorded locale for the %s subject and body', async (status, subject) => {
+        prismaMock.flight_bookings.findUnique.mockResolvedValue({ ...booking, status, locale: 'ko' });
+        prismaMock.booking_sessions.findUnique.mockResolvedValue({ contact: { email: 'ana@example.test' } });
+        await sendFlightConfirmationEmail('bk-1');
+        const sent = JSON.parse((fetch as any).mock.calls[0][1].body);
+        expect(sent.subject).toBe(`${subject} — JZRWME`);
+        expect(sent.html).toContain('<html lang="ko">');
+        expect(sent.html).toContain('내 여행 보기');
+        expect(sent.attachments).toHaveLength(1);
     });
 
     it('sends nothing when the booking has no contact address', async () => {

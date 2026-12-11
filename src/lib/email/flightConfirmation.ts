@@ -15,6 +15,7 @@
  * documents are issued minutes or hours later. A repeat of either is suppressed.
  */
 
+import { documentText } from '@/lib/i18n/t';
 import { prisma } from '@/lib/prisma';
 import { sendTransactionalEmail, type SendEmailResult } from '@/lib/email/send';
 import { buildFlightConfirmationHtml } from '@/lib/email/templates';
@@ -55,10 +56,11 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
         : [];
     const awaitingTicket = !TICKETED_STATUSES.has(String(booking.status ?? ''));
 
+    const t = documentText(booking.locale);
     return sendTransactionalEmail({
         bookingId,
         to:        email,
-        subject:   awaitingTicket ? `Flight booked — ${booking.pnr}` : `Flight ticketed — ${booking.pnr}`,
+        subject:   t(awaitingTicket ? 'subject.flightBooked' : 'subject.flightTicketed', { ref: booking.pnr }),
         emailType: awaitingTicket ? 'awaiting_ticket' : 'ticketed',
         receipt: { bookingId, type: 'flight' },
         html: buildFlightConfirmationHtml({
