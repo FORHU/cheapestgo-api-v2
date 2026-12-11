@@ -82,7 +82,7 @@ export type CaptureOutcome =
     | { ok: true; intent: any }
     | { ok: false; error: string };
 
-export type VoidOutcome = 'voided' | 'already_void' | 'captured' | 'failed';
+export type VoidOutcome = 'voided' | 'already_void' | 'captured' | 'failed' | 'unknown';
 
 export interface SweepReport {
     scanned:    number;
@@ -312,6 +312,16 @@ export class HotelBookingLifecycleService {
             await stripe.paymentIntents.cancel(paymentIntentId);
             return 'voided';
         } catch (err: any) {
+            // An intent this account has never heard of is not a failure to release. The
+            // commonest cause is a sandbox payment left in production data: CG-QEHZ8V sat
+            // PAYMENT_PENDING from 2026-11-12 holding `pi_…CJsDyAXJ3J…`, which the live key
+            // cannot see and never will. Reported as a failure it is a warning every ten
+            // minutes, for ever, about a hold that does not exist - which is how a sweep
+            // teaches people to ignore it.
+            if (err?.code === 'resource_missing' || err?.statusCode === 404) {
+                console.warn(`[hotel-lifecycle] ${paymentIntentId} is unknown to this Stripe account - no authorisation to release`);
+                return 'unknown';
+            }
             console.error(`[hotel-lifecycle] could not void ${paymentIntentId}:`, err?.message);
             return 'failed';
         }
