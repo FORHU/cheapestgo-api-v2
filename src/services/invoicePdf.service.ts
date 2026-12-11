@@ -1,7 +1,8 @@
 import { renderToBuffer } from '@react-pdf/renderer';
 import { InvoicePdfDocument, type InvoicePdfProps, type PaymentState } from '@/components/InvoicePdfDocument';
 import { canonicalBrandName } from '@/lib/brand';
-import { documentText } from '@/lib/i18n/t';
+import { guestCount } from '@/lib/i18n/occupancy';
+import { documentRoomName, documentText, documentValue } from '@/lib/i18n/t';
 import { intlTag, formatMoney } from '@/lib/i18n/format';
 import { prisma } from '@/lib/prisma';
 
@@ -99,7 +100,8 @@ export async function createBookingInvoicePdf(
         const invoiceNumber = `INV-${booking.id.slice(0, 8).toUpperCase()}`;
         // The language the guest booked in; their receipt is written in it (#247, #249).
         const locale = booking.locale;
-        const issuedDate = booking.created_at ? formatDate(booking.created_at, locale) : 'Not recorded';
+        const t = documentText(locale);
+        const issuedDate = booking.created_at ? formatDate(booking.created_at, locale) : t('common.notRecorded');
         const markup   = Number((booking.provider_metadata as { markupAmount?: number } | null)?.markupAmount ?? 0);
         const discount = Number(booking.discount_amount ?? 0);
         return renderPdf({
@@ -112,17 +114,17 @@ export async function createBookingInvoicePdf(
             isHotel: true,
             hotelDetails: {
                 propertyName: booking.property_name || '',
-                roomName: booking.room_name || '',
+                roomName: documentRoomName(locale, booking.room_name || ''),
                 dates: `${booking.check_in ? formatDate(booking.check_in, locale) : ''} → ${booking.check_out ? formatDate(booking.check_out, locale) : ''}`,
                 nights: booking.check_in && booking.check_out
                     ? calculateNights(new Date(booking.check_in), new Date(booking.check_out))
                     : 0,
-                guests: `${booking.guests_adults ?? 1} adult${booking.guests_adults !== 1 ? 's' : ''}${(booking.guests_children ?? 0) > 0 ? `, ${booking.guests_children} child${booking.guests_children !== 1 ? 'ren' : ''}` : ''}`,
+                guests: guestCount(t, booking.guests_adults ?? 1, booking.guests_children ?? 0),
             },
             flightDetails: null,
             bookingRef: booking.booking_id || '',
-            bookingType: 'Hotel',
-            provider: 'Hotel Partner',
+            bookingType: t('common.hotel'),
+            provider: t('common.hotelPartner'),
             paymentState: paymentStateFor(booking.status),
             locale,
             paidOn: await capturedAt(booking.payment_intent_id, locale),
@@ -145,6 +147,8 @@ export async function createBookingInvoicePdf(
     const totalPaid = Number(booking.charged_price ?? booking.confirmed_price ?? booking.total_price ?? 0);
     const invoiceNumber = `INV-${booking.id.slice(0, 8).toUpperCase()}`;
     const locale = booking.locale;
+    const t = documentText(locale);
+    const trip = booking.trip_type ?? 'one-way';
     const issuedDate = formatDate(booking.created_at, locale);
     return renderPdf({
         invoiceNumber,
@@ -168,12 +172,12 @@ export async function createBookingInvoicePdf(
             })),
             passengers: booking.passengers.map((passenger) => ({
                 name: `${passenger.first_name || ''} ${passenger.last_name || ''}`.trim(),
-                type: passenger.type || 'ADT',
+                type: documentValue(t, 'passenger', passenger.type || 'ADT'),
                 ticketNumber: passenger.ticket_number || '',
             })),
         },
         bookingRef: booking.pnr || '',
-        bookingType: `Flight · ${booking.trip_type ?? 'one-way'}`,
+        bookingType: `${t('common.flightBooking')} · ${documentValue(t, 'trip', trip)}`,
         provider: booking.provider || '',
         formattedTotal: formatMoney(totalPaid, currency, locale),
     });

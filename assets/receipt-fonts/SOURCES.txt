@@ -1,0 +1,7 @@
+Noto Sans CJK KR Regular and Bold (Sans 2.004)
+https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Korean
+License and notice in Noto-LICENSE.txt.
+
+Lato Regular and Bold
+https://github.com/google/fonts/tree/f3b885d5590e307e02542f1a724cec55d567fdaa/ofl/lato
+License and notice in Lato-OFL.txt.

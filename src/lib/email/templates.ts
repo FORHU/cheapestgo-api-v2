@@ -15,6 +15,8 @@ import { escapeHtml } from '@/lib/html';
 import { canonicalBrandName } from '@/lib/brand';
 import { boardLabel } from '@/lib/hotels/property';
 import { intlTag, formatMoney as money, formatPropertyTime } from '@/lib/i18n/format';
+import { normaliseLocale } from '@/lib/i18n/locale';
+import { guestCount } from '@/lib/i18n/occupancy';
 import { documentText } from '@/lib/i18n/t';
 
 const BRAND = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
@@ -92,7 +94,7 @@ function dateTime(value: string | Date, locale?: string | null): string {
 function shell(p: { preheader: string; greetingName: string; panels: string; footerNote: string; locale?: string | null }): string {
     const t = documentText(p.locale);
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${normaliseLocale(p.locale) ?? 'en'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -124,7 +126,7 @@ function shell(p: { preheader: string; greetingName: string; panels: string; foo
             <td style="font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;color:#0f172a;letter-spacing:-0.4px;">${escapeHtml(BRAND)}</td>
           </tr></table>
         </td>
-        <td align="right" style="font-size:15px;font-weight:bold;color:#0f172a;letter-spacing:-0.2px;">${escapeHtml(t('common.greeting', { name: p.greetingName }))}</td>
+        <td align="right" style="font-size:15px;font-weight:bold;color:#0f172a;letter-spacing:-0.2px;">${escapeHtml(p.greetingName ? t('common.greeting', { name: p.greetingName }) : t('common.hello'))}</td>
       </tr>
     </table>
   </td></tr>
@@ -165,7 +167,7 @@ function rows(pairs: Array<[string, string] | null>): string {
 }
 
 function firstNameOf(fullName: string): string {
-    return (fullName || '').trim().split(/\s+/)[0] || 'there';
+    return (fullName || '').trim().split(/\s+/)[0] || '';
 }
 
 // ─── Hotel confirmation ───────────────────────────────────────────────────────
@@ -223,9 +225,11 @@ export interface HotelConfirmationParams {
  * catalogue has no key for, which is better than printing the raw `nomeal`.
  */
 function localisedBoard(t: ReturnType<typeof documentText>, board: string): string {
-    const key = `board.${board.toLowerCase()}`;
-    const translated = t(key);
-    return translated === key ? boardLabel(board) : translated;
+    const aliases: Record<string, string> = { ro: 'nomeal', hb: 'halfboard', fb: 'fullboard', ai: 'allinclusive' };
+    const code = board.toLowerCase();
+    const key = Object.prototype.hasOwnProperty.call(aliases, code) ? aliases[code] : code;
+    return ['nomeal', 'breakfast', 'halfboard', 'fullboard', 'allinclusive', 'bb', 'sc', 'cb', 'ab', 'eb'].includes(key)
+        ? t(`board.${key}`) : boardLabel(board);
 }
 
 export function buildHotelConfirmationHtml(p: HotelConfirmationParams): string {
@@ -235,7 +239,7 @@ export function buildHotelConfirmationHtml(p: HotelConfirmationParams): string {
     const receiptUrl = p.bookingDbId ? `${site}/trips/invoice/${p.bookingDbId}?type=hotel` : null;
     const hasCredit = !!p.discountAmount && p.discountAmount > 0;
     const occupancy = p.adults
-        ? (p.adults === 1 ? t('common.adultsOne') : t('common.adults', { count: p.adults }))
+        ? guestCount(t, p.adults, p.children ?? 0)
         : '';
     const mapQuery = encodeURIComponent(p.propertyAddress || p.propertyName);
 
@@ -333,7 +337,7 @@ ${rows([
 
     return shell({
         preheader:    p.nights === 1
-            ? t('confirm.preheader', { ref: p.bookingRef, hotel: p.propertyName, nights: 1 })
+            ? t('confirm.preheaderOne', { ref: p.bookingRef, hotel: p.propertyName })
             : t('confirm.preheader', { ref: p.bookingRef, hotel: p.propertyName, nights: p.nights }),
         greetingName: firstNameOf(p.guestName),
         locale:       p.locale,
@@ -454,23 +458,22 @@ export interface FlightConfirmationParams {
 }
 
 export function buildFlightConfirmationHtml(p: FlightConfirmationParams): string {
+    const t         = documentText(p.locale);
     const site      = siteUrl();
     const manageUrl = `${site}/trips/${p.bookingId}`;
     const awaiting  = !!p.awaitingTicket;
 
-    const headline = awaiting ? 'Your flight is booked — ticket on the way' : 'Your flight is confirmed';
-    const blurb    = awaiting
-        ? 'The airline has your booking and is issuing the ticket. You will get the ticket numbers by email as soon as it is done; no action is needed from you.'
-        : 'Your ticket has been issued. Keep your booking reference handy at check-in.';
+    const headline = t(awaiting ? 'flight.bookedTitle' : 'flight.ticketedTitle');
+    const blurb = t(awaiting ? 'flight.bookedBlurb' : 'flight.ticketedBlurb');
 
     const headerPanel = panel(`      <tr><td class="px" style="padding:28px 28px 26px 28px;font-family:Arial,Helvetica,sans-serif;">
         <div style="font-size:20px;line-height:26px;font-weight:bold;color:#0f172a;letter-spacing:-0.4px;">${escapeHtml(headline)}</div>
         <div style="height:12px;line-height:12px;">&nbsp;</div>
-        <div style="font-size:14px;line-height:22px;color:#475569;">Your booking reference is <span style="font-family:'Courier New',Courier,monospace;font-weight:bold;color:#0f172a;">${escapeHtml(p.pnr)}</span>. ${escapeHtml(blurb)}</div>
+        <div style="font-size:14px;line-height:22px;color:#475569;">${escapeHtml(t('flight.referenceSentence', { ref: p.pnr }))} ${escapeHtml(blurb)}</div>
         <div style="height:22px;line-height:22px;">&nbsp;</div>
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
           <tr><td align="center" bgcolor="#2563eb" style="border-radius:14px;">
-            <a href="${manageUrl}" style="display:block;padding:14px 34px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:14px;mso-line-height-rule:exactly;line-height:18px;">View my trip</a>
+            <a href="${manageUrl}" style="display:block;padding:14px 34px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:14px;mso-line-height-rule:exactly;line-height:18px;">${escapeHtml(t('flight.viewTrip'))}</a>
           </td></tr>
         </table>
       </td></tr>`);
@@ -483,35 +486,34 @@ export function buildFlightConfirmationHtml(p: FlightConfirmationParams): string
         // missing one.
         const when   = s.departure ? dateTime(s.departure, p.locale) : '';
         return `          <tr>
-            <td style="padding:14px 0;${border}color:#64748b;">${escapeHtml(flight || 'Flight')}</td>
+            <td style="padding:14px 0;${border}color:#64748b;">${escapeHtml(flight || t('common.flightBooking'))}</td>
             <td align="right" style="padding:14px 0;${border}color:#0f172a;font-weight:bold;">${escapeHtml(`${s.origin} → ${s.destination}`)}${when ? `<div style="font-weight:normal;color:#64748b;font-size:13px;">${escapeHtml(when)}</div>` : ''}</td>
           </tr>`;
     }).join('\n');
 
     const itineraryPanel = panel(`      <tr><td class="px" style="padding:8px 28px 10px 28px;">
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;">
-${segmentRows || rows([['Itinerary', 'Details are on your trip page']])}
+${segmentRows || rows([[t('flight.itinerary'), escapeHtml(t('flight.itineraryFallback'))]])}
         </table>
       </td></tr>`);
 
     const detailsPanel = panel(`      <tr><td class="px" style="padding:8px 28px 10px 28px;">
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;">
 ${rows([
-    ['Passenger',   escapeHtml(p.passengerName)],
-    ['Reference',   `<span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(p.pnr)}</span>`],
-    p.ticketNumbers?.length ? ['Ticket number' + (p.ticketNumbers.length === 1 ? '' : 's'), escapeHtml(p.ticketNumbers.join(', '))] : null,
-    p.provider ? ['Issued by', escapeHtml(p.provider)] : null,
-    ['Total paid',  escapeHtml(money(p.totalPrice, p.currency, p.locale))],
+    [t('flight.passenger'), escapeHtml(p.passengerName)],
+    [t('flight.reference'), `<span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(p.pnr)}</span>`],
+    p.ticketNumbers?.length ? [t(p.ticketNumbers.length === 1 ? 'flight.ticketOne' : 'flight.tickets'), escapeHtml(p.ticketNumbers.join(', '))] : null,
+    p.provider ? [t('flight.issuer'), escapeHtml(p.provider)] : null,
+    [t('receipt.totalPaid'), escapeHtml(money(p.totalPrice, p.currency, p.locale))],
 ])}
         </table>
       </td></tr>`);
 
     return shell({
-        preheader:    awaiting
-            ? `Booking ${p.pnr} is confirmed with the airline — ticket to follow.`
-            : `Booking ${p.pnr} is ticketed.`,
+        preheader:    t(awaiting ? 'flight.bookedPreheader' : 'flight.ticketedPreheader', { ref: p.pnr }),
+        locale:       p.locale,
         greetingName: firstNameOf(p.passengerName),
         panels:       [headerPanel, itineraryPanel, detailsPanel].join('\n'),
-        footerNote:   `This is a transactional message about booking ${p.pnr}.`,
+        footerNote:   t('footer.transactional', { ref: p.pnr }),
     });
 }

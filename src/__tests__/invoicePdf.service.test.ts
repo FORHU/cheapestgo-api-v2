@@ -57,6 +57,22 @@ describe('createBookingInvoicePdf', () => {
         });
     });
 
+    it.each([
+        ['ko', 'Deluxe Twin', '디럭스 트윈룸'],
+        ['ja', 'Deluxe Twin Room', 'デラックスツインルーム'],
+        ['zh-CN', 'DELUXE TWIN', '豪华双床房'],
+        ['ko', 'Deluxe Twin with Harbor View', 'Deluxe Twin with Harbor View'],
+        ['ja', 'Sakura Club', 'Sakura Club'],
+        ['en', 'Deluxe Twin Room', 'Deluxe Twin Room'],
+        [null, 'DELUXE TWIN', 'DELUXE TWIN'],
+    ])('prints the booked room description for %s (%s)', async (locale, room, expected) => {
+        db.bookings.findUnique.mockResolvedValue({
+            id: '11111111-2222-3333-4444-555555555555', locale, room_name: room,
+        });
+        await createBookingInvoicePdf('11111111-2222-3333-4444-555555555555', 'hotel');
+        expect(pdf.document.mock.calls[0][0]).toMatchObject({ hotelDetails: { roomName: expected } });
+    });
+
     it('renders the flight itinerary and passengers with the charged currency and contact', async () => {
         db.flight_bookings.findUnique.mockResolvedValue({
             id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',

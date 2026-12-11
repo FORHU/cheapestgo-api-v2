@@ -7,6 +7,7 @@ import { canonicalBrandName, fromNoReply } from '@/lib/brand';
 import { escapeHtml } from '@/lib/html';
 import { sendTransactionalEmail } from '@/lib/email/send';
 import { mailConfigured, sendMail } from '@/lib/email/mailer';
+import { documentText } from '@/lib/i18n/t';
 import { buildHotelConfirmationHtml } from '@/lib/email/templates';
 import { policyEmailText } from '@/lib/email/policyText';
 
@@ -285,10 +286,11 @@ export class BookingsService {
             console.error('[share] could not read the policy snapshot:', err?.message);
         }
 
+        const t = documentText(booking.locale);
         const result = await sendTransactionalEmail({
             bookingId: booking.booking_id,
             to,
-            subject:   `Booking Confirmation — ${booking.property_name || 'your stay'}`,
+            subject:   t('subject.shared', { hotel: booking.property_name || t('subject.fallbackStay') }),
             emailType: 'confirmation',
             metadata:  { shared: true, byUserId: userId },
             allowDuplicate: true,

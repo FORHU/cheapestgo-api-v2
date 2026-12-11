@@ -1,11 +1,13 @@
 import React from 'react';
+import { resolve } from 'node:path';
+import { normaliseLocale } from '@/lib/i18n/locale';
 import { canonicalBrandName } from '@/lib/brand';
 
 // A receipt is a financial record, so it must name the company the customer actually paid.
 // Both the visible brand and the PDF's own title and author metadata were literals, so a
 // Korean customer downloaded a receipt from a company they had never transacted with.
 const BRAND = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
-import { Document, Page, View, Text, StyleSheet } from '@react-pdf/renderer';
+import { Document, Page, View, Text, StyleSheet, Font } from '@react-pdf/renderer';
 import { documentText } from '@/lib/i18n/t';
 
 /**
@@ -26,12 +28,12 @@ const SUPPORT_EMAIL = 'cheapestgo@forhu.ai';
  * carried all three. `taxId` comes from the environment and is omitted when unset: a wrong
  * tax number on a receipt is worse than an absent one, and it is not ours to guess.
  */
+const registeredAddress = documentText('en')('receipt.registeredAddress');
 const SELLER = {
     legalName: 'FORHU Inc.',
     // Confirmed by the business 2026-12-10. The Goshen Land address that appears on the
     // supplier's invoice for CG-EK8YNF is out of date; do not copy it back from there.
-    address:   process.env.COMPANY_ADDRESS
-        ?? '4th Floor, E.S. Clemente Building, Shanum St. corner Oket St. corner Lake Drive, Burnham Park, Rizal Monument Area, Baguio City, Philippines',
+    address:   process.env.COMPANY_ADDRESS ?? registeredAddress,
     taxId:     process.env.COMPANY_TAX_ID ?? null,
 };
 
@@ -100,51 +102,68 @@ const STAMP_KEY: Record<PaymentState, { stamp: string; label: string }> = {
     unpaid:    { stamp: 'receipt.stampUnpaid',    label: 'receipt.amountDue' },
 };
 
+// Static, licensed assets shipped with the server. Lato supplies the peso sign missing from Noto CJK.
+const fontDir = resolve('assets/receipt-fonts');
+for (const [family, extension] of [['NotoSansCJKkr', 'otf'], ['Lato', 'ttf']]) {
+    Font.register({
+        family,
+        fonts: [
+            { src: resolve(fontDir, `${family}-Regular.${extension}`), fontWeight: 400 },
+            { src: resolve(fontDir, `${family}-Bold.${extension}`), fontWeight: 700 },
+        ],
+    });
+}
+
+const cjkFonts = ['NotoSansCJKkr', 'Lato'];
+const englishFonts = ['Helvetica', ...cjkFonts];
+
 const s = StyleSheet.create({
-    page:          { fontFamily: 'Helvetica', backgroundColor: colors.white, paddingHorizontal: 48, paddingVertical: 40, fontSize: 10, color: colors.mediumText },
+    page:          { backgroundColor: colors.white, paddingHorizontal: 48, paddingVertical: 40, fontSize: 10, color: colors.mediumText },
     headerRow:     { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingBottom: 20, borderBottomWidth: 1, borderBottomColor: colors.border },
-    brand:         { fontSize: 22, fontFamily: 'Helvetica-Bold', color: colors.indigo, letterSpacing: -0.5 },
+    brand:         { fontSize: 22, fontWeight: 700, color: colors.indigo, letterSpacing: -0.5 },
     tagline:       { fontSize: 8, color: colors.lightText, marginTop: 2 },
-    receiptTitle:  { fontSize: 16, fontFamily: 'Helvetica-Bold', color: colors.darkText, textAlign: 'right' as const },
+    receiptTitle:  { fontSize: 16, fontWeight: 700, color: colors.darkText, textAlign: 'right' as const },
     receiptMeta:   { fontSize: 8, color: colors.lightText, textAlign: 'right' as const, marginTop: 2 },
     section:       { paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: colors.border },
-    sectionLabel:  { fontSize: 7, fontFamily: 'Helvetica-Bold', color: colors.lightText, textTransform: 'uppercase' as const, letterSpacing: 1.5, marginBottom: 6 },
-    nameText:      { fontSize: 11, fontFamily: 'Helvetica-Bold', color: colors.darkText },
+    sectionLabel:  { fontSize: 7, fontWeight: 700, color: colors.lightText, textTransform: 'uppercase' as const, letterSpacing: 1.5, marginBottom: 6 },
+    nameText:      { fontSize: 11, fontWeight: 700, color: colors.darkText },
+    billedRow:      { flexDirection: 'row', alignItems: 'center', gap: 18 },
+    guestDetails:   { flex: 1 },
     emailText:     { fontSize: 9, color: colors.mediumText, marginTop: 2 },
     tableHeaderRow:  { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 6, marginBottom: 4 },
-    tableHeaderCell: { fontSize: 7, fontFamily: 'Helvetica-Bold', color: colors.lightText, textTransform: 'uppercase' as const, letterSpacing: 1 },
+    tableHeaderCell: { fontSize: 7, fontWeight: 700, color: colors.lightText, textTransform: 'uppercase' as const, letterSpacing: 1 },
     tableRow:        { flexDirection: 'row', paddingVertical: 6, borderBottomWidth: 0.5, borderBottomColor: '#f1f5f9' },
     tableCell:       { fontSize: 9, color: colors.mediumText },
-    tableCellBold:   { fontSize: 9, fontFamily: 'Helvetica-Bold', color: colors.darkText },
-    hotelPropName:   { fontSize: 11, fontFamily: 'Helvetica-Bold', color: colors.darkText },
+    tableCellBold:   { fontSize: 9, fontWeight: 700, color: colors.darkText },
+    hotelPropName:   { fontSize: 11, fontWeight: 700, color: colors.darkText },
     hotelSub:        { fontSize: 9, color: colors.mediumText, marginTop: 2 },
     passengerRow:    { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 },
-    passengerName:   { fontSize: 9, color: colors.mediumText },
+    passengerName:   { flex: 1, paddingRight: 12, fontSize: 9, color: colors.mediumText },
     passengerType:   { fontSize: 8, color: colors.lightText },
-    ticketLabel:     { fontSize: 7, fontFamily: 'Helvetica-Bold', color: colors.emerald },
+    ticketLabel:     { flexShrink: 0, fontSize: 7, fontWeight: 700, color: colors.emerald },
     refRow:   { flexDirection: 'row', gap: 32, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: colors.border },
     refBlock: {},
-    refLabel: { fontSize: 7, fontFamily: 'Helvetica-Bold', color: colors.lightText, textTransform: 'uppercase' as const, letterSpacing: 1, marginBottom: 3 },
+    refLabel: { fontSize: 7, fontWeight: 700, color: colors.lightText, textTransform: 'uppercase' as const, letterSpacing: 1, marginBottom: 3 },
     refValue: { fontSize: 9, color: colors.darkText },
     totalRow:   { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 18 },
-    totalLabel: { fontSize: 11, fontFamily: 'Helvetica-Bold', color: colors.mediumText },
-    totalValue: { fontSize: 20, fontFamily: 'Helvetica-Bold', color: colors.darkText },
-    paidStamp: { position: 'absolute', top: 140, right: 48, borderWidth: 2, borderColor: '#10b981', borderRadius: 4, paddingHorizontal: 12, paddingVertical: 4, transform: 'rotate(-12deg)' },
-    paidText:  { color: '#10b981', fontSize: 14, fontFamily: 'Helvetica-Bold', letterSpacing: 2 },
+    totalLabel: { fontSize: 11, fontWeight: 700, color: colors.mediumText },
+    totalValue: { fontSize: 20, fontWeight: 700, color: colors.darkText },
+    paidStamp: { flexShrink: 0, borderWidth: 2, borderColor: '#10b981', borderRadius: 4, paddingHorizontal: 12, paddingVertical: 4, transform: 'rotate(-12deg)' },
+    paidText:  { color: '#10b981', fontSize: 14, fontWeight: 700, letterSpacing: 2 },
     footer:     { marginTop: 16, backgroundColor: colors.bgLight, borderRadius: 8, paddingVertical: 14, paddingHorizontal: 20 },
     footerText: { fontSize: 8, color: colors.lightText, textAlign: 'center' as const },
-    footerEmail: { fontSize: 8, color: colors.indigo },
 });
 
 export function InvoicePdfDocument(props: InvoicePdfProps) {
     const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal, paymentState, paidOn, lines, locale } = props;
-    const t = documentText(locale);
+    const language = normaliseLocale(locale) ?? 'en';
+    const t = documentText(language);
     const showHotel  = !!hotelDetails;
     const showFlight = !!flightDetails;
 
     return (
-        <Document title={`${BRAND} Receipt ${invoiceNumber}`} author={BRAND}>
-            <Page size="A4" style={s.page}>
+        <Document title={t('receipt.documentTitle', { brand: BRAND, ref: invoiceNumber })} author={BRAND} language={language}>
+            <Page size="A4" style={[s.page, { fontFamily: language === 'en' ? englishFonts : cjkFonts }]}>
 
                 <View style={s.headerRow}>
                     <View>
@@ -154,18 +173,19 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                     <View>
                         <Text style={s.receiptTitle}>{t('receipt.title')}</Text>
                         <Text style={s.receiptMeta}>{invoiceNumber}</Text>
-                        <Text style={s.receiptMeta}>Issued: {issuedDate}</Text>
+                        <Text style={s.receiptMeta}>{t('receipt.issued')}: {issuedDate}</Text>
                     </View>
                 </View>
 
-                <View style={[s.paidStamp, { borderColor: STAMP_COLOUR[paymentState] }]}>
-                    <Text style={[s.paidText, { color: STAMP_COLOUR[paymentState] }]}>{t(STAMP_KEY[paymentState].stamp)}</Text>
-                </View>
-
-                <View style={s.section}>
-                    <Text style={s.sectionLabel}>{t('receipt.billedTo')}</Text>
-                    <Text style={s.nameText}>{billedTo.name || 'Guest'}</Text>
-                    {billedTo.email ? <Text style={s.emailText}>{billedTo.email}</Text> : null}
+                <View style={[s.section, s.billedRow]} wrap={false}>
+                    <View style={s.guestDetails}>
+                        <Text style={s.sectionLabel}>{t('receipt.billedTo')}</Text>
+                        <Text style={s.nameText}>{billedTo.name || t('common.guest')}</Text>
+                        {billedTo.email ? <Text style={s.emailText}>{billedTo.email}</Text> : null}
+                    </View>
+                    <View style={[s.paidStamp, { borderColor: STAMP_COLOUR[paymentState] }]}>
+                        <Text style={[s.paidText, { color: STAMP_COLOUR[paymentState] }]}>{t(STAMP_KEY[paymentState].stamp)}</Text>
+                    </View>
                 </View>
 
                 {showHotel && hotelDetails && (
@@ -175,7 +195,7 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                             <View style={{ flex: 1 }}>
                                 <Text style={s.hotelPropName}>{hotelDetails.propertyName}</Text>
                                 {hotelDetails.roomName ? <Text style={s.hotelSub}>{hotelDetails.roomName}</Text> : null}
-                                <Text style={s.hotelSub}>{hotelDetails.dates} · {hotelDetails.nights} night{hotelDetails.nights !== 1 ? 's' : ''}</Text>
+                                <Text style={s.hotelSub}>{hotelDetails.dates} · {t(hotelDetails.nights === 1 ? 'common.nightOne' : 'common.nights', { count: hotelDetails.nights })}</Text>
                                 <Text style={s.hotelSub}>{hotelDetails.guests}</Text>
                             </View>
                         </View>
@@ -202,11 +222,10 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                                 <Text style={s.sectionLabel}>{t('receipt.passengers')}</Text>
                                 {flightDetails.passengers.map((p, i) => (
                                     <View key={i} style={s.passengerRow}>
-                                        <View style={{ flexDirection: 'row', gap: 6 }}>
-                                            <Text style={s.passengerName}>{p.name}</Text>
-                                            <Text style={s.passengerType}>({p.type})</Text>
-                                        </View>
-                                        {p.ticketNumber ? <Text style={s.ticketLabel}>E-TKT: {p.ticketNumber}</Text> : null}
+                                        <Text style={s.passengerName}>
+                                            {p.name}{' '}<Text style={s.passengerType}>({p.type})</Text>
+                                        </Text>
+                                        {p.ticketNumber ? <Text style={s.ticketLabel}>{t('receipt.ticket', { number: p.ticketNumber })}</Text> : null}
                                     </View>
                                 ))}
                             </View>
@@ -248,14 +267,13 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
 
                 <View style={s.footer}>
                     <Text style={s.footerText}>
-                        Thank you for booking with {BRAND}. For support, contact{' '}
-                        <Text style={s.footerEmail}>{SUPPORT_EMAIL}</Text>
+                        {t('receipt.thanks', { brand: BRAND, email: SUPPORT_EMAIL })}
                     </Text>
                     <Text style={[s.footerText, { marginTop: 6 }]}>
-                        {SELLER.legalName} · {SELLER.address}
+                        {SELLER.legalName} · {SELLER.address === registeredAddress ? t('receipt.registeredAddress') : SELLER.address}
                     </Text>
                     {SELLER.taxId ? (
-                        <Text style={[s.footerText, { marginTop: 2 }]}>Tax identification number: {SELLER.taxId}</Text>
+                        <Text style={[s.footerText, { marginTop: 2 }]}>{t('receipt.taxId', { id: SELLER.taxId })}</Text>
                     ) : null}
                     <Text style={[s.footerText, { marginTop: 4, opacity: 0.6 }]}>
                         {/* The operating entity, confirmed 2026-09-18: FORHU Inc., which is
@@ -263,7 +281,7 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                             TravelgateX contract name. This line previously read "a trading
                             name of CheapestGo Travel Services" — a company that appears
                             nowhere else in any of the three codebases. */}
-                        {BRAND} is a trading name of FORHU Inc.
+                        {t('receipt.tradingName', { brand: BRAND, entity: SELLER.legalName })}
                     </Text>
                 </View>
 

@@ -29,6 +29,7 @@ ENV NODE_ENV=production
 
 # Only copy what the server needs at runtime
 COPY --from=builder /app/docker/cron/crontab ./docker/cron/crontab
+COPY --from=builder /app/assets/receipt-fonts ./assets/receipt-fonts
 COPY --from=builder /app/dist           ./dist
 COPY --from=builder /app/node_modules   ./node_modules
 COPY --from=builder /app/package.json   ./package.json

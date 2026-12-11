@@ -9,6 +9,8 @@
  */
 
 import { prisma } from '@/lib/prisma';
+import { documentText, documentValue, type Translate } from '@/lib/i18n/t';
+import { guestCount } from '@/lib/i18n/occupancy';
 import { intlTag } from '@/lib/i18n/format';
 import { config } from '@/config';
 import { otvCodeToLabel } from '@/lib/hotels/amenityCodes';
@@ -198,13 +200,13 @@ function readContact(metadata: unknown): BookingEmailView['hotel']['contact'] {
     };
 }
 
-function policyLabel(refundable: boolean, policyType: string | null): string {
-    if (!refundable) return 'Non-refundable';
+function policyLabel(t: Translate, refundable: boolean, policyType: string | null): string {
+    if (!refundable) return t('policy.nonRefundableLabel');
     switch (policyType) {
-        case 'free_cancellation': return 'Free cancellation';
-        case 'partial_refund':    return 'Partially refundable';
-        case 'tiered':            return 'Refundable — tiered penalties';
-        default:                  return 'Refundable';
+        case 'free_cancellation': return t('policy.freeLabel');
+        case 'partial_refund':    return t('policy.partialLabel');
+        case 'tiered':            return t('policy.tieredLabel');
+        default:                  return t('policy.refundableLabel');
     }
 }
 
@@ -262,6 +264,7 @@ export async function loadBookingEmailView(
         || isCurrentlyFreeCancellation(rawPolicy, totalCharge, currency);
     const feeNow     = calculateCancellationFee(rawPolicy, totalCharge, currency);
 
+    const t = documentText(booking.locale);
     const adults   = booking.guests_adults   ?? 1;
     const children = booking.guests_children ?? 0;
 
@@ -282,7 +285,7 @@ export async function loadBookingEmailView(
         reference: booking.booking_id,
         locale:    booking.locale,
         id:        booking.id,
-        status:    booking.status ?? 'confirmed',
+        status:    documentValue(t, 'status', booking.status ?? 'confirmed'),
 
         guest: {
             fullName:  `${booking.holder_first_name} ${booking.holder_last_name}`.trim(),
@@ -327,14 +330,11 @@ export async function loadBookingEmailView(
             rooms:           1,
             adults,
             children,
-            occupancy: [
-                `${adults} adult${adults === 1 ? '' : 's'}`,
-                children > 0 ? `${children} child${children === 1 ? '' : 'ren'}` : null,
-            ].filter(Boolean).join(', '),
+            occupancy: guestCount(t, adults, children),
             specialRequests: booking.special_requests ?? null,
         },
 
-        amenities: readAmenities(hotel?.amenities),
+        amenities: readAmenities(hotel?.amenities).map(label => documentValue(t, 'amenity', label)),
 
         payment: {
             currency,
@@ -349,8 +349,8 @@ export async function loadBookingEmailView(
 
         policy: {
             refundable,
-            label:              policyLabel(refundable, booking.policy_type),
-            summary:            snapshot?.summary ?? null,
+            label:              policyLabel(t, refundable, booking.policy_type),
+            summary:            snapshot?.summary ? documentValue(t, 'policySummary', snapshot.summary) : null,
             freeCancelDeadline: snapshot?.free_cancel_deadline ?? null,
             currentFee:         feeNow?.fee ?? null,
             currentRefund:      feeNow?.refund ?? null,
