@@ -75,7 +75,7 @@ export const filters = z
         method: z.enum(['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS', 'OTHER']).optional(),
         status: z
             .string()
-            .regex(/^[1-5](?:xx|\d\d)$/)
+            .regex(/^(?:failed|[1-5](?:xx|\d\d))$/)
             .optional(),
         endpoint: z
             .string()
