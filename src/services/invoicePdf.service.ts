@@ -1,6 +1,7 @@
 import { renderToBuffer } from '@react-pdf/renderer';
 import { InvoicePdfDocument, type InvoicePdfProps, type PaymentState } from '@/components/InvoicePdfDocument';
 import { canonicalBrandName } from '@/lib/brand';
+import { documentText } from '@/lib/i18n/t';
 import { prisma } from '@/lib/prisma';
 
 export type InvoiceBookingType = 'hotel' | 'flight';
@@ -10,16 +11,20 @@ export interface BookingInvoicePdf {
     filename: string;
 }
 
-function formatCurrency(amount: number, currency: string): string {
+/** Intl tags for the locales the document catalogue covers. */
+const INTL: Record<string, string> = { en: 'en-US', ko: 'ko-KR', ja: 'ja-JP', zh: 'zh-CN' };
+const intlTag = (locale?: string | null) => (locale && INTL[locale]) || INTL.en;
+
+function formatCurrency(amount: number, currency: string, locale?: string | null): string {
     try {
-        return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount);
+        return new Intl.NumberFormat(intlTag(locale), { style: 'currency', currency }).format(amount);
     } catch {
         return `${currency} ${amount.toFixed(2)}`;
     }
 }
 
-function formatDate(value: Date | string): string {
-    return new Date(value).toLocaleDateString('en-US', {
+function formatDate(value: Date | string, locale?: string | null): string {
+    return new Date(value).toLocaleDateString(intlTag(locale), {
         year: 'numeric',
         month: 'long',
         day: 'numeric',
@@ -52,14 +57,14 @@ export function paymentStateFor(status: string | null | undefined): PaymentState
  * 3 December for a payment captured on the 10th. Never throws: a receipt without a payment
  * date is still a receipt, and this runs on a document render, not a money path.
  */
-async function capturedAt(paymentIntentId: string | null | undefined): Promise<string | null> {
+async function capturedAt(paymentIntentId: string | null | undefined, locale?: string | null): Promise<string | null> {
     if (!paymentIntentId) return null;
     try {
         const row = await prisma.hotel_booking_payments.findUnique({
             where:  { payment_intent_id: paymentIntentId },
             select: { captured_at: true },
         });
-        return row?.captured_at ? formatDate(row.captured_at) : null;
+        return row?.captured_at ? formatDate(row.captured_at, locale) : null;
     } catch (err: any) {
         console.error('[invoice] could not read the capture date:', err?.message);
         return null;
@@ -72,11 +77,12 @@ async function capturedAt(paymentIntentId: string | null | undefined): Promise<s
  * Emitted only when there is a real split to show. A single line that merely restates the
  * total is noise, and inventing a tax line we do not compute would be worse than silence.
  */
-function totalLines(total: number, markup: number, discount: number, currency: string) {
+function totalLines(total: number, markup: number, discount: number, currency: string, locale?: string | null) {
     if (!(markup > 0) && !(discount > 0)) return undefined;
-    const lines = [{ label: 'Accommodation', amount: formatCurrency(total + discount - markup, currency) }];
-    if (markup > 0)   lines.push({ label: 'Service fee', amount: formatCurrency(markup, currency) });
-    if (discount > 0) lines.push({ label: 'Discount',    amount: '-' + formatCurrency(discount, currency) });
+    const t = documentText(locale);
+    const lines = [{ label: t('receipt.accommodation'), amount: formatCurrency(total + discount - markup, currency, locale) }];
+    if (markup > 0)   lines.push({ label: t('receipt.serviceFee'), amount: formatCurrency(markup, currency, locale) });
+    if (discount > 0) lines.push({ label: t('receipt.discount'),   amount: '-' + formatCurrency(discount, currency, locale) });
     return lines;
 }
 
@@ -102,7 +108,9 @@ export async function createBookingInvoicePdf(
         const currency = booking.currency || 'PHP';
         const totalPaid = Number(booking.charged_price ?? booking.total_price ?? 0);
         const invoiceNumber = `INV-${booking.id.slice(0, 8).toUpperCase()}`;
-        const issuedDate = booking.created_at ? formatDate(booking.created_at) : 'Not recorded';
+        // The language the guest booked in; their receipt is written in it (#247, #249).
+        const locale = booking.locale;
+        const issuedDate = booking.created_at ? formatDate(booking.created_at, locale) : 'Not recorded';
         const markup   = Number((booking.provider_metadata as { markupAmount?: number } | null)?.markupAmount ?? 0);
         const discount = Number(booking.discount_amount ?? 0);
         return renderPdf({
@@ -128,9 +136,10 @@ export async function createBookingInvoicePdf(
             provider: 'Hotel Partner',
             paymentState: paymentStateFor(booking.status),
             currencyCode: currency.toUpperCase(),
-            paidOn: await capturedAt(booking.payment_intent_id),
-            lines: totalLines(totalPaid, markup, discount, currency),
-            formattedTotal: formatCurrency(totalPaid, currency),
+            locale,
+            paidOn: await capturedAt(booking.payment_intent_id, locale),
+            lines: totalLines(totalPaid, markup, discount, currency, locale),
+            formattedTotal: formatCurrency(totalPaid, currency, locale),
         });
     }
 
@@ -147,12 +156,14 @@ export async function createBookingInvoicePdf(
     const currency = booking.confirmed_currency || booking.payment_currency || booking.currency || 'PHP';
     const totalPaid = Number(booking.charged_price ?? booking.confirmed_price ?? booking.total_price ?? 0);
     const invoiceNumber = `INV-${booking.id.slice(0, 8).toUpperCase()}`;
-    const issuedDate = formatDate(booking.created_at);
+    const locale = booking.locale;
+    const issuedDate = formatDate(booking.created_at, locale);
     return renderPdf({
         invoiceNumber,
         issuedDate,
         paymentState: paymentStateFor(booking.status),
         currencyCode: currency.toUpperCase(),
+        locale,
         // No capture timestamp is recorded for flights the way `hotel_booking_payments`
         // records one, so the line is left off rather than filled with the booking date.
         paidOn: null,
@@ -177,6 +188,6 @@ export async function createBookingInvoicePdf(
         bookingRef: booking.pnr || '',
         bookingType: `Flight · ${booking.trip_type ?? 'one-way'}`,
         provider: booking.provider || '',
-        formattedTotal: formatCurrency(totalPaid, currency),
+        formattedTotal: formatCurrency(totalPaid, currency, locale),
     });
 }

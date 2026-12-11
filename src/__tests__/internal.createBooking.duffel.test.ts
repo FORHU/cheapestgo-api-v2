@@ -14,6 +14,7 @@ const db = vi.hoisted(() => ({
     passengers:      { create: vi.fn() },
 }));
 const stripeMock = vi.hoisted(() => ({ paymentIntents: { retrieve: vi.fn(), cancel: vi.fn(), capture: vi.fn() } }));
+const mystiflyRequest = vi.hoisted(() => vi.fn());
 const getDuffelOrder = vi.hoisted(() => vi.fn());
 const sendFlightConfirmationEmail = vi.hoisted(() => vi.fn());
 const lockFx = vi.hoisted(() => vi.fn());
@@ -21,7 +22,7 @@ const lockFx = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/prisma', () => ({ prisma: db }));
 vi.mock('@/lib/stripe', () => ({ stripe: stripeMock }));
 vi.mock('@/lib/flights/duffel', () => ({ getDuffelOrder }));
-vi.mock('@/lib/flights/mystifly', () => ({ mystiflyRequest: vi.fn() }));
+vi.mock('@/lib/flights/mystifly', () => ({ mystiflyRequest }));
 vi.mock('@/lib/flights/search', () => ({ searchFlights: vi.fn(), saveSearch: vi.fn() }));
 vi.mock('@/lib/email/flightConfirmation', () => ({ sendFlightConfirmationEmail }));
 // The route file also holds the email retry job; its mailer reads the real config at import.
@@ -40,6 +41,7 @@ const STORED_FLIGHT = {
 };
 
 const SESSION = {
+    locale: 'ja',
     id: SESSION_ID,
     user_id: 'u-1',
     provider: 'duffel',
@@ -125,6 +127,7 @@ describe('create-booking, Duffel', () => {
         expect(db.flight_bookings.create).toHaveBeenCalledTimes(1);
         expect(db.flight_bookings.create.mock.calls[0][0].data).toMatchObject({
             user_id:            'u-1',
+            locale:             'ja',
             session_id:         SESSION_ID,
             provider:           'duffel',
             pnr:                'ABC123',
@@ -158,6 +161,14 @@ describe('create-booking, Duffel', () => {
         stripeMock.paymentIntents.retrieve.mockRejectedValue(new Error('stripe down'));
         const res = await createBooking();
         expect(res.body).toMatchObject({ success: true, confirmedPrice: 112, confirmedCurrency: 'USD' });
+    });
+
+    it('copies the locked session language on Mystifly completion too', async () => {
+        db.$queryRaw.mockResolvedValue([{ ...SESSION, provider: 'mystifly', locale: 'zh', flight: { ...STORED_FLIGHT, traceId: 'fixture' } }]);
+        mystiflyRequest.mockResolvedValue({ Success: true, Data: { PNR: 'FIXTURE' } });
+        const res = await createBooking();
+        expect(res.statusCode).toBe(200);
+        expect(db.flight_bookings.create.mock.calls[0][0].data).toMatchObject({ provider: 'mystifly', locale: 'zh' });
     });
 
     it('marks an order without tickets as awaiting them', async () => {

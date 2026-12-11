@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { bounds, instant, iso, metric, ranges, readSource, type Filters } from './source';
-import { logRows, providers, requests, selector } from './events';
+import { failedStatus, logRows, providers, requests, selector } from './events';
 
 export const measures = {
     'CPU (%)':
@@ -98,7 +98,7 @@ async function requestSummary(q: Filters) {
     const values = await Promise.all(
         [
             count(),
-            count(' | http_response_status_code >= 400'),
+            count(failedStatus),
             `avg_over_time(${duration}) by ()`,
             `quantile_over_time(0.95, ${duration}) by ()`,
             `quantile_over_time(0.99, ${duration}) by ()`,
@@ -193,13 +193,14 @@ async function available<T>(fn: Promise<T>) {
     }
 }
 export async function overview(q: Filters) {
+    const snapshot = { ...q, end: bounds(q).end };
     const [traffic, host, alerts, suppliers] = await Promise.all([
-        available(requestSummary(q)),
-        available(platform(q)),
+        available(requestSummary(snapshot)),
+        available(platform(snapshot)),
         available(incidents().then((a) => a.total)),
-        available(providerStatus(q)),
+        available(providerStatus(snapshot)),
     ]);
-    return { traffic, host, alerts, suppliers, end: bounds(q).end };
+    return { traffic, host, alerts, suppliers, end: snapshot.end };
 }
 export async function integrations(q: Filters) {
     const { end } = bounds(q);

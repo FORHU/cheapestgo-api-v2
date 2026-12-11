@@ -351,6 +351,7 @@ export class HotelsController {
         try {
             const body = z.object({
                 offerId:  z.string().min(1),
+                locale:   z.string().optional(),
                 currency: z.string().length(3).optional(),
                 roomName: z.string().optional(),
                 adults:   z.coerce.number().int().min(1).optional(),
@@ -378,6 +379,7 @@ export class HotelsController {
                 checkOut:       z.string().optional(),
                 bundleFlightId: z.string().optional(),
                 displayedTotal: z.coerce.number().positive().optional(),
+                locale:         z.string().optional(),
                 // What the confirmation will need, if the traveller has already said. Optional and
                 // additive: with these, a booking can be finished from the payment event alone.
                 holder:         z.object({ firstName: z.string(), lastName: z.string(), email: z.string().email() }).optional(),
@@ -419,6 +421,9 @@ export class HotelsController {
                 cancellationPolicies:  z.any().optional(),
                 quotedPrice:           z.coerce.number().optional(),
                 board:                 z.string().max(120).optional(),
+                // Accepted loosely and narrowed in the service: a storefront that ships a new
+                // language before the API knows it must not fail a checkout over it (#247).
+                locale:                z.string().max(16).optional(),
             }).parse(req.body);
             const result = await svc.confirmBooking({ ...body, userId: req.user!.sub });
             workflowStep('confirmation', result.success ? (result.data?.status === 'pending' ? 'pending' : 'succeeded') : 'failed', body.paymentIntentId);

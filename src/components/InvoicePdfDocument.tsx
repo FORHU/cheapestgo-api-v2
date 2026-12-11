@@ -6,6 +6,7 @@ import { canonicalBrandName } from '@/lib/brand';
 // Korean customer downloaded a receipt from a company they had never transacted with.
 const BRAND = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
 import { Document, Page, View, Text, StyleSheet } from '@react-pdf/renderer';
+import { documentText } from '@/lib/i18n/t';
 
 /**
  * Where a receipt sends someone who needs help.
@@ -71,6 +72,8 @@ export interface InvoicePdfProps {
     paidOn?: string | null;
     /** What the total is made of. Rendered above it; omitted when there is nothing to split. */
     lines?: Array<{ label: string; amount: string }>;
+    /** The language the booking recorded (#247). Absent or unknown renders English. */
+    locale?: string | null;
 }
 
 export type PaymentState = 'paid' | 'refunded' | 'cancelled' | 'unpaid';
@@ -89,11 +92,14 @@ const colors = {
 };
 
 /** Stamp wording and colour per state. `label` also retitles the total line. */
-const STAMPS: Record<PaymentState, { stamp: string; label: string; colour: string }> = {
-    paid:      { stamp: 'PAID',      label: 'Total paid',     colour: colors.emerald },
-    refunded:  { stamp: 'REFUNDED',  label: 'Amount refunded', colour: colors.rose },
-    cancelled: { stamp: 'CANCELLED', label: 'Amount charged',  colour: colors.rose },
-    unpaid:    { stamp: 'UNPAID',    label: 'Amount due',      colour: colors.slate },
+const STAMP_COLOUR: Record<PaymentState, string> = {
+    paid: colors.emerald, refunded: colors.rose, cancelled: colors.rose, unpaid: colors.slate,
+};
+const STAMP_KEY: Record<PaymentState, { stamp: string; label: string }> = {
+    paid:      { stamp: 'receipt.stampPaid',      label: 'receipt.totalPaid' },
+    refunded:  { stamp: 'receipt.stampRefunded',  label: 'receipt.amountRefunded' },
+    cancelled: { stamp: 'receipt.stampCancelled', label: 'receipt.amountCharged' },
+    unpaid:    { stamp: 'receipt.stampUnpaid',    label: 'receipt.amountDue' },
 };
 
 const s = StyleSheet.create({
@@ -133,7 +139,8 @@ const s = StyleSheet.create({
 });
 
 export function InvoicePdfDocument(props: InvoicePdfProps) {
-    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal, paymentState, currencyCode, paidOn, lines } = props;
+    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal, paymentState, currencyCode, paidOn, lines, locale } = props;
+    const t = documentText(locale);
     const showHotel  = !!hotelDetails;
     const showFlight = !!flightDetails;
 
@@ -144,28 +151,28 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                 <View style={s.headerRow}>
                     <View>
                         <Text style={s.brand}>{BRAND}</Text>
-                        <Text style={s.tagline}>Your Travel Partner</Text>
+                        <Text style={s.tagline}>{t('receipt.tagline')}</Text>
                     </View>
                     <View>
-                        <Text style={s.receiptTitle}>BOOKING &amp; PAYMENT RECEIPT</Text>
+                        <Text style={s.receiptTitle}>{t('receipt.title')}</Text>
                         <Text style={s.receiptMeta}>{invoiceNumber}</Text>
                         <Text style={s.receiptMeta}>Issued: {issuedDate}</Text>
                     </View>
                 </View>
 
-                <View style={[s.paidStamp, { borderColor: STAMPS[paymentState].colour }]}>
-                    <Text style={[s.paidText, { color: STAMPS[paymentState].colour }]}>{STAMPS[paymentState].stamp}</Text>
+                <View style={[s.paidStamp, { borderColor: STAMP_COLOUR[paymentState] }]}>
+                    <Text style={[s.paidText, { color: STAMP_COLOUR[paymentState] }]}>{t(STAMP_KEY[paymentState].stamp)}</Text>
                 </View>
 
                 <View style={s.section}>
-                    <Text style={s.sectionLabel}>Billed to</Text>
+                    <Text style={s.sectionLabel}>{t('receipt.billedTo')}</Text>
                     <Text style={s.nameText}>{billedTo.name || 'Guest'}</Text>
                     {billedTo.email ? <Text style={s.emailText}>{billedTo.email}</Text> : null}
                 </View>
 
                 {showHotel && hotelDetails && (
                     <View style={s.section}>
-                        <Text style={s.sectionLabel}>Hotel Accommodation</Text>
+                        <Text style={s.sectionLabel}>{t('receipt.hotelAccommodation')}</Text>
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                             <View style={{ flex: 1 }}>
                                 <Text style={s.hotelPropName}>{hotelDetails.propertyName}</Text>
@@ -179,11 +186,11 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
 
                 {showFlight && flightDetails && (
                     <View style={s.section}>
-                        <Text style={s.sectionLabel}>Flight Itinerary</Text>
+                        <Text style={s.sectionLabel}>{t('receipt.flightItinerary')}</Text>
                         <View style={s.tableHeaderRow}>
-                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>Flight</Text>
-                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>Route</Text>
-                            <Text style={[s.tableHeaderCell, { width: '30%' }]}>Date</Text>
+                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>{t('receipt.flight')}</Text>
+                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>{t('receipt.route')}</Text>
+                            <Text style={[s.tableHeaderCell, { width: '30%' }]}>{t('receipt.date')}</Text>
                         </View>
                         {flightDetails.segments.map((seg, i) => (
                             <View key={i} style={s.tableRow}>
@@ -194,7 +201,7 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                         ))}
                         {flightDetails.passengers.length > 0 && (
                             <View style={{ marginTop: 14 }}>
-                                <Text style={s.sectionLabel}>Passengers</Text>
+                                <Text style={s.sectionLabel}>{t('receipt.passengers')}</Text>
                                 {flightDetails.passengers.map((p, i) => (
                                     <View key={i} style={s.passengerRow}>
                                         <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -210,20 +217,20 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                 )}
 
                 <View style={s.refRow}>
-                    <View style={s.refBlock}><Text style={s.refLabel}>Booking Ref</Text><Text style={s.refValue}>{bookingRef}</Text></View>
-                    <View style={s.refBlock}><Text style={s.refLabel}>Type</Text><Text style={s.refValue}>{bookingType}</Text></View>
-                    <View style={s.refBlock}><Text style={s.refLabel}>Provider</Text><Text style={s.refValue}>{provider}</Text></View>
+                    <View style={s.refBlock}><Text style={s.refLabel}>{t('receipt.bookingRef')}</Text><Text style={s.refValue}>{bookingRef}</Text></View>
+                    <View style={s.refBlock}><Text style={s.refLabel}>{t('receipt.type')}</Text><Text style={s.refValue}>{bookingType}</Text></View>
+                    <View style={s.refBlock}><Text style={s.refLabel}>{t('receipt.provider')}</Text><Text style={s.refValue}>{provider}</Text></View>
                 </View>
 
                 <View style={s.section}>
-                    <Text style={s.sectionLabel}>Payment details</Text>
+                    <Text style={s.sectionLabel}>{t('receipt.paymentDetails')}</Text>
                     <View style={s.tableRow}>
-                        <Text style={[s.tableCell, { width: '35%' }]}>Payment provider</Text>
+                        <Text style={[s.tableCell, { width: '35%' }]}>{t('receipt.paymentProvider')}</Text>
                         <Text style={[s.tableCellBold, { width: '65%' }]}>Stripe</Text>
                     </View>
                     {paidOn ? (
                         <View style={s.tableRow}>
-                            <Text style={[s.tableCell, { width: '35%' }]}>Paid on</Text>
+                            <Text style={[s.tableCell, { width: '35%' }]}>{t('receipt.paidOn')}</Text>
                             <Text style={[s.tableCellBold, { width: '65%' }]}>{paidOn}</Text>
                         </View>
                     ) : null}
@@ -237,7 +244,7 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                 ))}
 
                 <View style={s.totalRow}>
-                    <Text style={s.totalLabel}>{STAMPS[paymentState].label}</Text>
+                    <Text style={s.totalLabel}>{t(STAMP_KEY[paymentState].label)}</Text>
                     <Text style={s.totalValue}>{formattedTotal} {currencyCode}</Text>
                 </View>
 

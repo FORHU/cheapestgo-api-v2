@@ -42,6 +42,8 @@ import { policyEmailText } from '@/lib/email/policyText';
 import { bookingReferenceFromBytes, isBookingReference, mintBookingReference } from '@/lib/payments/bookingReference';
 import { extractStripeFee, STRIPE_FEE_EXPAND } from '@/lib/payments/stripeFee';
 import { canonicalBrandName } from '@/lib/brand';
+import { normaliseLocale } from '@/lib/i18n/locale';
+import { documentText } from '@/lib/i18n/t';
 import { lockFx } from '@/lib/payments/fxLock';
 import { calculateCancellation } from '@/lib/policies/cancellationEngine';
 import { ExchangeRatesService } from '@/services/exchange-rates.service';
@@ -198,6 +200,19 @@ function isoDay(value: Date | string | null | undefined): string {
     return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
+/**
+ * The language recorded against a booking, or null.
+ *
+ * Lives on the sale row rather than the lifecycle attempt, so the status endpoint reads across
+ * to it. Never throws: a status lookup must not fail because a language is unreadable.
+ */
+async function bookingLocale(reference: string): Promise<string | null> {
+    try {
+        const row = await prisma.bookings.findFirst({ where: { booking_id: reference }, select: { locale: true } });
+        return row?.locale ?? null;
+    } catch { return null; }
+}
+
 export class HotelsService {
     private repo = new HotelsRepository();
 
@@ -219,11 +234,13 @@ export class HotelsService {
 
     /** The purchase options a confirmation needs that are not people. Undefined fields are left out. */
     private lifecycleDraft(p: {
+        locale?: string;
         adults?: number; children?: number; propertyImage?: string; specialRequests?: string;
         voucherCode?: string; discountAmount?: number; cancellationPolicies?: unknown;
         quotedPrice?: number; board?: string; holderPhone?: string;
     }): Record<string, unknown> {
         return Object.fromEntries(Object.entries({
+            locale: normaliseLocale(p.locale) ?? undefined,
             adults: p.adults, children: p.children, propertyImage: p.propertyImage,
             specialRequests: p.specialRequests, voucherCode: p.voucherCode,
             discountAmount: p.discountAmount, cancellationPolicies: p.cancellationPolicies,
@@ -616,6 +633,7 @@ export class HotelsService {
     // ââ Pre-book (validate + quote) âââââââââââââââââââââââââââââââââââââââââââ
 
     async preBook(params: {
+        locale?:   string;
         offerId:   string;
         currency?: string;
         roomName?: string;
@@ -722,6 +740,7 @@ export class HotelsService {
     // ââ Create Stripe Payment Intent ââââââââââââââââââââââââââââââââââââââââââ
 
     async createPayment(params: {
+        locale?:         string;
         userId:          string;
         prebookId:       string;
         amount:          number;
@@ -986,6 +1005,12 @@ export class HotelsService {
         board?:               string;
         /** The holder's number, dial code included. Kept with the booking, not sent to the supplier. */
         holderPhone?:         string;
+        /**
+         * The language the traveller was reading, from the storefront's URL. Recorded so the
+         * documents this booking produces can one day be written in it; nothing reads it yet.
+         * An unrecognised value is dropped rather than refusing a booking (#247).
+         */
+        locale?:              string;
     }, opts: { actor?: LifecycleActor } = {}) {
         const pi = await stripe.paymentIntents.retrieve(params.paymentIntentId);
         if (pi.metadata.userId !== params.userId) throw new AppError(403, 'Payment does not belong to this user', 'FORBIDDEN');
@@ -1212,6 +1237,7 @@ export class HotelsService {
                 data: {
                     booking_id:        bookingId,
                     source_brand:      canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
+                    locale:            normaliseLocale(params.locale),
                     user_id:           params.userId,
                     property_name:     params.propertyName || '',
                     property_image:    params.propertyImage ?? null,
@@ -1317,7 +1343,9 @@ export class HotelsService {
         void sendTransactionalEmail({
             bookingId,
             to:        params.holder.email,
-            subject:   `Booking Confirmed — ${params.propertyName || 'your stay'}`,
+            subject:   ((tx) => tx('subject.confirmed', {
+                hotel: params.propertyName || tx('subject.fallbackStay'),
+            }))(documentText(normaliseLocale(params.locale))),
             emailType: 'confirmation',
             receipt: bookingRow?.id ? { bookingId: bookingRow.id, type: 'hotel' } : undefined,
             html: buildHotelConfirmationHtml({
@@ -1326,6 +1354,7 @@ export class HotelsService {
                 guestName:       `${params.holder.firstName} ${params.holder.lastName}`.trim(),
                 propertyName:    params.propertyName || '',
                 propertyImage:   params.propertyImage ?? null,
+                locale:            normaliseLocale(params.locale),
                 propertyAddress:   property.address,
                 propertyPhone:     property.phone,
                 checkInTime:       property.checkInTime,
@@ -1342,7 +1371,7 @@ export class HotelsService {
                 totalPrice,
                 currency:        storedCurrency,
                 discountAmount:  params.discountAmount ?? 0,
-                policyText:      policyEmailText(terms),
+                policyText:      policyEmailText(terms, normaliseLocale(params.locale)),
                 specialRequests: params.specialRequests ?? null,
             }),
         }).catch((err) => console.error('[confirm] Confirmation email failed:', err?.message));
@@ -1600,7 +1629,9 @@ export class HotelsService {
         void sendTransactionalEmail({
             bookingId: bookingRef,
             to:        booking.holder_email,
-            subject:   `Booking cancelled — ${booking.property_name || 'your stay'}`,
+            subject:   ((tx) => tx('subject.cancelled', {
+                hotel: booking.property_name || tx('subject.fallbackStay'),
+            }))(documentText(booking.locale)),
             emailType: outcome === 'no_refund' ? 'cancellation' : 'refund',
             receipt:   { bookingId: booking.id, type: 'hotel' },
             html: buildHotelCancellationHtml({
@@ -1616,6 +1647,7 @@ export class HotelsService {
                 refundAmount:      cancellation.refundAmount,
                 penaltyAmount:     cancellation.penaltyAmount,
                 outcome,
+                locale:            booking.locale,
             }),
         }).catch((err) => console.error('[cancel] cancellation email failed:', err?.message));
         } catch (mailErr: any) {
@@ -1697,6 +1729,7 @@ export class HotelsService {
                     reference,
                     status:        attempt.status,
                     bookingStatus: projectLegacyStatus(attempt.status),
+                    locale:        await bookingLocale(reference),
                     provider:      attempt.provider,
                     currency:      attempt.currency,
                     failure:       attempt.failureCode
@@ -1710,7 +1743,7 @@ export class HotelsService {
 
         const row = await prisma.bookings.findFirst({
             where:  { booking_id: reference, user_id: userId },
-            select: { booking_id: true, status: true, updated_at: true, provider: true, currency: true },
+            select: { booking_id: true, status: true, updated_at: true, provider: true, currency: true, locale: true },
         }).catch(() => null);
         if (!row) throw new AppError(404, 'Booking not found', 'BOOKING_NOT_FOUND');
 
@@ -1726,6 +1759,7 @@ export class HotelsService {
                 reference,
                 status:        legacyToLifecycle[row.status ?? ""] ?? null,
                 bookingStatus: row.status,
+                locale:        row.locale ?? null,
                 provider:      row.provider,
                 currency:      row.currency,
                 failure:       null,

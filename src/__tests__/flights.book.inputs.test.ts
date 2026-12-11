@@ -94,6 +94,11 @@ describe('FlightsService.book() — a request that cannot become an order', () =
         await expect(service.book(BOOK)).resolves.toMatchObject({ paymentIntentId: 'pi_1' });
     });
 
+    it.each([['ko-KR', 'ko'], ['fr', null], [undefined, null]])('records the checkout language %s', async (locale, expected) => {
+        await service.book({ ...BOOK, locale: locale ?? undefined });
+        expect((service as any).repo.createBookingSession).toHaveBeenCalledWith(expect.objectContaining({ locale: expected }));
+    });
+
     it('refuses a request with no contact as a bad request, not a crash', async () => {
         await refusedBeforeTheCard({ ...BOOK, contact: undefined }, { status: 400, code: 'INVALID_PHONE' });
     });
