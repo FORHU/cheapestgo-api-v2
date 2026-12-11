@@ -419,6 +419,9 @@ export class HotelsController {
                 cancellationPolicies:  z.any().optional(),
                 quotedPrice:           z.coerce.number().optional(),
                 board:                 z.string().max(120).optional(),
+                // Accepted loosely and narrowed in the service: a storefront that ships a new
+                // language before the API knows it must not fail a checkout over it (#247).
+                locale:                z.string().max(16).optional(),
             }).parse(req.body);
             const result = await svc.confirmBooking({ ...body, userId: req.user!.sub });
             workflowStep('confirmation', result.success ? (result.data?.status === 'pending' ? 'pending' : 'succeeded') : 'failed', body.paymentIntentId);

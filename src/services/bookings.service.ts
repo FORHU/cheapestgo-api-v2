@@ -299,6 +299,7 @@ export class BookingsService {
                 guestName:       `${booking.holder_first_name ?? ''} ${booking.holder_last_name ?? ''}`.trim(),
                 propertyName:    booking.property_name ?? '',
                 propertyImage:   booking.property_image,
+                locale:            booking.locale,
                 propertyAddress:   property.address,
                 propertyPhone:     property.phone,
                 checkInTime:       property.checkInTime,
@@ -317,7 +318,7 @@ export class BookingsService {
                 policyText:      policyEmailText({
                     policyType:         (booking.policy_type as never) ?? 'non_refundable',
                     freeCancelDeadline,
-                }),
+                }, booking.locale),
                 specialRequests: booking.special_requests,
             }),
         });
