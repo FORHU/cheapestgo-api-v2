@@ -9,6 +9,7 @@
  */
 
 import { prisma } from '@/lib/prisma';
+import { intlTag } from '@/lib/i18n/format';
 import { config } from '@/config';
 import { otvCodeToLabel } from '@/lib/hotels/amenityCodes';
 import {
@@ -20,6 +21,7 @@ import {
 // ── View model ───────────────────────────────────────────────────────────────
 
 export interface BookingEmailView {
+    locale?: string | null;
     /** Human-facing reference printed in the email and PDF. */
     reference:   string;
     /** UUID the /trips/:id routes resolve. */
@@ -114,22 +116,13 @@ function num(value: unknown): number {
     return Number.isFinite(n) ? n : 0;
 }
 
-export function formatDate(date: Date): string {
-    return date.toLocaleDateString('en-GB', {
+export function formatDate(date: Date, locale?: string | null): string {
+    return date.toLocaleDateString(intlTag(locale, 'en-GB'), {
         weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
     });
 }
 
-export function formatMoney(amount: number, currency: string): string {
-    try {
-        return new Intl.NumberFormat('en-US', {
-            style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
-        }).format(amount);
-    } catch {
-        // Unknown/invalid ISO code — never let formatting break a confirmation.
-        return `${currency} ${amount.toFixed(2)}`;
-    }
-}
+export { formatMoney } from '@/lib/i18n/format';
 
 function nightsBetween(checkIn: Date, checkOut: Date): number {
     const diff = Math.round((checkOut.getTime() - checkIn.getTime()) / DAY_MS);
@@ -287,6 +280,7 @@ export async function loadBookingEmailView(
 
     return {
         reference: booking.booking_id,
+        locale:    booking.locale,
         id:        booking.id,
         status:    booking.status ?? 'confirmed',
 
@@ -323,8 +317,8 @@ export async function loadBookingEmailView(
         stay: {
             checkIn,
             checkOut,
-            checkInLabel:  formatDate(checkIn),
-            checkOutLabel: formatDate(checkOut),
+            checkInLabel:  formatDate(checkIn, booking.locale),
+            checkOutLabel: formatDate(checkOut, booking.locale),
             nights,
         },
 

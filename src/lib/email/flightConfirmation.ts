@@ -62,6 +62,7 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
         emailType: awaitingTicket ? 'awaiting_ticket' : 'ticketed',
         receipt: { bookingId, type: 'flight' },
         html: buildFlightConfirmationHtml({
+            locale:        booking.locale,
             bookingId,
             pnr:           booking.pnr,
             passengerName: `${lead?.first_name ?? ''} ${lead?.last_name ?? ''}`.trim(),
@@ -76,7 +77,7 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
             // The charged figure, not zero and not the pre-markup supplier price: this is the
             // number the traveller will compare against their card statement.
             totalPrice:    Number(booking.charged_price ?? booking.confirmed_price ?? booking.total_price ?? 0),
-            currency:      booking.confirmed_currency ?? booking.currency ?? 'USD',
+            currency:      booking.confirmed_currency ?? booking.payment_currency ?? booking.currency ?? 'USD',
             ticketNumbers: tickets,
             awaitingTicket,
         }),

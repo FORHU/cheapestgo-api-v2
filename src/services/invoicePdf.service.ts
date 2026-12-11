@@ -2,6 +2,7 @@ import { renderToBuffer } from '@react-pdf/renderer';
 import { InvoicePdfDocument, type InvoicePdfProps, type PaymentState } from '@/components/InvoicePdfDocument';
 import { canonicalBrandName } from '@/lib/brand';
 import { documentText } from '@/lib/i18n/t';
+import { intlTag, formatMoney } from '@/lib/i18n/format';
 import { prisma } from '@/lib/prisma';
 
 export type InvoiceBookingType = 'hotel' | 'flight';
@@ -9,18 +10,6 @@ export type InvoiceBookingType = 'hotel' | 'flight';
 export interface BookingInvoicePdf {
     buffer: Buffer;
     filename: string;
-}
-
-/** Intl tags for the locales the document catalogue covers. */
-const INTL: Record<string, string> = { en: 'en-US', ko: 'ko-KR', ja: 'ja-JP', zh: 'zh-CN' };
-const intlTag = (locale?: string | null) => (locale && INTL[locale]) || INTL.en;
-
-function formatCurrency(amount: number, currency: string, locale?: string | null): string {
-    try {
-        return new Intl.NumberFormat(intlTag(locale), { style: 'currency', currency }).format(amount);
-    } catch {
-        return `${currency} ${amount.toFixed(2)}`;
-    }
 }
 
 function formatDate(value: Date | string, locale?: string | null): string {
@@ -80,9 +69,9 @@ async function capturedAt(paymentIntentId: string | null | undefined, locale?: s
 function totalLines(total: number, markup: number, discount: number, currency: string, locale?: string | null) {
     if (!(markup > 0) && !(discount > 0)) return undefined;
     const t = documentText(locale);
-    const lines = [{ label: t('receipt.accommodation'), amount: formatCurrency(total + discount - markup, currency, locale) }];
-    if (markup > 0)   lines.push({ label: t('receipt.serviceFee'), amount: formatCurrency(markup, currency, locale) });
-    if (discount > 0) lines.push({ label: t('receipt.discount'),   amount: '-' + formatCurrency(discount, currency, locale) });
+    const lines = [{ label: t('receipt.accommodation'), amount: formatMoney(total + discount - markup, currency, locale) }];
+    if (markup > 0)   lines.push({ label: t('receipt.serviceFee'), amount: formatMoney(markup, currency, locale) });
+    if (discount > 0) lines.push({ label: t('receipt.discount'),   amount: '-' + formatMoney(discount, currency, locale) });
     return lines;
 }
 
@@ -124,7 +113,7 @@ export async function createBookingInvoicePdf(
             hotelDetails: {
                 propertyName: booking.property_name || '',
                 roomName: booking.room_name || '',
-                dates: `${booking.check_in ? formatDate(booking.check_in) : ''} → ${booking.check_out ? formatDate(booking.check_out) : ''}`,
+                dates: `${booking.check_in ? formatDate(booking.check_in, locale) : ''} → ${booking.check_out ? formatDate(booking.check_out, locale) : ''}`,
                 nights: booking.check_in && booking.check_out
                     ? calculateNights(new Date(booking.check_in), new Date(booking.check_out))
                     : 0,
@@ -135,11 +124,10 @@ export async function createBookingInvoicePdf(
             bookingType: 'Hotel',
             provider: 'Hotel Partner',
             paymentState: paymentStateFor(booking.status),
-            currencyCode: currency.toUpperCase(),
             locale,
             paidOn: await capturedAt(booking.payment_intent_id, locale),
             lines: totalLines(totalPaid, markup, discount, currency, locale),
-            formattedTotal: formatCurrency(totalPaid, currency, locale),
+            formattedTotal: formatMoney(totalPaid, currency, locale),
         });
     }
 
@@ -162,7 +150,6 @@ export async function createBookingInvoicePdf(
         invoiceNumber,
         issuedDate,
         paymentState: paymentStateFor(booking.status),
-        currencyCode: currency.toUpperCase(),
         locale,
         // No capture timestamp is recorded for flights the way `hotel_booking_payments`
         // records one, so the line is left off rather than filled with the booking date.
@@ -177,7 +164,7 @@ export async function createBookingInvoicePdf(
             segments: booking.flight_segments.map((segment) => ({
                 airline: `${segment.airline || ''} ${segment.flight_number || ''}`.trim(),
                 route: `${segment.origin || ''} → ${segment.destination || ''}`,
-                date: segment.departure ? formatDate(segment.departure) : '',
+                date: segment.departure ? formatDate(segment.departure, locale) : '',
             })),
             passengers: booking.passengers.map((passenger) => ({
                 name: `${passenger.first_name || ''} ${passenger.last_name || ''}`.trim(),
@@ -188,6 +175,6 @@ export async function createBookingInvoicePdf(
         bookingRef: booking.pnr || '',
         bookingType: `Flight · ${booking.trip_type ?? 'one-way'}`,
         provider: booking.provider || '',
-        formattedTotal: formatCurrency(totalPaid, currency, locale),
+        formattedTotal: formatMoney(totalPaid, currency, locale),
     });
 }

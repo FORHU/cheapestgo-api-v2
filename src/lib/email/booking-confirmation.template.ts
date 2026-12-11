@@ -6,7 +6,8 @@
  * section degrades to a single readable column when a client ignores widths.
  */
 
-import { formatDate, formatMoney, type BookingEmailView } from './booking-view';
+import type { BookingEmailView } from './booking-view';
+import { formatDeadline, formatMoney, formatPropertyTime, intlTag } from '@/lib/i18n/format';
 
 // ── Palette ──────────────────────────────────────────────────────────────────
 
@@ -82,7 +83,7 @@ function stars(rating: number): string {
 
 export function renderBookingConfirmationHtml(view: BookingEmailView): string {
     const { guest, hotel, stay, reservation, payment, policy, links } = view;
-    const money = (amount: number) => formatMoney(amount, payment.currency);
+    const money = (amount: number) => esc(formatMoney(amount, payment.currency, view.locale));
 
     // 1 ── Confirmation header, name, reference, and the three booking actions.
     const header = `
@@ -117,8 +118,8 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
     const bookingDetail = section('Booking detail', rows([
         ['Hotel', `${esc(hotel.name)}${hotel.starRating > 0 ? ` &nbsp;${stars(hotel.starRating)}` : ''}`],
         ['Address', location ? esc(location) : null],
-        ['Check in', `${esc(stay.checkInLabel)}${hotel.checkInTime ? ` <span style="font-weight:400;color:${MUTED};">from ${esc(hotel.checkInTime)}</span>` : ''}`],
-        ['Check out', `${esc(stay.checkOutLabel)}${hotel.checkOutTime ? ` <span style="font-weight:400;color:${MUTED};">until ${esc(hotel.checkOutTime)}</span>` : ''}`],
+        ['Check in', `${esc(stay.checkInLabel)}${hotel.checkInTime ? ` <span style="font-weight:400;color:${MUTED};">from ${esc(formatPropertyTime(hotel.checkInTime, view.locale))}</span>` : ''}`],
+        ['Check out', `${esc(stay.checkOutLabel)}${hotel.checkOutTime ? ` <span style="font-weight:400;color:${MUTED};">until ${esc(formatPropertyTime(hotel.checkOutTime, view.locale))}</span>` : ''}`],
         ['Property contact', contactParts.length > 0 ? contactParts.join(' &nbsp;·&nbsp; ') : null],
     ]));
 
@@ -164,11 +165,12 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
     </table>`);
 
     // 5 ── Cancellation policy.
+    const percent = new Intl.NumberFormat(intlTag(view.locale), { style: 'percent', maximumFractionDigits: 2 });
     const tierList = policy.tiers.length > 0
         ? `<div style="padding-top:12px;">${policy.tiers.map(t => `
             <div style="font:400 13px/1.7 ${FONT};color:${BODY};">
-              Cancel before ${esc(formatDate(t.deadline))} —
-              <strong style="color:${INK};">${t.penalty === 0 ? 'no charge' : `${formatMoney(t.penalty, t.currency)} penalty`}</strong>
+              Cancel before ${esc(formatDeadline(t.deadline, view.locale))} —
+              <strong style="color:${INK};">${t.penalty === 0 ? 'no charge' : `${t.penaltyType === 'percent' ? percent.format(t.penalty / 100) : esc(formatMoney(t.penalty, t.currency, view.locale))} penalty`}</strong>
             </div>`).join('')}</div>`
         : '';
 
@@ -184,12 +186,12 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
     ${policy.summary ? `<div style="font:400 14px/1.6 ${FONT};color:${BODY};padding-top:12px;">${esc(policy.summary)}</div>` : ''}
     ${policy.freeCancelDeadline
         ? `<div style="font:400 14px/1.6 ${FONT};color:${BODY};padding-top:10px;">
-             Free cancellation until <strong style="color:${INK};">${esc(formatDate(policy.freeCancelDeadline))}</strong>.
+             Free cancellation until <strong style="color:${INK};">${esc(formatDeadline(policy.freeCancelDeadline, view.locale))}</strong>.
            </div>`
         : ''}
     ${policy.currentFee != null
         ? `<div style="font:400 13px/1.6 ${FONT};color:${MUTED};padding-top:10px;">
-             Cancelling today would cost ${formatMoney(policy.currentFee, payment.currency)} and refund ${formatMoney(policy.currentRefund ?? 0, payment.currency)}.
+             Cancelling today would cost ${money(policy.currentFee)} and refund ${money(policy.currentRefund ?? 0)}.
            </div>`
         : ''}
     ${tierList}`);
