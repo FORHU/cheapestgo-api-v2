@@ -2,6 +2,12 @@
 
 Only records projected by `src/lib/observability/events.ts` are eligible for central collection. Static event names and bounded numbers are the schema. The exporter must never attach Express requests, logger messages, exceptions, stdout, Docker logs or database audit rows. Add a projection and marker regression before adding a field. Privileged actions stay in `admin_audit_log` under its existing access and retention policy.
 
+## Monitoring on a standalone API instance
+
+When the API starts without a telemetry endpoint, reader origin, configured certificate directory or mounted monitoring identity, staff monitoring uses observations from that API process. This mode starts automatically for each brand. API routes, status codes, durations, supplier outcomes and correlated events use the same field allowlist as the central reader. The process retains up to 1,000 recent events. Queries cover at most 24 hours, and a restart clears this history. Process memory and CPU are sampled once per minute. Host metrics and traffic from other processes require a connected reader.
+
+The staff console evaluates two local checks on refresh. A failed database readiness probe or at least five HTTP 5xx responses during the past five minutes activates the corresponding check. If recent events cover only part of the five minutes, the error check can detect five observed failures but otherwise reports insufficient history. These checks have no external notification delivery.
+
 ## Start an isolated acceptance stack
 
 On Linux with Docker Compose v2, Python 3 and OpenSSL, create credentials in a **new** absolute directory on a restricted volume. Use a root shell for provisioning. Add only the API service account to supplementary GID 19091 when mounting its own `api` directory. Each service receives its own private key. Keep the CA private key offline after issuance. Certificates expire after 90 days. Provision a fresh directory and roll all participants to rotate the trust root.

@@ -8,8 +8,10 @@ import { redis } from './lib/redis';
 import { assertStripeAccountAtBoot } from './lib/stripeAccount';
 
 import { configureMonitoring } from './lib/observability/exporter';
+import { configureLocalTelemetry } from './lib/monitoring/local';
 
 async function main() {
+    configureLocalTelemetry();
     configureMonitoring();
     await prisma.$connect()
         .then(() => logger.info('[db] connected'))
