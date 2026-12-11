@@ -1,4 +1,5 @@
 import { schedule, retryEvents } from '@/lib/monitoring/schedule';
+import { localTelemetry } from '@/lib/monitoring/local';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Agent, request } from 'node:https';
@@ -209,6 +210,7 @@ export function configureMonitoring(): void {
 }
 
 export function recordClientEvent(event: { surface: string; kind: string; requestId: string }): void {
+    localTelemetry?.record('client.error', 'WARN', requestContext.getStore());
     exporter?.log({ level: 'WARN', name: 'client.error' }, requestContext.getStore(), [
         attr('client.surface', event.surface), attr('client.kind', event.kind), attr('client.request_id', event.requestId),
     ]);

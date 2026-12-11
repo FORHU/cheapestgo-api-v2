@@ -8,6 +8,7 @@ import {
 } from '@/lib/email/templates';
 import { getDuffelBalances } from '@/lib/flights/duffel';
 import { schedule, lastScheduled } from '@/lib/monitoring/schedule';
+import { localTelemetry } from '@/lib/monitoring/local';
 import {
     deviceVersions,
     jobHistory,
@@ -62,11 +63,14 @@ export async function mobile() {
 export async function scheduledJobs() {
     const history = await jobHistory();
     const asOf = Date.now() - 120_000;
-    return schedule().map((job) => ({
-        ...job,
-        expected: lastScheduled(job.schedule, asOf),
-        last: history.find((row) => row.endpoint === job.endpoint) ?? null,
-    }));
+    return schedule().map((job) => {
+        const saved = history.find((row) => row.endpoint === job.endpoint);
+        return {
+            ...job,
+            expected: lastScheduled(job.schedule, asOf),
+            last: localTelemetry ? localTelemetry.lastJob(job.endpoint, saved) : (saved ?? null),
+        };
+    });
 }
 
 export async function settings() {
