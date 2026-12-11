@@ -29,6 +29,11 @@ def load_fixture():
                 assert response.status==200
 
     post('cheapestgo-web',[event(i,'next.request', **{'http.route':'/acceptance','http.request.method':'GET','http.response.status_code':200,'duration.ms':i}) for i in range(1050)])
+    post('cheapestgo-staff', [
+        event(i, 'next.request', **{'http.route': '/acceptance', 'http.request.method': 'GET',
+                                    'http.response.status_code': status, 'duration.ms': 10})
+        for i, status in enumerate([200, 302, 404, 503])
+    ])
     key='f'*24
     def supplier(i,phase,business,status,attempt):
         return event(i,'supplier.'+phase,provider='mapbox',business=business,**{'attempt.id':attempt,'http.response.status_code':status,'duration.ms':10})
@@ -62,7 +67,8 @@ def main():
     deadline=time.monotonic()+45
     while True:
         page=get('logs',service='cheapestgo-web',search='/acceptance',sort='slowest')
-        if page['limited'] or time.monotonic()>deadline:
+        staff_requests = get('apis', service='cheapestgo-staff', endpoint='/acceptance')
+        if (page['limited'] and staff_requests['total'] == 4) or time.monotonic()>deadline:
             break
         time.sleep(1)
     start=time.monotonic()
@@ -72,12 +78,18 @@ def main():
     assert all(summary[s]['available'] for s in ('traffic','alerts','host','suppliers')), summary
     assert summary['traffic']['data']['p95'] is not None and summary['traffic']['data']['failed'] >= 2, summary['traffic']
     assert summary['host']['data']['Database availability'] == 1
-    page = get('apis', method='POST', status='5xx', endpoint='/api/v2/hotels/search', category='backend', service='cheapestgo-api')
+    window = {'service': 'cheapestgo-staff', 'range': '15m', 'end': summary['end']}
+    staff = get('overview', **window)
+    failures = get('apis', status='failed', **window)
+    assert failures['end'] == staff['end'] == window['end']
+    assert failures['total'] == staff['traffic']['data']['failed'] == 2
+    assert sorted(row['status'] for row in failures['rows']) == [404, 503]
+    page = get('apis', method='POST', status='failed', endpoint='/api/v2/hotels/search', category='backend', service='cheapestgo-api', end=summary['end'])
     row = page['rows'][0]
     assert row['status'] == 500 and row['category'] == 'backend' and row['requestId'] and row['traceId'], row
     trace = get('traces/'+row['traceId'])
     assert trace['retained'] and any(s['status'] == 500 for s in trace['spans']), trace
-    assert any(v['requestId'] == row['requestId'] for v in get('logs', trace=row['traceId'],search='api.request')['rows'])
+    assert any(v['requestId'] == row['requestId'] for v in get('logs', trace=row['traceId'],search='api.request',end=page['end'])['rows'])
     provider=next(p for p in get('integrations')['rows'] if p['provider']=='mapbox')
     assert [provider[k]-baseline.get(k,0) for k in ('total','successes','failures')]==[2,1,1],provider
     assert provider['p95'] is not None and provider['p95']>=0

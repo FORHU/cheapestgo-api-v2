@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { bounds, filters, readerOrigin } from '@/lib/monitoring/source';
+import { describe, expect, it, vi } from 'vitest';
+import * as source from '@/lib/monitoring/source';
+import { overview } from '@/lib/monitoring/metrics';
 import { expression, project } from '@/lib/monitoring/events';
 import { lastScheduled, schedule } from '@/lib/monitoring/schedule';
+
+const { bounds, filters, readerOrigin } = source;
 
 describe('staff monitoring projections and budgets', () => {
     it('keeps source credentials and arbitrary attributes out of diagnostic rows', () => {
@@ -34,12 +37,42 @@ describe('staff monitoring projections and budgets', () => {
             { endpoint: '/path?q=token' },
             { query: 'anything' },
             { trace: 'invalid' },
+            { status: 'failure' },
         ])
             expect(filters.safeParse(q).success).toBe(false);
         expect(() => bounds(filters.parse({ end: 1 }))).toThrow();
         const query = expression(filters.parse({ status: '5xx', trace: 'f'.repeat(32), method: 'GET' }), '');
         expect(query).toContain('http_request_method="GET"');
         expect(query).toContain('[0-9]{2}');
+    });
+    it.each([
+        ['failed', ' | http_response_status_code=~"[45][0-9]{2}"'],
+        ['5xx', ' | http_response_status_code=~"5[0-9]{2}"'],
+        ['429', ' | http_response_status_code="429"'],
+    ])('filters request status %s within the selected service', (status, predicate) => {
+        const q = filters.parse({ service: 'cheapestgo-staff', status });
+        expect(expression(q, '')).toBe('{service_name="cheapestgo-staff"}' + predicate);
+    });
+    it('returns the same snapshot time used by every Overview metric and request lookup', async () => {
+        let clock = Date.now();
+        const now = vi.spyOn(Date, 'now').mockImplementation(() => ++clock);
+        const metrics = vi.spyOn(source, 'metric').mockResolvedValue([]);
+        const reads = vi.spyOn(source, 'readSource').mockImplementation(async (service) =>
+            service === 'alertmanager' ? [] : { status: 'success', data: { resultType: 'streams', result: [] } },
+        );
+        try {
+            const { end, traffic } = await overview(filters.parse({}));
+            expect(traffic.available).toBe(true);
+            expect(metrics.mock.calls.length).toBeGreaterThan(0);
+            expect(new Set(metrics.mock.calls.map(([, , time]) => time))).toEqual(new Set([end]));
+            const logs = reads.mock.calls.filter(([service]) => service === 'loki');
+            expect(logs.length).toBeGreaterThan(0);
+            expect(new Set(logs.map(([, , params]) => params?.end))).toEqual(new Set([String(end * 1e6)]));
+        } finally {
+            reads.mockRestore();
+            metrics.mockRestore();
+            now.mockRestore();
+        }
     });
     it('reads the live crontab and computes previous due times in UTC, including weekly and monthly jobs', () => {
         const inventory = schedule(),

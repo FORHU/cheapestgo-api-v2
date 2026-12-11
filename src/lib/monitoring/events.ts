@@ -42,6 +42,7 @@ export const selector = (q: Filters) =>
         ? '{service_name=~"cheapestgo-api|cheapestgo-web|airanggo-web|cheapestgo-staff"}'
         : `{service_name=${JSON.stringify(q.service)}}`;
 export const requests = ' |~ "^(api[.]request|api[.]health|next[.]request)$"';
+export const failedStatus = ' | http_response_status_code=~"[45][0-9]{2}"';
 const template = (s: string) => word(s, /^(?:unmatched|\/[\w/.[\]:()-]{0,159})$/);
 export function safeKind(value: string | undefined) {
     if (!value) return null;
@@ -105,7 +106,8 @@ export function expression(q: Filters, base: string) {
     })) {
         if (v) expr += ` | ${k}=${JSON.stringify(v)}`;
     }
-    if (q.status)
+    if (q.status === 'failed') expr += failedStatus;
+    else if (q.status)
         expr += q.status.endsWith('xx')
             ? ` | http_response_status_code=~"${q.status[0]}[0-9]{2}"`
             : ` | http_response_status_code="${q.status}"`;
