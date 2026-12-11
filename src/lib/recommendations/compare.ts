@@ -4,7 +4,7 @@ import type { Candidate, CompareKind, RankPrice } from '@/lib/recommendations/ty
  * Partner brands that publish no price, in the order their links are offered. Put the brand that
  * pays CheapestGo the most first. A brand not listed comes after these, in the order gathered.
  */
-export const BRAND_ORDER: readonly string[] = ['Traveloka', 'Booking.com', 'Trip.com'];
+export const BRAND_ORDER: readonly string[] = ['Traveloka', 'Klook', 'Booking.com', 'Trip.com'];
 
 /** The most rows and links one answer carries: our cheapest fare and Aviasales' MAX_FARES (aviasales.ts). */
 export const MAX_OFFERS = 11;

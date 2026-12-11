@@ -125,7 +125,11 @@ describe('compareOffers', () => {
         expect(res.kind).toBe('hotel');
         expect(res.offers.map(label)).toEqual(['Cheap Hotel']);
         expect(res.offers[0].rankPrice).toEqual({ amount: 60, currency: 'USD', per: 'night' });
-        expect(res.compare.map(label)).toEqual(['Traveloka', 'Booking.com']);
+        expect(res.compare.map(label)).toEqual(['Traveloka', 'Klook', 'Booking.com']);
+        expect(urlOf(res.compare[1])).toBe(converted(
+            'https://www.klook.com/hotels/searchresult/?city_id=13&stype=city&svalue=13'
+            + '&check_in=2027-01-10&check_out=2027-01-17&room_num=1&adult_num=2&child_num=0',
+        ));
     });
 
     it('leaves Traveloka out for a visitor without a Traveloka campaign', async () => {

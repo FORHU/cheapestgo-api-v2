@@ -105,6 +105,22 @@ describe('PARTNER_CATALOGUE', () => {
         expect(plain('trip_com_flights').buildUrl(stay().trip)).toBeNull();
     });
 
+    it('builds a Klook hotel search for the city, dates and adults', () => {
+        const url = plain('klook_hotels').buildUrl(stay().trip)!;
+        expect(url.startsWith('https://www.klook.com/hotels/searchresult/?')).toBe(true);
+        // the child is left out: Klook asks for ages, which a trip does not carry
+        expect(params(url)).toEqual({
+            city_id: '13', stype: 'city', svalue: '13',
+            check_in: '2027-01-10', check_out: '2027-01-17', room_num: '1', adult_num: '2', child_num: '0',
+        });
+    });
+
+    it("opens Klook's hotel page for a city with no Klook id, or a stay without dates", () => {
+        const klook = plain('klook_hotels');
+        expect(klook.buildUrl({ ...stay().trip, destination: { city: 'Reykjavik' } })).toBe('https://www.klook.com/hotels/');
+        expect(klook.buildUrl({ ...stay().trip, checkIn: undefined, checkOut: undefined })).toBe('https://www.klook.com/hotels/');
+    });
+
     it('builds a Klook search for the city', () => {
         expect(plain('klook_activities').buildUrl(stay().trip)).toBe('https://www.klook.com/search/result/?query=Seoul');
     });
@@ -201,7 +217,7 @@ describe('partnerCandidates', () => {
 
     it('keeps catalogue order and skips entries the trip cannot use', () => {
         expect(partnerCandidates(stay(), ID_CTX).map(c => `${c.brand}:${c.kind}`)).toEqual([
-            'Traveloka:hotel', 'Traveloka:flight', 'Booking.com:hotel', 'Klook:activity', 'GetYourGuide:activity',
+            'Traveloka:hotel', 'Traveloka:flight', 'Klook:hotel', 'Booking.com:hotel', 'Klook:activity', 'GetYourGuide:activity',
             'Traveloka:activity', 'Traveloka:esim', 'Traveloka:transfer',
         ]);
     });
@@ -237,7 +253,7 @@ describe('partnerCandidates', () => {
     });
 
     it('offers only the Travelpayouts programs TRAVELPAYOUTS_PROGRAMS names, however they are written', () => {
-        // Booking.com and GetYourGuide wait for 5,000 monthly users and Klook for its review; Trip.com is listed as joined
+        // Booking.com and GetYourGuide wait for 5,000 monthly users; Klook is joined but not listed here
         cfg.TRAVELPAYOUTS_PROGRAMS = ' trip.com ,AVIASALES';
         expect(partnerCandidates(flyAndStay(), ID_CTX).filter(c => c.network === 'travelpayouts').map(c => c.brand))
             .toEqual(['Aviasales', 'Trip.com']);
@@ -246,7 +262,7 @@ describe('partnerCandidates', () => {
     it('offers every Travelpayouts program while TRAVELPAYOUTS_PROGRAMS is empty', () => {
         cfg.TRAVELPAYOUTS_PROGRAMS = ' ';
         expect(partnerCandidates(flyAndStay(), ID_CTX).filter(c => c.network === 'travelpayouts').map(c => c.brand))
-            .toEqual(['Booking.com', 'Aviasales', 'Trip.com', 'Klook', 'GetYourGuide']);
+            .toEqual(['Klook', 'Booking.com', 'Aviasales', 'Trip.com', 'Klook', 'GetYourGuide']);
     });
 
     it('marks ComfortPass as a direct partner', () => {

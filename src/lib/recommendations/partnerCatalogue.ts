@@ -1,5 +1,6 @@
 import { config } from '@/config';
 import { placeKey } from '@/lib/recommendations/hotelGeos';
+import { klookCityId } from '@/lib/recommendations/klookCities';
 import type { TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import type { Network, PickKind, Trip } from '@/lib/recommendations/types';
 
@@ -104,6 +105,31 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
             url.searchParams.set('dt', `${dayMonthYear(trip.departDate)}.${trip.returnDate ? dayMonthYear(trip.returnDate) : 'NA'}`);
             url.searchParams.set('ps', `${trip.adults}.${trip.children ?? 0}.0`);
             url.searchParams.set('sc', 'ECONOMY');
+            return url.toString();
+        },
+    },
+    {
+        // Klook's hotel search names the city by Klook's own id (klookCities.ts). A city without
+        // one, and a stay without dates, opens Klook's hotel page instead. No language in the path:
+        // Klook sends each visitor to their own country's site. Children are left out, as Klook
+        // asks for their ages, which a trip does not carry. Ahead of Booking.com, which waits for
+        // 5,000 monthly users: Klook's links convert already (2026-12-11).
+        key: 'klook_hotels',
+        brand: 'Klook',
+        kind: 'hotel',
+        network: 'travelpayouts',
+        buildUrl: (trip) => {
+            const cityId = klookCityId(trip.destination);
+            if (!cityId || !trip.checkIn || !trip.checkOut) return 'https://www.klook.com/hotels/';
+            const url = new URL('https://www.klook.com/hotels/searchresult/');
+            url.searchParams.set('city_id', String(cityId));
+            url.searchParams.set('stype', 'city');
+            url.searchParams.set('svalue', String(cityId));
+            url.searchParams.set('check_in', trip.checkIn);
+            url.searchParams.set('check_out', trip.checkOut);
+            url.searchParams.set('room_num', '1');
+            url.searchParams.set('adult_num', String(trip.adults));
+            url.searchParams.set('child_num', '0');
             return url.toString();
         },
     },
