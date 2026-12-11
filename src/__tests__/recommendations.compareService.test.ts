@@ -95,6 +95,15 @@ describe('compareOffers', () => {
         expect(urlOf(res.compare[1])).toMatch(/^https:\/\/tp\.media\/r\?u=https%3A%2F%2Fwww\.trip\.com%2F/);
     });
 
+    // Exact return dates are rarely cached, so a round trip seldom has an Aviasales fare.
+    it('links to an Aviasales search when Aviasales has no fare for the dates', async () => {
+        m.aviasales.mockResolvedValue([]);
+        const res = await compareOffers(flightSearch(), 'ID');
+        expect(res.offers.map(label)).toEqual(['Cheap Air']);
+        expect(res.compare.map(label)).toEqual(['Traveloka', 'Trip.com', 'Aviasales']);
+        expect(urlOf(res.compare[2])).toBe(converted('https://www.aviasales.com/search/MNL1001SEL2'));
+    });
+
     it('converts every Travelpayouts link in one call, under the page sub id', async () => {
         await compareOffers(flightSearch(), 'ID');
         expect(m.links).toHaveBeenCalledTimes(1);

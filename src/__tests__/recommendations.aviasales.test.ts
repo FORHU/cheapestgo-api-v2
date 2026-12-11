@@ -49,7 +49,10 @@ describe('aviasalesCandidates', () => {
             kind: 'flight', source: 'partner', network: 'travelpayouts', title: '5J188 MNL → SEL', brand: 'Aviasales',
             facts: { stops: 0, durationMinutes: 255, departAt: '2027-01-10T00:35:00+08:00', returnAt: '2027-01-17T07:00:00+09:00' },
             // the outbound flight's length, worked out from its own times across the time zones
-            flight: { departAt: '2027-01-10T00:35:00+08:00', stops: 0, durationMinutes: 255 },
+            flight: {
+                departAt: '2027-01-10T00:35:00+08:00', arriveAt: '2027-01-10T05:50:00+09:00', stops: 0, durationMinutes: 255,
+                airline: { code: '5J', name: 'Cebu Pacific' }, flightNumber: '5J188',
+            },
             price: { amount: 182, currency: 'USD', basis: 'from' },
             target: { type: 'external', url: 'https://www.aviasales.com/search/MNL1001SEL17011?t=5J17999&expected_price=182' },
         });
@@ -66,7 +69,13 @@ describe('aviasalesCandidates', () => {
     it("counts the outbound flight's stops and length, not the return's", async () => {
         answer(fares);
         const [, , connecting] = await aviasalesCandidates(request());
-        expect(connecting.flight).toEqual({ departAt: '2027-01-10T23:35:00+08:00', stops: 1, durationMinutes: 410 });
+        expect(connecting.flight).toMatchObject({ departAt: '2027-01-10T23:35:00+08:00', stops: 1, durationMinutes: 410 });
+    });
+
+    it('names an airline it does not know by its code', async () => {
+        answer(withFares([{ ...fares.data.fares[2], main_airline: 'X9' }]));
+        const [c] = await aviasalesCandidates(request());
+        expect(c.flight?.airline).toEqual({ code: 'X9', name: 'X9' });
     });
 
     it('offers at most MAX_FARES flights', async () => {

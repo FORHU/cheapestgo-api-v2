@@ -2,9 +2,10 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod';
 import { recommendationsRateLimit } from '@/middleware/rate-limit.middleware';
 import { BANNER_SLOTS } from '@/lib/recommendations/banners';
-import { CompareRequest, RecommendationsRequest } from '@/lib/recommendations/types';
+import { CompareRequest, FlightDealsQuery, RecommendationsRequest } from '@/lib/recommendations/types';
 import { partnerBanner, recommend } from '@/services/recommendations.service';
 import { compareOffers } from '@/services/priceComparison.service';
+import { flightDeals } from '@/services/flightDeals.service';
 
 /**
  * /api/v2/recommendations — partner offers beside CheapestGo's own.
@@ -58,6 +59,23 @@ router.get('/banner', (req: Request, res: Response, next: NextFunction) => {
         const { slot } = BannerQuery.parse(req.query);
         res.set('Cache-Control', 'private, max-age=300');
         res.json(partnerBanner(slot, req.get('cf-ipcountry')));
+    } catch (err) {
+        next(err);
+    }
+});
+
+/**
+ * GET /api/v2/recommendations/flight-deals?currency=PHP&locale=en[&origin=MNL] — the airlines'
+ * special offers from a city, for the landing page (flightDeals.service.ts). Without `origin` the
+ * visitor's country picks the city, so the answer is cached by the browser alone. Rate-limited like
+ * the other recommendation calls: each new city or currency asks Travelpayouts.
+ */
+router.get('/flight-deals', recommendationsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const query = FlightDealsQuery.parse(req.query);
+        const answer = await flightDeals(query, req.get('cf-ipcountry'));
+        res.set('Cache-Control', 'private, max-age=600');
+        res.json(answer);
     } catch (err) {
         next(err);
     }

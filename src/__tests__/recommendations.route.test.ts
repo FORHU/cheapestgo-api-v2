@@ -8,6 +8,8 @@ const recommend = vi.hoisted(() => vi.fn());
 vi.mock('@/services/recommendations.service', () => ({ partnerBanner, recommend }));
 const compareOffers = vi.hoisted(() => vi.fn());
 vi.mock('@/services/priceComparison.service', () => ({ compareOffers }));
+const flightDeals = vi.hoisted(() => vi.fn());
+vi.mock('@/services/flightDeals.service', () => ({ flightDeals }));
 vi.mock('@/middleware/rate-limit.middleware', () => ({
     recommendationsRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
@@ -31,7 +33,7 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 // Braces matter: a function returned from beforeEach is run as teardown, and mockReset() returns
 // the mock — so the bare arrow would call partnerBanner() after each test.
-beforeEach(() => { partnerBanner.mockReset(); recommend.mockReset(); compareOffers.mockReset(); });
+beforeEach(() => { partnerBanner.mockReset(); recommend.mockReset(); compareOffers.mockReset(); flightDeals.mockReset(); });
 
 const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/recommendations`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
@@ -140,5 +142,42 @@ describe('POST /recommendations/compare', () => {
     it('answers 500 when the comparison throws', async () => {
         compareOffers.mockRejectedValue(new Error('boom'));
         expect((await postCompare(COMPARE)).status).toBe(500);
+    });
+});
+
+describe('GET /recommendations/flight-deals', () => {
+    const NO_DEALS = { origin: null, deals: [] };
+    const get = (query: string, headers: Record<string, string> = {}) =>
+        fetch(`${base}/recommendations/flight-deals${query}`, { headers });
+
+    it("passes the parsed query and the visitor's country on, kept private to their browser", async () => {
+        const answer = { origin: { iata: 'MNL', name: 'Manila' }, deals: [] };
+        flightDeals.mockResolvedValue(answer);
+        const res = await get('?origin=mnl&currency=php&locale=ko', { 'CF-IPCountry': 'PH' });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual(answer);
+        expect(flightDeals).toHaveBeenCalledWith({ origin: 'MNL', currency: 'PHP', locale: 'ko' }, 'PH');
+        // without an origin it differs by country, so no shared cache may keep one visitor's answer for another
+        expect(res.headers.get('cache-control')).toMatch(/^private/);
+    });
+
+    it("asks in English, from the visitor's own city, when the page names neither", async () => {
+        flightDeals.mockResolvedValue(NO_DEALS);
+        await get('?currency=usd');
+        expect(flightDeals).toHaveBeenCalledWith({ currency: 'USD', locale: 'en' }, undefined);
+    });
+
+    it.each([
+        ['no currency', '?origin=MNL'],
+        ['an origin that is not an airport code', '?origin=Manila&currency=usd'],
+        ['a language the site does not have', '?currency=usd&locale=fr'],
+    ])('refuses %s with 422', async (_label, query) => {
+        expect((await get(query)).status).toBe(422);
+        expect(flightDeals).not.toHaveBeenCalled();
+    });
+
+    it('answers 500 when the deals throw', async () => {
+        flightDeals.mockRejectedValue(new Error('boom'));
+        expect((await get('?currency=usd')).status).toBe(500);
     });
 });

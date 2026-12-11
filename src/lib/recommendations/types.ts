@@ -20,6 +20,9 @@ const day   = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'expected YYYY-MM-DD');
 const iata  = z.string().trim().regex(/^[A-Za-z]{3}$/, 'expected a 3-letter IATA code').transform(s => s.toUpperCase());
 const short = z.string().trim().min(1).max(60);
 const name  = z.string().trim().min(1).max(120);
+// The Display Currency (CONTEXT.md): every price in an answer is in it, or is left out.
+const currency = z.string().trim().regex(/^[A-Za-z]{3}$/).transform(s => s.toUpperCase());
+const locale   = z.enum(['en', 'ko', 'ja', 'zh']);
 
 const TripSchema = z.object({
     destination: z.object({
@@ -34,9 +37,8 @@ const TripSchema = z.object({
     returnDate: day.optional(),
     adults:     z.number().int().min(1).max(9),
     children:   z.number().int().min(0).max(8).optional(),
-    // The Display Currency (CONTEXT.md): every price in the answer is in it, or is left out.
-    currency:   z.string().trim().regex(/^[A-Za-z]{3}$/).transform(s => s.toUpperCase()),
-    locale:     z.enum(['en', 'ko', 'ja', 'zh']),
+    currency,
+    locale,
 })
     .refine(t => !t.checkIn || !t.checkOut || t.checkOut > t.checkIn,
         { message: 'checkOut must be after checkIn', path: ['checkOut'] })
@@ -69,6 +71,10 @@ export const RecommendationsRequest = z.object({
             stops:           z.number().int().min(0).max(5),
             durationMinutes: z.number().int().positive(),
             departAt:        short,
+            // What the flight's card also shows. A page that predates them sends none.
+            arriveAt:        short.optional(),
+            airlineCode:     short.optional(),
+            flightNumber:    short.optional(),
         })).max(10).optional(),
     }).optional(),
     want:  z.array(z.enum(PICK_KINDS)).min(1).optional(),
@@ -97,10 +103,18 @@ export type Facts = Record<string, string | number | boolean>;
 /** What a deal's card shows besides its title (a RECOMMENDATION_DEAL_* variable, deals.ts). */
 export type PickDeal = { endsOn: string | null; code: string | null; terms: string | null };
 /**
- * What a flight row shows under its title: when it leaves (local airport time, as the source gave
- * it), how many stops, and how long the outbound flight takes when the source says.
+ * What a flight's card shows, of the outbound flight: when it leaves and lands (local airport
+ * times, as the source gave them), its stops, its length, and whose flight it is. What the source
+ * does not say is null.
  */
-export type FlightDetails = { departAt: string; stops: number; durationMinutes: number | null };
+export type FlightDetails = {
+    departAt:        string;
+    arriveAt:        string | null;
+    stops:           number;
+    durationMinutes: number | null;
+    airline:         { code: string | null; name: string };
+    flightNumber:    string | null;   // with its airline's code, e.g. 5J188
+};
 
 /**
  * One option a builder gathered. For Travelpayouts partners, `target.url` is the unconverted
@@ -170,6 +184,18 @@ export type CompareResponse = {
     compare:   RecommendedPick[];
     market:    RecommendationsMarket;
 };
+
+/**
+ * The query of GET /api/v2/recommendations/flight-deals: the airlines' special offers from a city,
+ * for the landing page. Without `origin` the visitor's country picks the city (dealOriginFor,
+ * flightDeals.ts).
+ */
+export const FlightDealsQuery = z.object({
+    origin:   iata.optional(),
+    currency,
+    locale:   locale.default('en'),
+});
+export type FlightDealsQuery = z.infer<typeof FlightDealsQuery>;
 
 export function wants(req: { want?: PickKind[] }, kind: PickKind): boolean {
     return !req.want || req.want.includes(kind);

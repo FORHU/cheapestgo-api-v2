@@ -3,6 +3,7 @@ import { config } from '@/config';
 import { logger } from '@/lib/logger';
 import { travelpayoutsJoined } from '@/lib/recommendations/configured';
 import { compactFacts, wants, type CandidateDraft, type CandidateRequest } from '@/lib/recommendations/types';
+import { getAirlineName } from '@/types/flights';
 
 const ENDPOINT   = 'https://api.travelpayouts.com/graphql/v1/query';
 // A fare's ticket_link is a path under this: the site's root alone answers it with a 404.
@@ -104,6 +105,7 @@ export async function aviasalesCandidates(req: CandidateRequest): Promise<Candid
             const out = f.segments[0];
             const stops = out.flight_legs.length - 1;
             const durationMinutes = outboundMinutes(f);
+            const flightNumber = `${f.main_airline}${out.flight_legs[0].flight_number}`;
             // A fare quoted in another currency is still a useful option, but its figure would
             // break the Display Currency rule, so it goes without a price.
             const sameCurrency = f.currency.toUpperCase() === trip.currency;
@@ -111,10 +113,13 @@ export async function aviasalesCandidates(req: CandidateRequest): Promise<Candid
                 kind: 'flight',
                 source: 'partner',
                 network: 'travelpayouts',
-                title: `${f.main_airline}${out.flight_legs[0].flight_number} ${origin} → ${destination}`,
+                title: `${flightNumber} ${origin} → ${destination}`,
                 brand: 'Aviasales',
                 facts: compactFacts({ stops, durationMinutes: durationMinutes ?? undefined, departAt: f.departure_at, returnAt: f.return_at ?? undefined }),
-                flight: { departAt: out.departure_at, stops, durationMinutes },
+                flight: {
+                    departAt: out.departure_at, arriveAt: out.arrival_at, stops, durationMinutes,
+                    airline: { code: f.main_airline, name: getAirlineName(f.main_airline) }, flightNumber,
+                },
                 price: sameCurrency ? { amount: f.value, currency: trip.currency, basis: 'from' } : null,
                 target: { type: 'external', url: AVIASALES + f.ticket_link },
             };

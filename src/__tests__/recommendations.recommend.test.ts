@@ -51,8 +51,9 @@ const request = (extra: Record<string, unknown> = {}) => RecommendationsRequest.
 });
 // Candidates in the order gathered (deals, when a test sets one, come after the Aviasales fare):
 //   Dear Hotel, Cheap Hotel (own) · Aviasales fare ·
-//   hotels, flights (Traveloka, Partnerize) · Booking.com, Trip.com flights, GetYourGuide
-//   (Travelpayouts) · ComfortPass (direct) · activities, eSIM, airport transfer (Traveloka, Partnerize)
+//   hotels, flights (Traveloka, Partnerize) · Booking.com, Aviasales search, Trip.com flights, Klook,
+//   GetYourGuide (Travelpayouts) · ComfortPass (direct) · activities, eSIM, airport transfer
+//   (Traveloka, Partnerize)
 
 /** A deal as config.ts hands it over, parsed from a RECOMMENDATION_DEAL_* variable. */
 const SEOUL_DEAL = {
@@ -98,7 +99,7 @@ describe('recommend', () => {
     it('leads with our cheapest stay, then the cheapest fare, then one partner offer of each kind', async () => {
         const res = await recommend(request(), 'ID');
         // the fare holds the partner flight place, so Traveloka's flight search waits
-        expect(res.picks.map(label)).toEqual(['Cheap Hotel', 'Aviasales:flight', 'Traveloka:hotel', 'GetYourGuide:activity']);
+        expect(res.picks.map(label)).toEqual(['Cheap Hotel', 'Aviasales:flight', 'Traveloka:hotel', 'Klook:activity']);
         expect(res.picks[0]).toMatchObject({ source: 'cheapestgo', sponsored: false, target: { type: 'hotel', hotelId: 'h-cheap' } });
     });
 
@@ -109,20 +110,20 @@ describe('recommend', () => {
 
     it('converts Travelpayouts links with the page as sub ID, and marks partners sponsored', async () => {
         const res = await recommend(request(), 'ID');
-        const gyg = res.picks[3];
-        expect(gyg).toMatchObject({ source: 'partner', sponsored: true, price: null });
-        expect(gyg.target).toEqual({ type: 'external', url: expect.stringMatching(/^https:\/\/tp\.media\/r\?u=https%3A%2F%2Fwww\.getyourguide\.com/) });
-        expect(gyg).not.toHaveProperty('network');
+        const klook = res.picks[3];
+        expect(klook).toMatchObject({ source: 'partner', sponsored: true, price: null });
+        expect(klook.target).toEqual({ type: 'external', url: expect.stringMatching(/^https:\/\/tp\.media\/r\?u=https%3A%2F%2Fwww\.klook\.com/) });
+        expect(klook).not.toHaveProperty('network');
         expect(m.links).toHaveBeenCalledWith(expect.any(Array), 'grok_hotel_search');
     });
 
     it('leaves out a partner whose link will not convert, and the next offer of its kind takes its place', async () => {
         m.links.mockImplementation(async (urls: string[]) =>
-            new Map(urls.filter(u => !u.includes('getyourguide')).map(u => [u, converted(u)])));
+            new Map(urls.filter(u => !u.includes('klook')).map(u => [u, converted(u)])));
         const res = await recommend(request({ limit: 6 }), 'ID');
-        // GetYourGuide would have held the activity place, ahead of ComfortPass
+        // Klook would have held the activity place; GetYourGuide, next in the catalogue, takes it
         expect(res.picks.map(label)).toEqual([
-            'Cheap Hotel', 'Aviasales:flight', 'Traveloka:hotel', 'ComfortPass:airport_service', 'Traveloka:activity', 'Traveloka:esim',
+            'Cheap Hotel', 'Aviasales:flight', 'Traveloka:hotel', 'GetYourGuide:activity', 'ComfortPass:airport_service', 'Traveloka:esim',
         ]);
     });
 

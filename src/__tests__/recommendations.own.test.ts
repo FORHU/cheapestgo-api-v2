@@ -28,9 +28,26 @@ describe('ownCandidates', () => {
         expect(c).toEqual({
             kind: 'flight', source: 'cheapestgo', network: null, title: 'Korean Air', brand: null,
             facts: { stops: 0, durationMinutes: 250, departAt: '2027-01-10T09:00' },
-            flight: { departAt: '2027-01-10T09:00', stops: 0, durationMinutes: 250 },
+            // a page that predates the arrival and the airline's code sends neither
+            flight: {
+                departAt: '2027-01-10T09:00', arriveAt: null, stops: 0, durationMinutes: 250,
+                airline: { code: null, name: 'Korean Air' }, flightNumber: null,
+            },
             price: { amount: 420000, currency: 'KRW', basis: 'total' },
             target: { type: 'flight_offer', offerId: 'off_1' },
+        });
+    });
+
+    it("keeps an own flight's arrival, airline code and flight number", () => {
+        const [c] = ownCandidates(request({
+            ownResults: { flights: [{
+                offerId: 'off_1', carrier: 'Korean Air', total: 420000, stops: 0, durationMinutes: 250,
+                departAt: '2027-01-10T09:00', arriveAt: '2027-01-10T14:10', airlineCode: 'KE', flightNumber: 'KE624',
+            }] },
+        }));
+        expect(c.flight).toEqual({
+            departAt: '2027-01-10T09:00', arriveAt: '2027-01-10T14:10', stops: 0, durationMinutes: 250,
+            airline: { code: 'KE', name: 'Korean Air' }, flightNumber: 'KE624',
         });
     });
 

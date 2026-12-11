@@ -49,6 +49,8 @@ export type PartnerEntry =
 const fromTravelokaCampaign = ({ traveloka }: LinkContext) => traveloka;
 /** 2027-01-10 → 10-01-2027, the date order of Traveloka's URLs. */
 const dayMonthYear = (day: string) => day.split('-').reverse().join('-');
+/** 2027-01-10 → 1001, the date in Aviasales' search paths (the year is the next one with that day). */
+const dayMonth = (day: string) => day.slice(8, 10) + day.slice(5, 7);
 const countryName = (code: string) => new Intl.DisplayNames(['en'], { type: 'region' }).of(code);
 /** Nights from one YYYY-MM-DD day to another. */
 const nightsBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -124,6 +126,27 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
             return url.toString();
         },
     },
+    {
+        // Aviasales' search for the trip itself, unpriced: for a round trip or a route with no fare
+        // cached (aviasales.ts finds the priced ones), so every flight search can still compare on
+        // Aviasales. A brand with a priced row is not offered again as a link (compare.ts), and the
+        // strip keeps one partner flight. The path is Aviasales' own: origin, DDMM out, destination,
+        // DDMM back, then adults and children as digits (/search/MNL1001SEL170121 is two adults and
+        // a child, back on 17 January). Its offer links (flightDeals.ts) follow it; the children
+        // digit is not yet checked by eye. Ahead of Trip.com: Aviasales is the program joined.
+        key: 'aviasales_search',
+        brand: 'Aviasales',
+        kind: 'flight',
+        network: 'travelpayouts',
+        buildUrl: (trip) => {
+            const from = trip.origin?.iata;
+            const to = trip.destination.iata;
+            if (!from || !to || !trip.departDate) return null;
+            const back = trip.returnDate ? dayMonth(trip.returnDate) : '';
+            const party = `${trip.adults}${trip.children ? trip.children : ''}`;
+            return `https://www.aviasales.com/search/${from}${dayMonth(trip.departDate)}${to}${back}${party}`;
+        },
+    },
     // No Trip.com hotel entry: its hotel list does not resolve a city *name* without Trip.com's
     // numeric city id. Checked by eye on 2026-12-07: /hotels/list?searchWord=Seoul shows
     // "0 properties found". A city-id lookup is out of scope (spec).
@@ -148,6 +171,21 @@ export const PARTNER_CATALOGUE: PartnerEntry[] = [
             url.searchParams.set('class', 'y');
             url.searchParams.set('quantity', String(trip.adults + (trip.children ?? 0)));
             url.searchParams.set('curr', trip.currency);
+            return url.toString();
+        },
+    },
+    {
+        // Klook's search across tours, attraction tickets and transport, for the city by name. Its
+        // site produces this URL; the bare /search/ redirects here. Checked by eye on 2026-12-11:
+        // ?query=Cebu shows "Results for "Cebu"". Ahead of GetYourGuide, which waits for 5,000
+        // monthly users, and of Traveloka's activities: Klook is strong in Asia and pays 5% on them.
+        key: 'klook_activities',
+        brand: 'Klook',
+        kind: 'activity',
+        network: 'travelpayouts',
+        buildUrl: (trip) => {
+            const url = new URL('https://www.klook.com/search/result/');
+            url.searchParams.set('query', trip.destination.city);
             return url.toString();
         },
     },

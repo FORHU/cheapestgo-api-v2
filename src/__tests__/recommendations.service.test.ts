@@ -78,7 +78,10 @@ describe('toPick', () => {
     });
 
     it("carries a flight's details", () => {
-        const flight = { departAt: '2027-01-10T00:35:00+08:00', stops: 1, durationMinutes: 470 };
+        const flight = {
+            departAt: '2027-01-10T00:35:00+08:00', arriveAt: null, stops: 1, durationMinutes: 470,
+            airline: { code: '5J', name: 'Cebu Pacific' }, flightNumber: '5J188',
+        };
         expect(toPick({ ...partner, kind: 'flight', flight }).flight).toEqual(flight);
     });
 });

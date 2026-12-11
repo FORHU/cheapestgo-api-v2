@@ -86,8 +86,27 @@ describe('PARTNER_CATALOGUE', () => {
         });
     });
 
+    // Aviasales' own search URLs: origin, day and month out, destination, day and month back, then
+    // the adults and children as digits.
+    it('builds an Aviasales search for the route, dates and party', () => {
+        expect(plain('aviasales_search').buildUrl(flyAndStay().trip)).toBe('https://www.aviasales.com/search/MNL1001SEL170121');
+    });
+
+    it('builds a one-way Aviasales search for adults alone', () => {
+        const trip = flyAndStay({ trip: { ...flyAndStay().trip, returnDate: undefined, children: 0 } }).trip;
+        expect(plain('aviasales_search').buildUrl(trip)).toBe('https://www.aviasales.com/search/MNL1001SEL2');
+    });
+
+    it('offers no Aviasales search for a trip without a flight', () => {
+        expect(plain('aviasales_search').buildUrl(stay().trip)).toBeNull();
+    });
+
     it('offers no Trip.com flight search for a trip without a flight', () => {
         expect(plain('trip_com_flights').buildUrl(stay().trip)).toBeNull();
+    });
+
+    it('builds a Klook search for the city', () => {
+        expect(plain('klook_activities').buildUrl(stay().trip)).toBe('https://www.klook.com/search/result/?query=Seoul');
     });
 
     it('builds a GetYourGuide search for the city', () => {
@@ -174,15 +193,15 @@ describe('PARTNER_CATALOGUE', () => {
 describe('partnerCandidates', () => {
     it('makes one unpriced partner candidate per wanted entry, titled by brand', () => {
         expect(partnerCandidates(stay({ want: ['activity'] }), ID_CTX)[0]).toEqual({
-            kind: 'activity', source: 'partner', network: 'travelpayouts', title: 'GetYourGuide', brand: 'GetYourGuide',
+            kind: 'activity', source: 'partner', network: 'travelpayouts', title: 'Klook', brand: 'Klook',
             facts: {}, price: null,
-            target: { type: 'external', url: 'https://www.getyourguide.com/s/?q=Seoul' },
+            target: { type: 'external', url: 'https://www.klook.com/search/result/?query=Seoul' },
         });
     });
 
     it('keeps catalogue order and skips entries the trip cannot use', () => {
         expect(partnerCandidates(stay(), ID_CTX).map(c => `${c.brand}:${c.kind}`)).toEqual([
-            'Traveloka:hotel', 'Traveloka:flight', 'Booking.com:hotel', 'GetYourGuide:activity',
+            'Traveloka:hotel', 'Traveloka:flight', 'Booking.com:hotel', 'Klook:activity', 'GetYourGuide:activity',
             'Traveloka:activity', 'Traveloka:esim', 'Traveloka:transfer',
         ]);
     });
@@ -218,16 +237,16 @@ describe('partnerCandidates', () => {
     });
 
     it('offers only the Travelpayouts programs TRAVELPAYOUTS_PROGRAMS names, however they are written', () => {
-        // Booking.com and GetYourGuide wait for 5,000 monthly users; Trip.com is listed as joined
+        // Booking.com and GetYourGuide wait for 5,000 monthly users and Klook for its review; Trip.com is listed as joined
         cfg.TRAVELPAYOUTS_PROGRAMS = ' trip.com ,AVIASALES';
         expect(partnerCandidates(flyAndStay(), ID_CTX).filter(c => c.network === 'travelpayouts').map(c => c.brand))
-            .toEqual(['Trip.com']);
+            .toEqual(['Aviasales', 'Trip.com']);
     });
 
     it('offers every Travelpayouts program while TRAVELPAYOUTS_PROGRAMS is empty', () => {
         cfg.TRAVELPAYOUTS_PROGRAMS = ' ';
         expect(partnerCandidates(flyAndStay(), ID_CTX).filter(c => c.network === 'travelpayouts').map(c => c.brand))
-            .toEqual(['Booking.com', 'Trip.com', 'GetYourGuide']);
+            .toEqual(['Booking.com', 'Aviasales', 'Trip.com', 'Klook', 'GetYourGuide']);
     });
 
     it('marks ComfortPass as a direct partner', () => {
