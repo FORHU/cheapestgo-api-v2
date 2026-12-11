@@ -66,8 +66,6 @@ export interface InvoicePdfProps {
      * claim.
      */
     paymentState: PaymentState;
-    /** ISO 4217, printed beside the amount. A bare dollar sign is four currencies in this market. */
-    currencyCode: string;
     /** When the money actually moved. Not the booking date, which is what `issuedDate` is. */
     paidOn?: string | null;
     /** What the total is made of. Rendered above it; omitted when there is nothing to split. */
@@ -139,7 +137,7 @@ const s = StyleSheet.create({
 });
 
 export function InvoicePdfDocument(props: InvoicePdfProps) {
-    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal, paymentState, currencyCode, paidOn, lines, locale } = props;
+    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal, paymentState, paidOn, lines, locale } = props;
     const t = documentText(locale);
     const showHotel  = !!hotelDetails;
     const showFlight = !!flightDetails;
@@ -245,7 +243,7 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
 
                 <View style={s.totalRow}>
                     <Text style={s.totalLabel}>{t(STAMP_KEY[paymentState].label)}</Text>
-                    <Text style={s.totalValue}>{formattedTotal} {currencyCode}</Text>
+                    <Text style={s.totalValue}>{formattedTotal}</Text>
                 </View>
 
                 <View style={s.footer}>

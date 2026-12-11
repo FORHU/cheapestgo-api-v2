@@ -19,22 +19,14 @@
 import { documentText } from '@/lib/i18n/t';
 import type { PolicySnapshotInput } from '@/lib/policies/snapshotFromPolicy';
 
-/** Intl tags for the locales the catalogue covers. */
-const INTL: Record<string, string> = { en: 'en-GB', ko: 'ko-KR', ja: 'ja-JP', zh: 'zh-CN' };
+import { formatDeadline } from '@/lib/i18n/format';
 
 export function policyEmailText(
     terms: Pick<PolicySnapshotInput, 'policyType' | 'freeCancelDeadline'>,
     locale?: string | null,
 ): string {
     const t   = documentText(locale);
-    const tag = INTL[locale && INTL[locale] ? locale : 'en'];
-
-    const deadline = terms.freeCancelDeadline
-        ? new Intl.DateTimeFormat(tag, {
-            day: 'numeric', month: 'short', year: 'numeric',
-            hour: '2-digit', minute: '2-digit', timeZoneName: 'short', timeZone: 'UTC',
-        }).format(terms.freeCancelDeadline)
-        : null;
+    const deadline = terms.freeCancelDeadline ? formatDeadline(terms.freeCancelDeadline, locale) : null;
 
     switch (terms.policyType) {
         case 'free_cancellation':

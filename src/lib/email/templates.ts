@@ -14,6 +14,7 @@
 import { escapeHtml } from '@/lib/html';
 import { canonicalBrandName } from '@/lib/brand';
 import { boardLabel } from '@/lib/hotels/property';
+import { intlTag, formatMoney as money, formatPropertyTime } from '@/lib/i18n/format';
 import { documentText } from '@/lib/i18n/t';
 
 const BRAND = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
@@ -52,31 +53,6 @@ function brandIconUrl(): string {
     return `${siteUrl()}/${BRAND_ICONS[BRAND] ?? BRAND_ICONS.CheapestGo}`;
 }
 
-/** Intl tags for the locales the document catalogue covers. */
-const INTL: Record<string, string> = { en: 'en-US', ko: 'ko-KR', ja: 'ja-JP', zh: 'zh-CN' };
-const intlTag = (locale?: string | null) => (locale && INTL[locale]) || INTL.en;
-
-/**
- * An amount, with the currency named after it.
- *
- * The symbol is kept and the code added, rather than the code replacing the symbol. `₱` is
- * uniquely the Philippine peso and reads better than `PHP`; `$` is four currencies in this
- * market and a guest in Jakarta reading a USD charge cannot tell which. Appending covers the
- * ambiguous case without making the unambiguous one worse (#250), and matches the receipt.
- */
-function money(amount: number, currency: string, locale?: string | null): string {
-    const code = (currency || 'PHP').toUpperCase();
-    try {
-        const shown = new Intl.NumberFormat(intlTag(locale), { style: 'currency', currency: code }).format(amount);
-        // A symbol that already carries letters — `US$`, `JP¥`, `PHP` — is unambiguous on its
-        // own, and appending the code reads as a stutter: `US$313.19 USD`. Only a bare symbol
-        // like `$` or `₱` needs naming, and `₱` is kept because it reads better than `PHP`.
-        return /[A-Za-z]/.test(shown) ? shown : `${shown} ${code}`;
-    } catch {
-        return `${code} ${amount.toFixed(2)}`;
-    }
-}
-
 function longDate(value: string | Date, locale?: string | null): string {
     try {
         const d = value instanceof Date ? value : new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
@@ -97,11 +73,11 @@ function longDate(value: string | Date, locale?: string | null): string {
  * that offset. The production container runs UTC, which made this right by accident there and
  * eight hours wrong everywhere else — including in every local test of this email.
  */
-function dateTime(value: string | Date): string {
+function dateTime(value: string | Date, locale?: string | null): string {
     try {
         const d = value instanceof Date ? value : new Date(value);
         if (isNaN(d.getTime())) return String(value);
-        return d.toLocaleString('en-GB', {
+        return d.toLocaleString(intlTag(locale, 'en-GB'), {
             day: 'numeric', month: 'short', year: 'numeric',
             hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
         });
@@ -299,8 +275,8 @@ ${rows([
     [t('common.reservation'), escapeHtml(p.nights === 1 ? t('common.roomNightsOne') : t('common.roomNights', { nights: p.nights }))],
     p.supplierReference ? [t('common.hotelReference'), escapeHtml(p.supplierReference)] : null,
     [t('common.roomType'), escapeHtml(p.roomName)],
-    [t('common.checkIn'),  escapeHtml(longDate(p.checkIn, p.locale))  + (p.checkInTime  ? ' ' + escapeHtml(t('confirm.fromTime',  { time: p.checkInTime }))  : '')],
-    [t('common.checkOut'), escapeHtml(longDate(p.checkOut, p.locale)) + (p.checkOutTime ? ' ' + escapeHtml(t('confirm.untilTime', { time: p.checkOutTime })) : '')],
+    [t('common.checkIn'),  escapeHtml(longDate(p.checkIn, p.locale))  + (p.checkInTime  ? ' ' + escapeHtml(t('confirm.fromTime',  { time: formatPropertyTime(p.checkInTime, p.locale) }))  : '')],
+    [t('common.checkOut'), escapeHtml(longDate(p.checkOut, p.locale)) + (p.checkOutTime ? ' ' + escapeHtml(t('confirm.untilTime', { time: formatPropertyTime(p.checkOutTime, p.locale) })) : '')],
     (p.guestNames && p.guestNames.length > 1)
         ? [t('common.guests'), p.guestNames.map(escapeHtml).join(', ')]
         : [t('common.leadGuest'), escapeHtml(p.guestName)],
@@ -461,6 +437,7 @@ export interface FlightSegmentForEmail {
 }
 
 export interface FlightConfirmationParams {
+    locale?: string | null;
     bookingId:  string;
     pnr:        string;
     passengerName: string;
@@ -504,7 +481,7 @@ export function buildFlightConfirmationHtml(p: FlightConfirmationParams): string
         // A segment whose departure never made it into the booking row prints no time at all
         // rather than today's date — a wrong departure time in a confirmation is worse than a
         // missing one.
-        const when   = s.departure ? dateTime(s.departure) : '';
+        const when   = s.departure ? dateTime(s.departure, p.locale) : '';
         return `          <tr>
             <td style="padding:14px 0;${border}color:#64748b;">${escapeHtml(flight || 'Flight')}</td>
             <td align="right" style="padding:14px 0;${border}color:#0f172a;font-weight:bold;">${escapeHtml(`${s.origin} → ${s.destination}`)}${when ? `<div style="font-weight:normal;color:#64748b;font-size:13px;">${escapeHtml(when)}</div>` : ''}</td>
@@ -524,7 +501,7 @@ ${rows([
     ['Reference',   `<span style="font-family:'Courier New',Courier,monospace;">${escapeHtml(p.pnr)}</span>`],
     p.ticketNumbers?.length ? ['Ticket number' + (p.ticketNumbers.length === 1 ? '' : 's'), escapeHtml(p.ticketNumbers.join(', '))] : null,
     p.provider ? ['Issued by', escapeHtml(p.provider)] : null,
-    ['Total paid',  escapeHtml(money(p.totalPrice, p.currency))],
+    ['Total paid',  escapeHtml(money(p.totalPrice, p.currency, p.locale))],
 ])}
         </table>
       </td></tr>`);
