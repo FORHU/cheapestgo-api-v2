@@ -166,16 +166,17 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
 
 // ─── Balance check ────────────────────────────────────────────────────────────
 
-interface BalanceEntry { currency: string; available: number; }
+export interface BalanceEntry { currency: string; available: number; }
 let _balanceCache: { balances: BalanceEntry[]; fetchedAt: number } | null = null;
 const BALANCE_CACHE_TTL_MS = 5 * 60 * 1000;
 
-export async function getDuffelBalances(token: string, forceRefresh = false): Promise<BalanceEntry[]> {
+export async function getDuffelBalances(token: string, forceRefresh = false, signal?: AbortSignal): Promise<BalanceEntry[]> {
     const now = Date.now();
     if (!forceRefresh && _balanceCache && now - _balanceCache.fetchedAt < BALANCE_CACHE_TTL_MS) {
         return _balanceCache.balances;
     }
     const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_BASE}/air/payments/balances`, {
+        signal,
         headers: { 'Authorization': `Bearer ${token}`, 'Duffel-Version': DUFFEL_VERSION },
     });
     if (!res.ok) throw new Error(`Duffel balance fetch failed: ${res.status}`);

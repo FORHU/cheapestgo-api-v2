@@ -1,0 +1,117 @@
+import { config } from '@/config';
+import { canonicalBrandName, fromNoReply } from '@/lib/brand';
+import { mailConfigured, mailTransport } from '@/lib/email/mailer';
+import {
+    buildHotelConfirmationHtml,
+    buildHotelCancellationHtml,
+    buildFlightConfirmationHtml,
+} from '@/lib/email/templates';
+import { getDuffelBalances } from '@/lib/flights/duffel';
+import { schedule, lastScheduled } from '@/lib/monitoring/schedule';
+import {
+    deviceVersions,
+    jobHistory,
+    latestSupplierCalls,
+    publicSettings,
+    recentReviews,
+} from '@/repositories/adminOperations.repository';
+
+export async function reviews(before?: bigint) {
+    const rows = await recentReviews(before);
+    return {
+        rows: rows
+            .slice(0, 50)
+            .map(({ id, score, ...review }) => ({ ...review, id: String(id), score: score?.toString() ?? null })),
+        next: rows.length > 50 ? String(rows[49].id) : null,
+    };
+}
+
+export async function supplierHealth() {
+    return { calls: await latestSupplierCalls() };
+}
+
+export async function travelgatex() {
+    return {
+        configured: Boolean(config.TRAVELGATEX_API_KEY),
+        context: process.env.TRAVELGATEX_CONTEXT || 'OTV',
+        calls: await latestSupplierCalls('travelgatex'),
+    };
+}
+
+export async function duffel() {
+    const token = config.DUFFEL_ACCESS_TOKEN;
+    const [calls, balances] = await Promise.all([
+        latestSupplierCalls('duffel'),
+        token ? getDuffelBalances(token, false, AbortSignal.timeout(4000)).catch(() => null) : null,
+    ]);
+    return { configured: Boolean(token), balances, calls };
+}
+
+export async function mobile() {
+    const groups = await deviceVersions();
+    return {
+        versions: groups.map((g) => ({
+            platform: g.platform,
+            version: g.app_version,
+            devices: g._count.id,
+            last: g._max.updated_at,
+        })),
+    };
+}
+
+export async function scheduledJobs() {
+    const history = await jobHistory();
+    const asOf = Date.now() - 120_000;
+    return schedule().map((job) => ({
+        ...job,
+        expected: lastScheduled(job.schedule, asOf),
+        last: history.find((row) => row.endpoint === job.endpoint) ?? null,
+    }));
+}
+
+export async function settings() {
+    const values = Object.fromEntries((await publicSettings()).map((row) => [row.key, row.value]));
+    return {
+        brand: canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
+        sender: fromNoReply(),
+        maintenance: values.stays_maintenance === true || values.stays_maintenance === 'true',
+        supplierStatus: typeof values.stays_health_status === 'string' ? values.stays_health_status : null,
+        checked: typeof values.stays_health_checked_at === 'string' ? values.stays_health_checked_at : null,
+    };
+}
+
+export const emailTemplates = ['hotel-confirmation', 'hotel-cancellation', 'flight-confirmation'] as const;
+export function communication(template: (typeof emailTemplates)[number], locale: string) {
+    const stay = {
+        bookingRef: 'PREVIEW',
+        guestName: 'Sample guest',
+        propertyName: 'Sample hotel',
+        roomName: 'Twin',
+        checkIn: '2030-06-04',
+        checkOut: '2030-06-06',
+        nights: 2,
+        totalPrice: 240,
+        currency: 'USD',
+        locale,
+    };
+    let html: string;
+    switch (template) {
+        case 'hotel-confirmation':
+            html = buildHotelConfirmationHtml({ ...stay, policyText: 'Sample cancellation policy' });
+            break;
+        case 'hotel-cancellation':
+            html = buildHotelCancellationHtml({ ...stay, refundAmount: 240, penaltyAmount: 0, outcome: 'refunded' });
+            break;
+        case 'flight-confirmation':
+            html = buildFlightConfirmationHtml({
+                bookingId: 'PREVIEW',
+                pnr: 'SAMPLE',
+                passengerName: 'Sample passenger',
+                segments: [{ airline: 'Sample airline', origin: 'SIN', destination: 'ICN' }],
+                totalPrice: 240,
+                currency: 'USD',
+            });
+            break;
+    }
+    return { transport: mailTransport(), configured: mailConfigured(), html };
+}
