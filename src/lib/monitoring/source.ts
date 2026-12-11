@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 type Source = 'loki' | 'tempo' | 'prometheus' | 'alertmanager';
+export class MonitoringIdentityMissing extends Error {}
 let agent: Agent | undefined;
 let active = 0;
 export function readerOrigin(value = process.env.MONITORING_QUERY_ORIGIN ?? 'https://monitoring-reader:8443') {
@@ -23,13 +24,18 @@ export function readerOrigin(value = process.env.MONITORING_QUERY_ORIGIN ?? 'htt
 export async function readSource(source: Source, path: string, params: Record<string, string> = {}): Promise<unknown> {
     if (active >= 48) throw new Error('Monitoring busy');
     const dir = process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring';
-    agent ??= new Agent({
-        keepAlive: true,
-        maxSockets: 12,
-        ca: readFileSync(join(dir, 'ca.pem')),
-        cert: readFileSync(join(dir, 'cert.pem')),
-        key: readFileSync(join(dir, 'key.pem')),
-    });
+    try {
+        agent ??= new Agent({
+            keepAlive: true,
+            maxSockets: 12,
+            ca: readFileSync(join(dir, 'ca.pem')),
+            cert: readFileSync(join(dir, 'cert.pem')),
+            key: readFileSync(join(dir, 'key.pem')),
+        });
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new MonitoringIdentityMissing();
+        throw error;
+    }
     const url = new URL(`/${source}${path}`, readerOrigin());
     url.search = new URLSearchParams(params).toString();
     active++;

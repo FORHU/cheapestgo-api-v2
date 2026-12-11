@@ -67,6 +67,43 @@ PGOPTIONS="-c statement_timeout=1500"
 
 `MONITOR_CONTAINERS` is an explicit list of up to 32 exact names. `MONITOR_FILESYSTEMS` defaults to `/`. `MONITOR_INTERFACES` optionally selects interfaces instead of the default-route interfaces. Run `systemctl daemon-reload` and `systemctl enable --now cheapestgo-observer.timer`. Each cycle reports CPU time, memory, filesystem space, network counters, container state, CPU and memory usage, database connections, availability and probe duration. The database measurement runs a SQL query with a three-second client deadline. In Grafana Explore use `cheapestgo_database_available`, `cheapestgo_container_running`, or `rate(cheapestgo_host_cpu_seconds_total[2m])`. A missing sample stream also warrants investigation. The timer's exit status and the service journal report observer failures.
 
+## Check a disconnected production Staff Console
+
+Audit Logs and error groups read PostgreSQL. Request traffic, traces, host metrics and active alerts require the private monitoring stack. A successful booking API readiness check verifies the API's database connection.
+
+From an SSM shell on the booking host, inspect the running APIs. These commands print only readiness status and configuration presence.
+
+```sh
+for port in 4041 4042; do
+    curl -sS --max-time 4 -o /dev/null -w "API port $port readiness %{http_code}\n" "http://127.0.0.1:$port/api/v2/health/ready"
+done
+for api in cheapestgo-v2-api airanggo-v2-api; do
+    echo "$api"
+    sudo docker exec "$api" sh -c '
+        test -n "$TELEMETRY_ENDPOINT" && echo "Exporter configured" || echo "Exporter missing"
+        test -n "$MONITORING_QUERY_ORIGIN" && echo "Reader configured" || echo "Reader missing"
+        dir=${TELEMETRY_CERT_DIR:-/run/monitoring}
+        for file in ca.pem cert.pem key.pem; do
+            test -r "$dir/$file" && echo "$file readable" || echo "$file missing or unreadable"
+        done
+    '
+done
+```
+
+For a dedicated host, provision persistent storage and mTLS using the instructions above. Bind the reader and collector to the private interface and restrict inbound TCP 18443 and 14318 to the application hosts. Install the API client identity on the booking host before configuring either deployment environment.
+
+Verify reader access from the booking host for the approved private hostname before promotion:
+
+```sh
+sudo curl --fail --silent --show-error --max-time 5 --output /dev/null \
+    --cacert /srv/cheapestgo-monitoring/keys/api/ca.pem \
+    --cert /srv/cheapestgo-monitoring/keys/api/cert.pem \
+    --key /srv/cheapestgo-monitoring/keys/api/key.pem \
+    "https://${MONITOR_PRIVATE_DNS:?set the monitoring hostname}:18443/prometheus/api/v1/query?query=vector%281%29"
+```
+
+Set `TELEMETRY_ENDPOINT` and `MONITORING_QUERY_ORIGIN` in each GitHub deployment environment (`production` and `production-airanggo` for the production API). The deploy workflow injects them when it creates each API container. Verify one brand at a time using a normal health request and its recent timestamp in Staff Console. Historical requests from before export started have no central trace.
+
 ## Application instrumentation
 
 The API receives sampled client events at `POST /api/v2/client-events`. Search Loki by `client_request_id` for the client report, then by `request_id` for its server request. The browser surfaces are `cheapestgo`, `airanggo` and `staff`. The mobile adapter uses `flutter`. The two Next servers read `TELEMETRY_ENDPOINT`, `TELEMETRY_CERT_DIR` and `DEPLOY_ENV` at runtime. Provisioning issues separate client identities in `cheapestgo-web`, `airanggo-web`, and `staff-web`. Mount only the matching directory read-only at `/run/monitoring`, give the process supplementary group 19091, and attach it to the private ingestion network. For an existing installation, issue these client-auth certificates using its existing monitoring CA.

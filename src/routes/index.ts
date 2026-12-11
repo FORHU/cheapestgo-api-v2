@@ -29,6 +29,7 @@ import emailRoutes         from './email.route';
 import golfRoutes          from './golf.route';
 import adminGolfRoutes     from './admin-golf.route';
 import monitoringRoutes from './admin-monitoring.route';
+import adminOperationsRoutes from './admin-operations.route';
 import adminAuditRoutes    from './admin-audit.route';
 import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './staff-invitations.route';
 
@@ -70,6 +71,7 @@ mount(router, '/golf',           golfRoutes);
 //
 // Anything added here goes ABOVE `/admin`, and `admin.mount.order.test.ts` is what says so.
 mount(router, '/admin/monitoring', monitoringRoutes);
+mount(router, '/admin/operations', adminOperationsRoutes);
 mount(router, '/admin/golf',              adminGolfRoutes);
 mount(router, '/admin/support',           adminSupportRoutes);
 mount(router, '/admin/audit-logs',        adminAuditRoutes);

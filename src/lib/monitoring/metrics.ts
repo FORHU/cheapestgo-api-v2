@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { bounds, instant, iso, metric, ranges, readSource, type Filters } from './source';
+import { bounds, instant, iso, metric, ranges, readSource, MonitoringIdentityMissing, type Filters } from './source';
 import { failedStatus, logRows, providers, requests, selector } from './events';
 
 export const measures = {
@@ -188,8 +188,8 @@ export async function providerStatus(q: Filters) {
 async function available<T>(fn: Promise<T>) {
     try {
         return { available: true as const, data: await fn };
-    } catch {
-        return { available: false as const, data: null };
+    } catch (error) {
+        return { available: false as const, data: null, reason: error instanceof MonitoringIdentityMissing ? 'identity_missing' : 'unavailable' };
     }
 }
 export async function overview(q: Filters) {
