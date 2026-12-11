@@ -135,8 +135,10 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
                 FROM generate_series(1,12) i`;
             const url = '/admin/monitoring/errors?range=15m&pageSize=10&end=' + end;
             const first = await (await request('GET', url, cookie)).json();
-            expect(first).toMatchObject({ pageSize: 10, hasMore: true });
-            expect(first.rows).toHaveLength(10);
+            expect(first).toMatchObject({
+                pageSize: 10, hasMore: true,
+                rows: Array.from({ length: 10 }, (_, i) => ({ count: String(i + 1) })),
+            });
             const last = await (await request('GET', url + '&page=2', cookie)).json();
             expect(last).toMatchObject({ hasMore: false, rows: [{ count: '11' }, { count: '12' }] });
             expect((await request('GET', url + '&page=101', cookie)).status).toBe(400);
