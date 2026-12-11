@@ -12,6 +12,7 @@ import { deliverDiscordActivity } from '@/lib/discordActivity';
 import { getSqlAdmin } from '@/lib/sqlAdmin';
 import { syncOtvPortfolio } from '@/lib/hotels/portfolio/portfolioSync';
 import { backfillHotelContent, DEFAULT_BACKFILL_LIMIT } from '@/lib/hotels/portfolio/contentBackfill';
+import { backfillPropertySnapshots, DEFAULT_SNAPSHOT_BACKFILL_LIMIT } from '@/lib/hotels/portfolio/snapshotBackfill';
 import zlib from 'zlib';
 import { config } from '@/config';
 import { sendMail } from '@/lib/email/mailer';
@@ -1549,6 +1550,30 @@ router.get('/hotel-reconciliation', async (_req: Request, res: Response, next: N
 const SWEEP_ATTENTION_TITLE = 'Hotel booking needs review';
 /** Kept apart from the attention title so the dedup lookups cannot collide. */
 const SWEEP_ANOMALY_TITLE = 'Hotel sweep could not settle a booking';
+
+/**
+ * GET /api/v2/cron/property-snapshot-backfill
+ *
+ * Gives bookings taken before snapshots existed the property record they should have had
+ * (ADR-0007). Scoped to bookings rather than the catalogue: 1.27M hotels exist and only the
+ * ones someone is sleeping in need a phone number on a voucher. Adds only — a booking that
+ * already has a snapshot keeps the one the guest was shown.
+ */
+router.get('/property-snapshot-backfill', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const asked = Number(req.query.limit);
+        const report = await backfillPropertySnapshots(
+            Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_SNAPSHOT_BACKFILL_LIMIT,
+        );
+
+        // A booking with no hotel code to ask about will never resolve itself, so it is said
+        // out loud once rather than counted silently on every run.
+        if (report.unknown.length) {
+            console.warn(`[property-snapshot-backfill] no hotel code for: ${report.unknown.join(', ')}`);
+        }
+        res.json({ success: true, ...report, captured: report.captured.length, references: report.captured });
+    } catch (err) { next(err); }
+});
 
 router.get('/hotel-booking-sweep', async (_req: Request, res: Response, next: NextFunction) => {
     try {
