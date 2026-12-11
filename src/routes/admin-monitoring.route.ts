@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import type { Permission } from '@/lib/auth/permissions';
-import { bounds, filters, MonitoringIdentityMissing, type Filters } from '@/lib/monitoring/source';
+import { bounds, filters, MonitoringIdentityMissing, rowLimit, type Filters } from '@/lib/monitoring/source';
 import { eventPage, logRows, traceRows } from '@/lib/monitoring/events';
 import { incidents, infrastructure, integrations, overview, rules } from '@/lib/monitoring/metrics';
 import { boundedRead } from '@/repositories/adminOperations.repository';
@@ -34,12 +34,10 @@ function view(path: string, permission: Permission, load: (query: Filters, id: s
             return res.json(localTelemetry ? { ...data, local: localTelemetry.describe(parsed.data) } : data);
         } catch (error) {
             if (error instanceof MonitoringIdentityMissing) {
-                return res
-                    .status(503)
-                    .json({
-                        error: 'MONITORING_IDENTITY_MISSING',
-                        message: 'The API has no monitoring client certificate.',
-                    });
+                return res.status(503).json({
+                    error: 'MONITORING_IDENTITY_MISSING',
+                    message: 'The API has no monitoring client certificate.',
+                });
             }
             return res.status(503).json({ message: 'Monitoring data is temporarily unavailable.' });
         }
@@ -67,17 +65,19 @@ view('/rules', 'monitoring.rules.manage', async () =>
 );
 view('/errors', diagnostic, async (q) => {
     const { start, end } = bounds(q);
-    if (q.service !== 'all' && q.service !== 'cheapestgo-api') return { rows: [], hasMore: false, end };
+    if (q.service !== 'all' && q.service !== 'cheapestgo-api')
+        return { rows: [], hasMore: false, end, pageSize: q.pageSize };
     const rows = await boundedRead(prisma.$queryRaw<
         Array<{ category: string; operation: string; kind: string; count: string; first: Date; last: Date }>
     >`
         SELECT category, operation, error_kind AS kind, occurrences::text AS count, first_seen AS first, last_seen AS last
         FROM monitoring_error_groups WHERE last_seen BETWEEN ${new Date(start)} AND ${new Date(end)}
-        ORDER BY last_seen ${q.sort === 'oldest' ? Prisma.sql`ASC` : Prisma.sql`DESC`}, fingerprint LIMIT 26 OFFSET ${(q.page - 1) * 25}`);
+        ORDER BY last_seen ${q.sort === 'oldest' ? Prisma.sql`ASC` : Prisma.sql`DESC`}, fingerprint LIMIT ${q.pageSize + 1} OFFSET ${(q.page - 1) * q.pageSize}`);
     return {
         end,
-        rows: rows.slice(0, 25),
-        hasMore: rows.length > 25 && q.page < 40,
+        pageSize: q.pageSize,
+        rows: rows.slice(0, q.pageSize),
+        hasMore: rows.length > q.pageSize && q.page * q.pageSize < rowLimit,
         recentErrors: q.page === 1 ? localTelemetry?.recentErrors({ ...q, end }) : undefined,
     };
 });
@@ -96,7 +96,8 @@ view('/jobs', diagnostic, async (q) => {
     return {
         jobs,
         attemptsAvailable: events !== null,
-        attempts: events?.rows.slice((q.page - 1) * 25, q.page * 25) ?? [],
+        pageSize: q.pageSize,
+        attempts: events?.rows.slice((q.page - 1) * q.pageSize, q.page * q.pageSize) ?? [],
         total: events?.rows.length ?? 0,
         limited: events?.limited ?? false,
         end: events?.end ?? bounds(q).end,

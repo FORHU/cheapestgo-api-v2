@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { codeOf } from '@/lib/observability/suppliers';
 import { names } from '@/lib/observability/events';
 import { uuid } from '@/lib/observability/request';
-import { epoch, iso, readSource, services, bounds, type Filters } from './source';
+import { epoch, iso, readSource, services, bounds, rowLimit, type Filters } from './source';
 
 const events: readonly string[] = [...names, 'next.request', 'next.telemetry_dropped'];
 const word = (s: string | undefined, re: RegExp) => (s && re.test(s) ? s : null);
@@ -93,7 +93,7 @@ export function project(line: string, ns: string, m: Record<string, string>) {
     };
 }
 export type EventRow = ReturnType<typeof project>;
-export const rowLimit = 1000;
+export { rowLimit };
 export function expression(q: Filters, base: string) {
     let expr = selector(q) + base;
     for (const [k, v] of Object.entries({
@@ -141,7 +141,12 @@ export async function logRows(q: Filters, base = '', limit = rowLimit) {
 }
 export async function eventPage(q: Filters, api: boolean) {
     const result = await logRows(q, api ? requests : '');
-    return { ...result, total: result.rows.length, rows: result.rows.slice((q.page - 1) * 25, q.page * 25) };
+    return {
+        ...result,
+        pageSize: q.pageSize,
+        total: result.rows.length,
+        rows: result.rows.slice((q.page - 1) * q.pageSize, q.page * q.pageSize),
+    };
 }
 
 const span = z.object({

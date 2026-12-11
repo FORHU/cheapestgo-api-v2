@@ -70,13 +70,18 @@ export async function readSource(source: Source, path: string, params: Record<st
 }
 
 export const ranges = { '15m': 900, '1h': 3600, '6h': 21600, '24h': 86400 };
+export const rowLimit = 1000;
 export const services = ['cheapestgo-api', 'cheapestgo-web', 'airanggo-web', 'cheapestgo-staff'] as const;
 export const filters = z
     .object({
         range: z.enum(['15m', '1h', '6h', '24h']).default('1h'),
         service: z.enum(['all', ...services]).default('all'),
         end: z.coerce.number().int().positive().optional(),
-        page: z.coerce.number().int().min(1).max(40).default(1),
+        page: z.coerce.number().int().min(1).max(100).default(1),
+        pageSize: z.coerce
+            .number()
+            .pipe(z.union([z.literal(10), z.literal(25), z.literal(50)]))
+            .default(25),
         sort: z.enum(['newest', 'oldest', 'slowest']).default('newest'),
         method: z.enum(['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS', 'OTHER']).optional(),
         status: z
@@ -100,7 +105,8 @@ export const filters = z
             .regex(/^[0-9a-f]{32}$/)
             .optional(),
     })
-    .strict();
+    .strict()
+    .refine((q) => (q.page - 1) * q.pageSize < rowLimit, 'Page is outside the retained results');
 export type Filters = z.infer<typeof filters>;
 export function bounds(q: Filters) {
     const now = Date.now(),

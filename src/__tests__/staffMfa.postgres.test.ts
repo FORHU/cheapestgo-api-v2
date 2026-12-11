@@ -124,6 +124,27 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         } finally { await prisma.role_permissions.create({data:permission}); }
     });
 
+    it('pages stored error groups at the requested size and cutoff', async () => {
+        const { cookie } = await enroll((await account('monitoring_reader')).email);
+        const marker = randomUUID(), end = Date.now() - 12 * 3600000;
+        try {
+            await prisma.$executeRaw`INSERT INTO monitoring_error_groups
+                (fingerprint, category, operation, error_kind, occurrences, first_seen, last_seen)
+                SELECT md5(${marker} || i::text), 'backend', ${marker}, 'http_500', i,
+                    ${new Date(end)}::timestamptz - i * interval '1 second', ${new Date(end)}::timestamptz - i * interval '1 second'
+                FROM generate_series(1,12) i`;
+            const url = '/admin/monitoring/errors?range=15m&pageSize=10&end=' + end;
+            const first = await (await request('GET', url, cookie)).json();
+            expect(first).toMatchObject({ pageSize: 10, hasMore: true });
+            expect(first.rows).toHaveLength(10);
+            const last = await (await request('GET', url + '&page=2', cookie)).json();
+            expect(last).toMatchObject({ hasMore: false, rows: [{ count: '11' }, { count: '12' }] });
+            expect((await request('GET', url + '&page=101', cookie)).status).toBe(400);
+        } finally {
+            await prisma.$executeRaw`DELETE FROM monitoring_error_groups WHERE operation = ${marker}`;
+        }
+    });
+
     it('serves each operations screen to a permitted session and refuses the same GET for a support agent', async () => {
         const admin = await enroll((await account('admin')).email);
         const agent = await enroll((await account('support_agent')).email);

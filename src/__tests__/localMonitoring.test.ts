@@ -127,6 +127,17 @@ describe('monitoring a standalone API process', () => {
             expect(store.page({ ...query, end, status: 'failed' }, 'apis').total).toBe(0);
             expect(store.page({ ...query, status: '4xx' }, 'apis').total).toBe(1);
             expect(store.page({ ...query, sort: 'oldest', page: 2 }, 'jobs').rows[0].duration).toBe(26);
+            for (const pageSize of [10, 25, 50] as const) {
+                const last = store.page(filters.parse({ pageSize, page: 1000 / pageSize, sort: 'oldest' }), 'apis');
+                expect(last.rows).toHaveLength(pageSize);
+                expect(last.rows[pageSize - 1].duration).toBe(1000);
+                expect(filters.safeParse({ pageSize, page: 1000 / pageSize + 1 }).success).toBe(false);
+            }
+            expect(filters.safeParse({ pageSize: 1000 }).success).toBe(false);
+            const timeline = store.overview(query, true).traffic.data.timeline!;
+            expect(timeline).toHaveLength(12);
+            expect(timeline[0].coverage).toBe('none');
+            expect(timeline[11]).toMatchObject({ coverage: 'partial', failed: 1, succeeded: 999 });
             expect(store.page({ ...query, sort: 'slowest' }, 'apis').rows[0].duration).toBe(1000);
             expect(store.lastJob(ctx.route)).toMatchObject({
                 status: 429,
@@ -151,6 +162,13 @@ describe('monitoring a standalone API process', () => {
             }
             expect(store.checks(true).map((rule) => rule.state)).toEqual(['Clear', 'Active']);
             expect(store.overview(query, true).alerts.data).toBe(1);
+            vi.advanceTimersByTime(900000);
+            store.record('api.request', 'INFO', ctx, { http_response_status_code: '200' }, true);
+            const bins = store.overview({ ...query, range: '15m' }, true).traffic.data.timeline!;
+            expect(bins.every((b) => b.coverage === 'full')).toBe(true);
+            expect(bins[0].failed).toBe(5);
+            expect(bins.slice(1, -1).every((b) => b.succeeded + b.failed === 0)).toBe(true);
+            expect(bins[11].succeeded).toBe(1);
             vi.advanceTimersByTime(300001);
             expect(store.checks(true).map((rule) => rule.state)).toEqual(['Clear', 'Clear']);
         } finally {
