@@ -108,11 +108,20 @@ one-file edit and alerts that silently stop.
 | Database evaluator recipient | `OPS_ALERT_EMAIL`, default `ops@forhu.ai` | no |
 | Probe recipient | repo variable `UPTIME_ALERT_EMAIL` | no |
 | Probe sender | repo variable `UPTIME_ALERT_FROM` | no |
-| Probe delivery key | repo secret `UPTIME_RESEND_API_KEY` | yes |
+| Probe SMTP host | repo variable `UPTIME_SMTP_HOST` (defaults to ap-southeast-1) | no |
+| Probe SMTP credentials | repo secrets `UPTIME_SMTP_USER` / `UPTIME_SMTP_PASS` | yes |
 
-The probe's Resend key should be a **separate** key from the booking API's. They share a provider
-either way, which is a known gap: a Resend outage silences the probe. Closing it means a second
-provider, which is a cost decision rather than a code one.
+Everything sends over **AWS SES SMTP** since #266; Resend is gone. The probe uses its own SES SMTP
+credentials, separate from the API's, so revoking one does not silence the other.
+
+They still share a provider, which is the same gap stated honestly: an SES outage silences the
+probe as well as the mail it is watching. It is weaker than it sounds — what the probe reports is
+the production host being unreachable, and SES does not run on that host — but closing it properly
+means a second provider, which is a cost decision rather than a code one.
+
+Note also that **`EMAIL_TRANSPORT` must be set explicitly** on every environment. Unset it falls
+back to `smtp`; the old fallback was `resend`, and no container set the variable, which is how
+production sent through Resend for months with nobody deciding to. `config.ts` warns at boot.
 
 ## The rules
 
@@ -155,7 +164,7 @@ it has been executed; this is the script, not a result.
 | TravelgateX 200 with zero hotels | no alert; empty result handled |
 | Mystifly booking failure | incident traced to its originating request id |
 | Stripe success, confirmation failure | `BookingConfirmationFailures`; booking reaches `NEEDS_REVIEW` |
-| Resend delivery failure | email_logs row recorded `failed`, booking unaffected |
+| SES delivery failure | email_logs row recorded `failed`, booking unaffected |
 | Internal HTTP 500 | `ApiErrorRateHigh` after the threshold |
 | Failed job and webhook redelivery | `ScheduledJobFailures`, `WebhookDeliveriesRejected` |
 | Database outage | `DatabaseUnavailable`; symptoms inhibited; transitions buffered then drained |

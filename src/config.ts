@@ -29,7 +29,6 @@ const schema = z.object({
     TRAVELGATEX_API_KEY: z.string().optional(),
     TRAVELGATEX_CODE: z.string().optional(),
     ONDA_SECRET_KEY: z.string().optional(),
-    RESEND_API_KEY: z.string().optional(),
     CRON_SECRET: z.string().optional(),
     // Where the database alert evaluator sends firing and resolved notices. Alertmanager has the
     // same recipient hardcoded in monitoring/config/alertmanager.yml, where it is edited on the
@@ -90,23 +89,31 @@ const schema = z.object({
     ALLOW_LIVE_HOTEL_PROVIDER: z.string().optional(),
     MOCK_HOTEL_SCENARIO: z.enum(MOCK_SCENARIOS).optional(),
     MOCK_HOTEL_CURRENCY: z.string().length(3).optional(),
-    // How mail leaves (src/lib/email/mailer.ts). `smtp` is the Nodemailer transport below,
-    // `resend` the Resend HTTP API it is replacing — kept until production has run on SMTP, so
-    // a bad rollout is undone by flipping this back. `log` writes the email to the console
-    // instead of sending it. Unset, booking mail defaults to `log` when the hotel provider is the
-    // mock (send.ts), and everything else to `resend`.
-    EMAIL_TRANSPORT: z.enum(['smtp', 'resend', 'log']).optional(),
-    // The SMTP server, for EMAIL_TRANSPORT=smtp. Without SMTP_HOST mail is not configured, and
-    // booking mail is queued in email_logs for the retry job rather than lost.
+    // How mail leaves (src/lib/email/mailer.ts). `smtp` is the Nodemailer transport below —
+    // AWS SES in every deployed environment. `log` writes the email to the console instead of
+    // sending it.
+    //
+    // **Set this explicitly on every environment.** Unset, booking mail defaults to `log` when
+    // the hotel provider is the mock (send.ts) and to `smtp` everywhere else. That backstop is
+    // not a decision: production ran on Resend for months because the old default was `resend`
+    // and no container set the variable. The boot warning below is there to catch the repeat.
+    EMAIL_TRANSPORT: z.enum(['smtp', 'log']).optional(),
+    // The SMTP server, for EMAIL_TRANSPORT=smtp:
+    // `email-smtp.<region>.amazonaws.com`, ap-southeast-1 for this estate. Without SMTP_HOST mail
+    // is not configured, and booking mail is queued in email_logs for the retry job rather than
+    // lost — there is no second provider to fall back to since #266.
     SMTP_HOST: z.string().optional(),
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     // TLS from the first byte (port 465). Unset, it follows the port; on 587 the connection is
     // upgraded with STARTTLS, which Nodemailer insists on whenever the server offers it.
     SMTP_SECURE: z.enum(['true', 'false']).optional(),
+    // SES **SMTP credentials**, which are not IAM access keys — the password is derived, and an
+    // IAM secret pasted here fails with an unhelpful authentication error.
     SMTP_USER: z.string().optional(),
     SMTP_PASS: z.string().optional(),
     // The pool: connections held open, and how many messages per second it may send in all.
-    // Providers cap both — set the rate to the provider's limit before an admin blast finds it.
+    // SES caps both, and the cap starts low — set the rate to the account's granted rate before
+    // an admin blast finds it.
     SMTP_MAX_CONNECTIONS: z.coerce.number().int().positive().default(5),
     SMTP_RATE_PER_SECOND: z.coerce.number().int().positive().optional(),
 });
@@ -117,6 +124,32 @@ if (!parsed.success) {
     console.error('❌ Invalid environment variables:');
     console.error(parsed.error.flatten().fieldErrors);
     process.exit(1);
+}
+
+/**
+ * Mail transport, warned about rather than refused (#266).
+ *
+ * A warning and not `process.exit(1)`: unconfigured mail does not lose anything. `send.ts`
+ * queues booking mail in `email_logs` for the retry job, so the customer's confirmation is owed
+ * and still arrives once the setting is fixed. Taking the API down over it would turn a mail
+ * outage into a booking outage.
+ *
+ * It is here at all because the failure it catches is silent. Until #266 the default transport
+ * was `resend`, `EMAIL_TRANSPORT` was unset on every production container, and nobody had
+ * decided any of it — mail simply left through whichever provider the fallback named. Alert mail
+ * from the database evaluator is the case with no safety net: it is sent directly through
+ * `sendMail`, so an unconfigured transport means the incident is recorded and nobody is told.
+ */
+if (parsed.data.NODE_ENV === 'production' && !parsed.data.EMAIL_TRANSPORT) {
+    console.warn('⚠️  EMAIL_TRANSPORT is not set in production — defaulting to smtp. Set it explicitly.');
+}
+if (
+    parsed.data.NODE_ENV === 'production'
+    && (parsed.data.EMAIL_TRANSPORT ?? 'smtp') === 'smtp'
+    && !parsed.data.SMTP_HOST
+) {
+    console.warn('⚠️  EMAIL_TRANSPORT=smtp with no SMTP_HOST: booking mail will queue in email_logs,');
+    console.warn('    and alert mail will not be sent at all. Expected during the SES cutover (#266).');
 }
 
 if (

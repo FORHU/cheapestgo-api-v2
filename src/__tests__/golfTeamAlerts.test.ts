@@ -138,7 +138,7 @@ describe('what they are told', () => {
 
 describe('never getting in the way', () => {
     it('still tells the other admins when one send fails', async () => {
-        send.mockRejectedValueOnce(new Error('resend down'));
+        send.mockRejectedValueOnce(new Error('smtp down'));
         await expect(golfTeamAlerts.newRequest(booking())).resolves.toBeUndefined();
         expect(sentTo()).toHaveLength(2);
     });

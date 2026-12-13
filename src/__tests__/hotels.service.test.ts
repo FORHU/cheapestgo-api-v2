@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The service now reaches the confirmation email, which reads config. Stubbed so the suite
 // does not need a real environment to construct one.
-vi.mock('@/config', () => ({ config: { RESEND_API_KEY: '', SITE_URL: 'https://cheapestgo.com' } }));
+vi.mock('@/config', () => ({ config: { SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 
 vi.mock('@/lib/hotels/search', () => ({
     runTgxSearch: vi.fn(),

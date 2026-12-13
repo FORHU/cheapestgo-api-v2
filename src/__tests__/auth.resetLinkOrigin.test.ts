@@ -29,29 +29,35 @@ vi.mock('@/config', () => ({
         NODE_ENV: 'production',
         SITE_URL: 'https://v2.cheapestgo.com',
         JWT_SECRET: 'test-secret',
-        RESEND_API_KEY: 'test-resend-key',
+        EMAIL_TRANSPORT: 'smtp',
+        SMTP_HOST: 'smtp.example.test',
+        SMTP_PORT: 587,
+        SMTP_MAX_CONNECTIONS: 5,
     },
 }));
 
+// Mail leaves over SMTP since #266. Nodemailer is mocked at the module, so the reset email is
+// captured without a socket — and crucially without stubbing the global `fetch`, which this
+// test's own HTTP requests to its express server need.
+const smtp = vi.hoisted(() => ({ sendMail: vi.fn(), close: vi.fn(), createTransport: vi.fn() }));
+vi.mock('nodemailer', () => ({ default: { createTransport: smtp.createTransport } }));
+
 import authRouter from '@/routes/auth.route';
+import { resetMailTransportForTests } from '@/lib/email/mailer';
 
 let server: Server;
 let baseUrl = '';
-const realFetch = globalThis.fetch;
-/** The HTML of each email handed to Resend. */
+/** The HTML of each email handed to the transport. */
 const sent: string[] = [];
 
 beforeAll(async () => {
     process.env.OAUTH_RETURN_ORIGINS = 'https://staff.cheapestgo.com';
-    // The route sends through the global fetch, and so does this test. Only the call to
-    // Resend is caught; the test's own requests go through.
-    vi.stubGlobal('fetch', ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-        if (String(input).startsWith('https://api.resend.com/')) {
-            sent.push(JSON.parse(String(init?.body)).html);
-            return Promise.resolve(new Response('{}', { status: 200 }));
-        }
-        return realFetch(input, init);
-    }) as typeof fetch);
+    smtp.sendMail.mockImplementation(async (message: { html: string }) => {
+        sent.push(message.html);
+        return { messageId: '<reset@example.test>', rejected: [] };
+    });
+    smtp.createTransport.mockReturnValue({ sendMail: smtp.sendMail, close: smtp.close });
+    resetMailTransportForTests();
 
     const app = express();
     app.use(express.json());
@@ -63,7 +69,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-    vi.unstubAllGlobals();
     delete process.env.OAUTH_RETURN_ORIGINS;
     await new Promise<void>((resolve) => server.close(() => resolve()));
 });
@@ -71,7 +76,9 @@ afterAll(async () => {
 beforeEach(() => { sent.length = 0; });
 
 const requestReset = async (origin?: string) => {
-    const response = await realFetch(`${baseUrl}/request-reset`, {
+    // Plain global fetch: nothing stubs it any more, because the transport is mocked at
+    // nodemailer rather than at the HTTP layer.
+    const response = await fetch(`${baseUrl}/request-reset`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
         body: JSON.stringify({ email: 'billy@example.com' }),

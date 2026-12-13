@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@/config', () => ({ config: { RESEND_API_KEY: 'test-key' } }));
+vi.mock('@/config', () => ({ config: {
+    EMAIL_TRANSPORT: 'smtp', SMTP_HOST: 'smtp.example.test', SMTP_PORT: 587, SMTP_MAX_CONNECTIONS: 5,
+} }));
+// Mail leaves over SMTP since #266, so the transport to fake is Nodemailer, not `fetch`.
+// Nothing here opens a socket.
+const smtp = vi.hoisted(() => ({ sendMail: vi.fn(), close: vi.fn(), createTransport: vi.fn() }));
+vi.mock('nodemailer', () => ({ default: { createTransport: smtp.createTransport } }));
+
 
 const repo = {
     findAmendable: vi.fn(),
@@ -12,6 +19,7 @@ vi.mock('@/repositories/bookings.repository', () => ({
 }));
 
 import { BookingsService } from '@/services/bookings.service';
+import { resetMailTransportForTests } from '@/lib/email/mailer';
 import { escapeHtml } from '@/lib/html';
 
 /**
@@ -35,10 +43,12 @@ beforeEach(() => {
     vi.clearAllMocks();
     repo.findAmendable.mockResolvedValue(BOOKING);
     sent = [];
-    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: any) => {
-        sent.push(JSON.parse(init.body));
-        return new Response('{}', { status: 200 });
-    }));
+    smtp.sendMail.mockReset().mockImplementation(async (message: any) => {
+        sent.push(message);
+        return { messageId: '<m1@example.test>', rejected: [] };
+    });
+    smtp.createTransport.mockReset().mockReturnValue({ sendMail: smtp.sendMail, close: smtp.close });
+    resetMailTransportForTests();
     service = new BookingsService();
 });
 

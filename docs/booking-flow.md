@@ -105,7 +105,7 @@ carries one each:
 | `cancel_timeout` | – (`MOCK_HOTEL_SCENARIO`) | No answer, but the cancellation **was** applied |
 
 With `HOTEL_PROVIDER=mock` the database catalog and ETG content are skipped (the provider is
-the authority) and email is **logged, not sent** unless `EMAIL_TRANSPORT=resend` — a mock
+the authority) and email is **logged, not sent** unless `EMAIL_TRANSPORT=smtp` — a mock
 reservation must never mail a real address.
 
 ---
@@ -252,7 +252,7 @@ The sweeper route exists; nothing schedules it. Call it every 10 minutes with
 | `MOCK_HOTEL_SCENARIO` | – | Force one mock scenario on every hotel |
 | `MOCK_HOTEL_CURRENCY` | `USD` | What the mock quotes in (`USD`/`PHP`/`KRW`/`EUR`) |
 | `ALLOW_MOCK_HOTEL_PROVIDER` | – | Permit the mock in production (don't) |
-| `EMAIL_TRANSPORT` | `log` for the mock, else `resend` | Where confirmation mail goes |
+| `EMAIL_TRANSPORT` | `log` for the mock, else `smtp` (AWS SES) | Where confirmation mail goes |
 
 ### Looking at a booking
 
