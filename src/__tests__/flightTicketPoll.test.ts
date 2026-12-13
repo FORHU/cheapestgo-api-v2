@@ -86,7 +86,7 @@ describe('pollPendingTickets', () => {
     it('still counts the booking ticketed when the email fails', async () => {
         // The ticket is real either way; a failed send leaves an email_logs row for the retry job.
         getDuffelOrder.mockResolvedValue(issued);
-        sendFlightConfirmationEmail.mockRejectedValue(new Error('resend down'));
+        sendFlightConfirmationEmail.mockRejectedValue(new Error('smtp down'));
 
         const result = await pollPendingTickets();
 

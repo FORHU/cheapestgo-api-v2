@@ -1,4 +1,4 @@
-import { attempt, observeErrorText, observeResult, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
+import { attempt } from '@/lib/observability/suppliers';
 /**
  * The one place mail leaves the API.
  *
@@ -7,11 +7,14 @@ import { attempt, observeErrorText, observeResult, supplierFetch, supplierJson }
  * service carries it is one setting rather than seven copies of a `fetch`.
  *
  * `EMAIL_TRANSPORT` picks it:
- *  - `smtp`   — Nodemailer over a pooled SMTP connection. What this is moving to.
- *  - `resend` — the Resend HTTP API. The default while the move is rolled out dev → prod, so a
- *               bad rollout is undone by flipping one variable back. Delete it, and the
- *               `RESEND_API_KEY` setting, once production has run on SMTP.
+ *  - `smtp`   — Nodemailer over a pooled SMTP connection. AWS SES in every deployed environment.
  *  - `log`    — written to the console, never sent.
+ *
+ * The Resend HTTP transport was removed on 2026-12-13 (#266). There is no second provider to
+ * fall back to any more, which is the point: one provider, billed and managed with the rest of
+ * the AWS estate. The cost is that an unconfigured `SMTP_HOST` has nowhere else to go — see
+ * `mailConfigured`, and `send.ts`, which queues booking mail in `email_logs` rather than
+ * dropping it.
  *
  * Neither function here throws: a caller learns what happened from the result, and mail is
  * never allowed to take a booking, a reset or a cron run down with it. Whether a failure is
@@ -22,7 +25,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import { config } from '@/config';
 import { fromNoReply } from '@/lib/brand';
 
-export type MailTransport = 'smtp' | 'resend' | 'log';
+export type MailTransport = 'smtp' | 'log';
 
 export interface MailAttachment {
     filename: string;
@@ -43,9 +46,15 @@ export type MailResult =
     | { ok: true;  id?: string }
     | { ok: false; error: string };
 
-/** Which transport this process sends with. `send.ts` layers its mock-provider default on top. */
+/**
+ * Which transport this process sends with. `send.ts` layers its mock-provider default on top.
+ *
+ * Set `EMAIL_TRANSPORT` explicitly on every environment. The default here is a backstop, not a
+ * choice — production ran on Resend for months because this line said `?? 'resend'` and no
+ * container set the variable. `config.ts` warns at boot when it is unset in production.
+ */
 export function mailTransport(): MailTransport {
-    return config.EMAIL_TRANSPORT ?? 'resend';
+    return config.EMAIL_TRANSPORT ?? 'smtp';
 }
 
 /**
@@ -54,8 +63,7 @@ export function mailTransport(): MailTransport {
  */
 export function mailConfigured(transport: MailTransport = mailTransport()): boolean {
     if (transport === 'log') return true;
-    if (transport === 'smtp') return Boolean(config.SMTP_HOST);
-    return Boolean(config.RESEND_API_KEY);
+    return Boolean(config.SMTP_HOST);
 }
 
 // ── SMTP ─────────────────────────────────────────────────────────────────────
@@ -114,36 +122,6 @@ async function sendSmtp(m: MailMessage & { from: string }): Promise<MailResult> 
     }
 }
 
-// ── Resend (until production has run on SMTP) ────────────────────────────────
-
-const RESEND_URL = 'https://api.resend.com';
-
-async function sendResend(m: MailMessage & { from: string }): Promise<MailResult> {
-    try {
-        const res = await supplierFetch('resend', 'send', `${RESEND_URL}/emails`, {
-            method:  'POST',
-            headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-            body:    JSON.stringify({
-                from:    m.from,
-                to:      [m.to],
-                subject: m.subject,
-                html:    m.html,
-                ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-            }),
-        });
-        if (!res.ok) {
-            const text = await res.text().catch(() => '');
-            observeErrorText(res, text);
-            return { ok: false, error: `Resend ${res.status}: ${text.slice(0, 200)}` };
-        }
-        // The id is a nicety. Accepted is accepted, whatever the body turns out to be.
-        const body = await Promise.resolve().then(() => supplierJson(res)).catch(() => null) as { id?: string } | null;
-        return { ok: true, id: body?.id };
-    } catch (err: any) {
-        return { ok: false, error: String(err?.message ?? err).slice(0, 300) };
-    }
-}
-
 // ── Sending ──────────────────────────────────────────────────────────────────
 
 /** Sends one message. Resolves, never rejects. */
@@ -155,10 +133,8 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
         console.info(`[mail] transport=log — not sending to ${m.to}: ${m.subject}`);
         return { ok: true };
     }
-    if (!mailConfigured(transport)) {
-        return { ok: false, error: transport === 'smtp' ? 'SMTP_HOST is not set' : 'RESEND_API_KEY is not set' };
-    }
-    return transport === 'smtp' ? sendSmtp(m) : sendResend(m);
+    if (!mailConfigured(transport)) return { ok: false, error: 'SMTP_HOST is not set' };
+    return sendSmtp(m);
 }
 
 export interface BulkResult {
@@ -172,8 +148,8 @@ export interface BulkResult {
  *
  * SMTP has no batch call, so it is one send per recipient, `concurrency` at a time. The pool's
  * connection cap and `SMTP_RATE_PER_SECOND` throttle underneath that, so a provider's limit is
- * respected however many are in flight. Resend keeps its batch endpoint while it is still the
- * rollback: one request per recipient would run straight into its per-second rate limit.
+ * respected however many are in flight — and SES enforces one, so set the rate before a blast
+ * to 2,000 people finds it.
  */
 export async function sendBulk(
     recipients: string[],
@@ -182,28 +158,6 @@ export async function sendBulk(
 ): Promise<BulkResult> {
     const transport = mailTransport();
     const result: BulkResult = { sent: 0, failed: [] };
-
-    if (transport === 'resend' && mailConfigured(transport)) {
-        const from = message.from ?? fromNoReply();
-        const BATCH = 50; // Resend's batch limit
-        for (let i = 0; i < recipients.length; i += BATCH) {
-            const batch = recipients.slice(i, i + BATCH);
-            try {
-                const res = await supplierFetch('resend', 'send', `${RESEND_URL}/emails/batch`, {
-                    method:  'POST',
-                    headers: { Authorization: `Bearer ${config.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-                    body:    JSON.stringify(batch.map(to => ({ from, to: [to], subject: message.subject, html: message.html }))),
-                });
-                if (res.ok) { observeResult(res, 'success'); result.sent += batch.length; continue; }
-                const text = await res.text().catch(() => '');
-                observeErrorText(res, text);
-                for (const to of batch) result.failed.push({ to, error: `Resend ${res.status}: ${text.slice(0, 200)}` });
-            } catch (err: any) {
-                for (const to of batch) result.failed.push({ to, error: String(err?.message ?? err).slice(0, 200) });
-            }
-        }
-        return result;
-    }
 
     let next = 0;
     const worker = async () => {

@@ -12,9 +12,12 @@
 
 global:
   resolve_timeout: 5m
-  smtp_smarthost: 'smtp.resend.com:587'
+  # AWS SES SMTP (#266). The username is the SES **SMTP credential** username, not an IAM access
+  # key id — they look similar and the wrong one fails as a bad login. Edited on the host: this
+  # file is bind-mounted, so a change is a SIGHUP, not a deploy.
+  smtp_smarthost: 'email-smtp.ap-southeast-1.amazonaws.com:587'
   smtp_from: 'alerts@mail.cheapestgo.com'
-  smtp_auth_username: 'resend'
+  smtp_auth_username: 'SES_SMTP_USERNAME_SET_ON_HOST'
   smtp_auth_password_file: /run/secrets/ops-smtp-password
   smtp_require_tls: true
 

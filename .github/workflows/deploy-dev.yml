@@ -284,10 +284,14 @@ jobs:
           MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN || vars.MAPBOX_TOKEN }}
           MOBILE_API_KEY: ${{ secrets.MOBILE_API_KEY || vars.MOBILE_API_KEY }}
           MYSTIFLY_PASSWORD: ${{ secrets.MYSTIFLY_PASSWORD || vars.MYSTIFLY_PASSWORD }}
-          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY || vars.RESEND_API_KEY }}
-          # Mail (src/lib/email/mailer.ts). EMAIL_TRANSPORT=smtp moves every send to the SMTP
-          # server below; unset or `resend` keeps Resend, which is the rollback. All per
-          # environment, so dev can run on SMTP while production stays on Resend.
+          # Mail (src/lib/email/mailer.ts). The only transports are `smtp` — AWS SES — and
+          # `log`; Resend was removed in #266 and `RESEND_API_KEY` with it. There is no second
+          # provider to fall back to, so an environment with EMAIL_TRANSPORT=smtp and no
+          # SMTP_HOST queues booking mail in email_logs and sends no alert mail at all.
+          #
+          # Set EMAIL_TRANSPORT on every environment rather than letting it default. The old
+          # default was `resend`, nothing set the variable, and that is how production ran on
+          # Resend with nobody deciding to.
           EMAIL_TRANSPORT: ${{ secrets.EMAIL_TRANSPORT || vars.EMAIL_TRANSPORT }}
           SMTP_HOST: ${{ secrets.SMTP_HOST || vars.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT || vars.SMTP_PORT }}
@@ -463,7 +467,6 @@ jobs:
           add NEXT_PUBLIC_BRAND_EMAIL          "${NEXT_PUBLIC_BRAND_EMAIL:-}"
           add NEXT_PUBLIC_BRAND_NAME           "${NEXT_PUBLIC_BRAND_NAME:-}"
           add OAUTH_RETURN_ORIGINS             "${OAUTH_RETURN_ORIGINS:-}"
-          add RESEND_API_KEY                   "${RESEND_API_KEY:-}"
           add EMAIL_TRANSPORT                  "${EMAIL_TRANSPORT:-}"
           add SMTP_HOST                        "${SMTP_HOST:-}"
           add SMTP_PORT                        "${SMTP_PORT:-}"

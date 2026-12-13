@@ -1,9 +1,12 @@
 # Operations alert routing (#214).
 #
-# Email goes straight from Alertmanager to the SMTP provider. It shares nothing with the booking
-# API — not its process, not its database, not its Resend account — because an alert about the
-# API must not depend on the API being able to send it. The one thing it still shares is this
-# host, which is why #216 exists.
+# Email goes straight from Alertmanager to SES. It shares neither the booking API's process nor
+# its database, because an alert about the API must not depend on the API being able to send it.
+#
+# It does share two things, stated rather than hidden. The SES account, since #266 moved every
+# sender onto it — a weaker coupling than it reads, because an alert does not care whether the
+# *API* can send, only whether Alertmanager can. And this host, which is the one that matters and
+# the reason #216 exists.
 #
 # Deduplication is here, not in the rules. `group_by` collapses every firing of one alert for one
 # service into a single thread, `group_interval` holds new members of an existing group, and
@@ -27,9 +30,12 @@
 
 global:
   resolve_timeout: 5m
-  smtp_smarthost: 'smtp.resend.com:587'
+  # AWS SES SMTP (#266). The username is the SES **SMTP credential** username, not an IAM access
+  # key id — they look similar and the wrong one fails as a bad login. Edited on the host: this
+  # file is bind-mounted, so a change is a SIGHUP, not a deploy.
+  smtp_smarthost: 'email-smtp.ap-southeast-1.amazonaws.com:587'
   smtp_from: 'alerts@mail.cheapestgo.com'
-  smtp_auth_username: 'resend'
+  smtp_auth_username: 'SES_SMTP_USERNAME_SET_ON_HOST'
   smtp_auth_password_file: /run/secrets/ops-smtp-password
   smtp_require_tls: true
 
