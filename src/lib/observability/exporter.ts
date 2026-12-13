@@ -20,6 +20,15 @@ const environment = ['production', 'staging', 'development', 'test'].find(e => e
 const now = () => (BigInt(Date.now()) * 1_000_000n).toString();
 const attr = (key: string, text: string) => ({ key, value: { stringValue: text } });
 const numbers = { DEBUG: 5, INFO: 9, WARN: 13, ERROR: 17, FATAL: 21 };
+/**
+ * The failure classes an alert rule can be written against (#214).
+ *
+ * Deliberately coarse. A category is enough to decide whether to wake someone; which
+ * booking, which card, which supplier reference belongs in the log and the incident row,
+ * not in a metric label where it would multiply series without bound.
+ */
+const FAILURE_CLASSES = ['payment', 'booking', 'supplier', 'job', 'webhook'] as const;
+
 const resource = { attributes: [attr('service.name', 'cheapestgo-api'), attr('deployment.environment.name', environment), attr('service.instance.id', randomUUID())] };
 const scope = { name: 'cheapestgo.api' };
 type Signal = 'logs' | 'metrics' | 'traces';
@@ -30,6 +39,17 @@ class Exporter {
     private spans: RecordData[] = [];
     private count = 0;
     private series = new Map<string, { attributes: ReturnType<typeof attr>[]; count: number; duration: number }>();
+    /**
+     * Failures by class, so an alert can fire on the ones that cost money (#214).
+     *
+     * `captureOperationalFailure` already sees every payment, booking and supplier failure,
+     * and `monitoring_scheduled_jobs` already records every scheduled run — but all of that
+     * lands in Postgres and Loki, and there is no Loki ruler. Prometheus therefore had no
+     * way to alert on a Stripe failure, a confirmation that never completed, or a job that
+     * stopped running. One counter beside the ones already exported closes that, and keeps
+     * the carried fields to a category — no identifiers, nothing a log could not already say.
+     */
+    private failures = new Map<string, number>();
     private dropped = { logs: 0, metrics: 0, traces: 0 };
     private started = now();
     private busy = false;
@@ -60,6 +80,12 @@ class Exporter {
                 ...(event.status === undefined ? [] : [{ key: 'http.response.status_code', value: { intValue: String(event.status) } }]),
                 ...(context ? [attr('request.id', context.requestId)] : []),
             ], ...(context ? { traceId: context.traceId, spanId: context.spanId } : {}) });
+    }
+
+    /** One failure of a kind worth waking someone for. */
+    failure(category: string): void {
+        if (!FAILURE_CLASSES.includes(category as never)) return;
+        this.failures.set(category, (this.failures.get(category) ?? 0) + 1);
     }
 
     completed(context: RequestContext, status: number, durationMs: number): void {
@@ -138,6 +164,11 @@ class Exporter {
             const deployment = [attr('brand', canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME).toLowerCase()),
                 attr('environment', environment)];
             metrics.push(sum('cheapestgo_api_server_errors', [{ ...point(this.serverErrors), attributes: deployment }]));
+            // Zero-initialised for every class, so `increase()` has a baseline on a quiet
+            // service and a rule does not go stale waiting for a first failure to exist.
+            metrics.push(sum('cheapestgo_operational_failures', FAILURE_CLASSES.map(category => ({
+                ...point(this.failures.get(category) ?? 0), attributes: [...deployment, attr('category', category)],
+            }))));
             metrics.push(sum('cheapestgo_provider_failures', evidence.map(e => ({ ...point(e.failures ?? 0),
                 attributes: [...deployment, attr('provider', e.provider)] }))));
             const metricData = [...metrics as RecordData[], { name: 'cheapestgo_supplier_evidence_seconds', gauge: {
@@ -162,9 +193,15 @@ export function configureMonitoring(): void {
     if (!process.env.TELEMETRY_ENDPOINT || exporter) return;
     try {
         exporter = new Exporter(new URL(process.env.TELEMETRY_ENDPOINT), process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring');
-        operationalEvents.subscribe(value => exporter?.log(value as SafeEvent, requestContext.getStore()));
+        operationalEvents.subscribe(value => {
+            const e = value as SafeEvent;
+            // A webhook we could not verify is a delivery that will be retried or lost.
+            if (e.name === 'webhook.invalid') exporter?.failure('webhook');
+            exporter?.log(e, requestContext.getStore());
+        });
         const workflows = startWorkflows(e => {
             if (e.outcome === 'failed') captureOperationalFailure(e.stage === 'payment' ? 'payment' : 'booking', e.stage, e.outcome, e.context);
+            if (e.outcome === 'failed') exporter?.failure(e.stage === 'payment' ? 'payment' : 'booking');
             exporter?.log({ level: e.outcome === 'failed' ? 'ERROR' : 'INFO', name: 'booking.workflow' }, e.context,
             [attr('workflow.stage', e.stage), attr('workflow.outcome', e.outcome)]);
         }, () => exporter?.dropLog());
@@ -176,6 +213,7 @@ export function configureMonitoring(): void {
             const e = value as SupplierEvent;
             if ((e.business === 'failed' || e.business === 'timeout') && (e.phase === 'attempt' || (e.status ?? 0) < 400)) {
                 captureOperationalFailure(e.provider === 'stripe' ? 'payment' : 'supplier', `${e.provider}.${e.operation}`, e.code ?? e.business);
+                exporter?.failure(e.provider === 'stripe' ? 'payment' : 'supplier');
             }
             exporter?.log({ level: e.business === 'failed' || e.business === 'timeout' ? 'WARN' : 'INFO',
                 name: `supplier.${e.phase}`, status: e.status }, requestContext.getStore(), [attr('provider', e.provider),
@@ -184,6 +222,7 @@ export function configureMonitoring(): void {
         });
         retryEvents.subscribe(value => {
             const e = value as {key:string; outcome:string; duration:number};
+            if (e.outcome === 'failed') exporter?.failure('job');
             exporter?.log({level:e.outcome==='failed' ? 'ERROR' : 'INFO', name:'queue.retry'}, requestContext.getStore(),
                 [attr('delivery.key', e.key), attr('job.outcome', e.outcome), {key:'duration.ms',value:{doubleValue:e.duration}}]);
         });
@@ -195,6 +234,9 @@ export function configureMonitoring(): void {
             if (context.scheduled && scheduled.has(context.route) && pending < 32) {
                 pending++;
                 const at = new Date(), ok = status >= 200 && status < 400 ? at : null;
+                // A scheduled route that answered with an error ran and failed. One that stops
+                // answering at all is caught by the staleness rule, which reads `last_success`.
+                if (!ok) exporter?.failure('job');
                 void workflows.sql`INSERT INTO monitoring_scheduled_jobs (endpoint,last_run,status,duration_ms,last_success)
                     VALUES (${context.route},${at},${status},${durationMs},${ok}) ON CONFLICT (endpoint) DO UPDATE SET
                     last_run=greatest(excluded.last_run,monitoring_scheduled_jobs.last_run),

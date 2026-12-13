@@ -1,0 +1,123 @@
+# Alerts and incidents
+
+What raises an alert, where it goes, and what is recorded about it. Covers #214, #215 and #216.
+
+## The shape of it
+
+```
+Prometheus  --rules-->  Alertmanager  --SMTP-->       ops@forhu.ai      (delivery)
+                              |
+                              +--webhook-->  POST /api/v2/internal/alerts  (record)
+                                                      |
+                                              monitoring_incidents
+                                              monitoring_incident_transitions
+
+GitHub Actions  --probe-->  cheapestgo.com / airanggo.com / staff sign-in   (#216)
+```
+
+Delivery and record are separate on purpose. The email leaves Alertmanager over SMTP and touches
+neither the booking API nor its database, because an alert about the API must not depend on the
+API being able to send it. The webhook is the durable record, and its endpoint answers `200` even
+while the database is unreachable so that a struggling database is not also absorbing Alertmanager
+retries.
+
+The uptime probe exists because everything in the first diagram runs on the production box. When
+that box dies, it dies too.
+
+## Changing a threshold
+
+Thresholds live in the rule files, which are bind-mounted. Changing one is an edit and a reload,
+not a deploy:
+
+```sh
+vi monitoring/rules/platform.yml
+docker compose -f monitoring/compose.yml kill -s SIGHUP prometheus
+```
+
+Recipients and SMTP settings are the same, in `monitoring/config/alertmanager.yml`:
+
+```sh
+vi monitoring/config/alertmanager.yml
+docker compose -f monitoring/compose.yml kill -s SIGHUP alertmanager
+```
+
+**If the Discord overlay is deployed, edit `alertmanager-discord.yml` as well.** Alertmanager has
+no include mechanism and the overlay replaces the base file wholesale, so the email half exists
+twice. `alertRouting.test.ts` fails if they drift — that test is the only thing standing between a
+one-file edit and alerts that silently stop.
+
+## What is configured where
+
+| Setting | Where | Secret? |
+|---|---|---|
+| Alert thresholds | `monitoring/rules/platform.yml` | no |
+| Recipients, SMTP host, grouping, inhibition | `monitoring/config/alertmanager.yml` | no |
+| SMTP password | Docker secret, `OPS_SMTP_SECRET_FILE` | yes |
+| Incident webhook credential | Docker secret, `OPS_CRON_SECRET_FILE` — the API's `CRON_SECRET` | yes |
+| Probe recipient | repo variable `UPTIME_ALERT_EMAIL` | no |
+| Probe sender | repo variable `UPTIME_ALERT_FROM` | no |
+| Probe delivery key | repo secret `UPTIME_RESEND_API_KEY` | yes |
+
+The probe's Resend key should be a **separate** key from the booking API's. They share a provider
+either way, which is a known gap: a Resend outage silences the probe. Closing it means a second
+provider, which is a cost decision rather than a code one.
+
+## The rules
+
+| Alert | Fires on | Severity |
+|---|---|---|
+| `ApiNotReporting` | no telemetry for 3 minutes | critical |
+| `ApiErrorRateHigh` | 5xx above 5% of requests over 5 minutes | critical |
+| `PaymentFailures` | 3 payment failures in 10 minutes | critical |
+| `BookingConfirmationFailures` | 2 confirmation failures in 10 minutes | critical |
+| `SupplierFailures` | 5 failures from one provider in 10 minutes | warning |
+| `DatabaseUnavailable` | the API cannot reach Postgres | critical |
+| `HostCpuHigh` / `HostMemoryHigh` | 85% / 90% sustained 15 minutes | warning |
+| `DiskSpaceLow` | 85% of any mount | critical |
+| `ScheduledJobFailures` | 3 failed runs or retries in 30 minutes | warning |
+| `WebhookDeliveriesRejected` | 5 rejected in 15 minutes | warning |
+| `TelemetryDropped` | the collector is refusing or the buffer is full | warning |
+
+A database outage inhibits everything it causes, and an API that is not reporting inhibits its own
+error rate. Without those, one cause arrives as five emails and the one that matters is lost.
+
+## Working an incident
+
+Open incidents are at `GET /api/v2/admin/monitoring/incidents/history?open=true`, and in the staff
+console. Acknowledging says a person has seen it; it does not clear the condition and does not stop
+alerting. Resolving by hand is for a condition Alertmanager cannot observe clearing.
+
+Both are recorded in `monitoring_incident_transitions` with who and when, and in
+`admin_audit_log` through the one audit writer. The same condition firing again reuses its incident
+row, increments `occurrences` and clears any stale acknowledgement — so the row answers "has this
+happened before, and what did we do last time".
+
+## Acceptance exercises (#217) — NOT YET RUN
+
+These require a staging environment, isolated databases, and deliberately breaking things. None of
+it has been executed; this is the script, not a result.
+
+| Exercise | Evidence to capture |
+|---|---|
+| TravelgateX timeout | `SupplierFailures` fires; search still answers its contract |
+| TravelgateX 200 with zero hotels | no alert; empty result handled |
+| Mystifly booking failure | incident traced to its originating request id |
+| Stripe success, confirmation failure | `BookingConfirmationFailures`; booking reaches `NEEDS_REVIEW` |
+| Resend delivery failure | email_logs row recorded `failed`, booking unaffected |
+| Internal HTTP 500 | `ApiErrorRateHigh` after the threshold |
+| Failed job and webhook redelivery | `ScheduledJobFailures`, `WebhookDeliveriesRejected` |
+| Database outage | `DatabaseUnavailable`; symptoms inhibited; transitions buffered then drained |
+| Monitoring outage | the uptime probe emails; Alertmanager does not |
+| Admin refund | appears in `admin_audit_log` |
+| Restricted staff access | denied at the API, not only hidden in the console |
+| Injected sensitive markers | absent from Loki, Tempo, Prometheus and the alert emails |
+
+Also required by #217 and not done: baseline and instrumented p95/p99 latency with the overhead
+stated, resource use, queue drops and disk growth, and a rehearsed deployment and rollback.
+
+## Rollback
+
+The rules and the Alertmanager config are files: revert them and send `SIGHUP`. The migration is
+additive and nothing reads the tables except the incident endpoints, so reverting the API without
+reverting the migration is safe. `monitoring/discord.yml` is unchanged in behaviour apart from
+keeping the `operator` network — removing that line disables the operations email and nothing else.

@@ -1,3 +1,9 @@
+# Business alerts delivered to Discord (#234).
+#
+# Routed by `alertname` in alertmanager-discord.yml, so these reach Discord regardless of their
+# labels. `severity` and `service` were added on 2026-12-13 so they also route through the
+# operations email path (#214) and so the incident recorder has a service to file them under —
+# a rule without them loads fine and then delivers nowhere outside Discord.
 groups:
   - name: cheapestgo-discord
     interval: 30s
@@ -7,6 +13,12 @@ groups:
           (sum by (brand, environment) (increase(cheapestgo_api_server_errors_total{brand=~"cheapestgo|airanggo",environment=~"production|staging"}[5m])) >= 5)
           unless on (environment) (max by (environment) (min_over_time(cheapestgo_database_available[5m])) == 0)
         for: 1m
+        labels: {severity: critical, service: api}
+        annotations:
+          summary: "{{ $value }} server errors in 5 minutes on {{ $labels.brand }}/{{ $labels.environment }}"
       - alert: CheapestGoSupplierFailures
         expr: sum by (brand, environment, provider) (increase(cheapestgo_provider_failures_total{brand=~"cheapestgo|airanggo",environment=~"production|staging",provider=~"travelgatex|etg|duffel|mystifly"}[5m])) >= 3
         for: 1m
+        labels: {severity: warning, service: suppliers}
+        annotations:
+          summary: "{{ $value }} failures from {{ $labels.provider }} in 5 minutes"

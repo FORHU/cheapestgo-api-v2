@@ -1,2 +1,81 @@
-route: {receiver: local}
-receivers: [{name: local}]
+# Operations alert routing (#214).
+#
+# Email goes straight from Alertmanager to the SMTP provider. It shares nothing with the booking
+# API — not its process, not its database, not its Resend account — because an alert about the
+# API must not depend on the API being able to send it. The one thing it still shares is this
+# host, which is why #216 exists.
+#
+# Deduplication is here, not in the rules. `group_by` collapses every firing of one alert for one
+# service into a single thread, `group_interval` holds new members of an existing group, and
+# `repeat_interval` decides how long a condition stays quiet while unresolved. A sustained outage
+# is therefore one email and then a reminder, rather than one per evaluation.
+#
+# **Alertmanager does not expand `${VAR}` in this file.** The values below are literals, edited
+# on the host — this file and ./rules are bind-mounted, so changing a recipient or a smarthost is
+# an edit and a reload, not a deploy:
+#
+#     vi monitoring/config/alertmanager.yml
+#     docker compose -f monitoring/compose.yml kill -s SIGHUP alertmanager
+#
+# The password is the exception: it is read from a Docker secret so it is never in the file, the
+# image, or a process listing.
+#
+# NOTE: `alertmanager-discord.yml` carries a copy of these receivers and routes. Alertmanager has
+# no include mechanism and the Discord overlay replaces this file wholesale, so the choice is
+# duplication or losing email whenever Discord is deployed. `alertRouting.test.ts` fails if the
+# two drift apart.
+
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: 'smtp.resend.com:587'
+  smtp_from: 'alerts@mail.cheapestgo.com'
+  smtp_auth_username: 'resend'
+  smtp_auth_password_file: /run/secrets/ops-smtp-password
+  smtp_require_tls: true
+
+route:
+  receiver: ops-email
+  group_by: [alertname, service, environment]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Critical pages sooner and repeats sooner. Everything else waits for the next cycle.
+    - receiver: ops-email-critical
+      matchers: ['severity="critical"']
+      group_wait: 10s
+      repeat_interval: 1h
+
+inhibit_rules:
+  # A database outage presents as failing payments, failing bookings and a high error rate.
+  # Five emails for one cause is how the one that matters gets lost.
+  - source_matchers: ['alertname="DatabaseUnavailable"']
+    target_matchers: ['severity=~"critical|warning"']
+    equal: [environment]
+  # Likewise, an API that is not reporting at all explains its own error rate.
+  - source_matchers: ['alertname="ApiNotReporting"']
+    target_matchers: ['service="api"']
+    equal: [environment]
+
+receivers:
+  # Email first in the list and first in the route: the record is a webhook to the API, and
+  # the API is a thing that can be down. Delivery never waits on it (#214, #215).
+  - name: ops-email
+    email_configs:
+      - to: 'ops@forhu.ai'
+        send_resolved: true
+    webhook_configs:
+      - url: http://api:4000/api/v2/internal/alerts
+        send_resolved: true
+        http_config:
+          authorization: {type: Bearer, credentials_file: /run/secrets/ops-cron-secret}
+        # One retry's worth. The endpoint answers 200 even while buffering, so a non-2xx
+        # means the API itself is unreachable — and retrying into a dead API for the length
+        # of an outage achieves nothing the email has not already done.
+        max_alerts: 100
+  - name: ops-email-critical
+    email_configs:
+      - to: 'ops@forhu.ai'
+        send_resolved: true
+        headers:
+          Subject: '[CRITICAL] {{ .CommonLabels.service }} — {{ .CommonAnnotations.summary }}'

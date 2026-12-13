@@ -1,5 +1,29 @@
+# Alert routing when the Discord overlay is deployed (#234 + #214).
+#
+# This file REPLACES config/alertmanager.yml — see monitoring/discord.yml. Alertmanager has no
+# include mechanism, so the email half below is a copy of the base config's. `alertRouting.test.ts`
+# fails if the two drift, because the failure mode is silent: deploy with Discord and the
+# operations email simply stops, with nothing to notice it.
+#
+# Discord is matched on `alertname`, so business alerts reach it regardless of severity. Email is
+# matched on `severity` and takes everything else. An alert can go to both; `continue: true` on
+# the Discord route is what allows that, and without it a Discord-matched alert would never be
+# emailed.
+
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: 'smtp.resend.com:587'
+  smtp_from: 'alerts@mail.cheapestgo.com'
+  smtp_auth_username: 'resend'
+  smtp_auth_password_file: /run/secrets/ops-smtp-password
+  smtp_require_tls: true
+
 route:
-  receiver: local
+  receiver: ops-email
+  group_by: [alertname, service, environment]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
   routes:
     - receiver: discord
       matchers: ['brand=~"cheapestgo|airanggo"', 'alertname=~"CheapestGoServerErrors|CheapestGoSupplierFailures"']
@@ -7,8 +31,44 @@ route:
       group_wait: 5s
       group_interval: 30s
       repeat_interval: 4h
+      # Carry on matching, so a business alert is both posted to Discord and emailed to
+      # operations. Without this the Discord route swallows it.
+      continue: true
+    - receiver: ops-email-critical
+      matchers: ['severity="critical"']
+      group_wait: 10s
+      repeat_interval: 1h
+
+inhibit_rules:
+  - source_matchers: ['alertname="DatabaseUnavailable"']
+    target_matchers: ['severity=~"critical|warning"']
+    equal: [environment]
+  - source_matchers: ['alertname="ApiNotReporting"']
+    target_matchers: ['service="api"']
+    equal: [environment]
+
 receivers:
-  - name: local
+  # Email first in the list and first in the route: the record is a webhook to the API, and
+  # the API is a thing that can be down. Delivery never waits on it (#214, #215).
+  - name: ops-email
+    email_configs:
+      - to: 'ops@forhu.ai'
+        send_resolved: true
+    webhook_configs:
+      - url: http://api:4000/api/v2/internal/alerts
+        send_resolved: true
+        http_config:
+          authorization: {type: Bearer, credentials_file: /run/secrets/ops-cron-secret}
+        # One retry's worth. The endpoint answers 200 even while buffering, so a non-2xx
+        # means the API itself is unreachable — and retrying into a dead API for the length
+        # of an outage achieves nothing the email has not already done.
+        max_alerts: 100
+  - name: ops-email-critical
+    email_configs:
+      - to: 'ops@forhu.ai'
+        send_resolved: true
+        headers:
+          Subject: '[CRITICAL] {{ .CommonLabels.service }} — {{ .CommonAnnotations.summary }}'
   - name: discord
     webhook_configs:
       - url: http://discord-receiver:8080/alerts
