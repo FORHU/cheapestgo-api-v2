@@ -257,8 +257,9 @@ export class LocalTelemetry {
         return {
             end,
             total: events.length,
+            pageSize: q.pageSize,
             limited: false,
-            rows: events.slice((q.page - 1) * 25, q.page * 25).map((e) => e.row),
+            rows: events.slice((q.page - 1) * q.pageSize, q.page * q.pageSize).map((e) => e.row),
         };
     }
 
@@ -344,11 +345,29 @@ export class LocalTelemetry {
     }
 
     overview(q: Filters, ready: boolean) {
-        const { end } = bounds(q);
+        const { start, end } = bounds(q);
         const snapshot = { ...q, end };
-        const requests = this.window(snapshot)
-            .map((e) => e.row)
-            .filter(isRequest);
+        const observations = this.window(snapshot).filter((e) => isRequest(e.row));
+        const requests = observations.map((e) => e.row);
+        const width = (end - start) / 12;
+        const since = this.coverageStart();
+        const timeline = Array.from({ length: 12 }, (_, i) => {
+            const from = start + i * width,
+                to = from + width;
+            return {
+                from,
+                to,
+                coverage: since > to || (since === to && i < 11) ? 'none' : since > from ? 'partial' : 'full',
+                succeeded: 0,
+                failed: 0,
+            };
+        });
+        for (const event of observations) {
+            const bucket = timeline[Math.min(11, Math.floor((event.at - start) / width))];
+            if (bucket.coverage === 'none') bucket.coverage = 'partial';
+            if (failed(event.row.status)) bucket.failed++;
+            else bucket.succeeded++;
+        }
         const failures = requests.filter((e) => failed(e.status)).length;
         const probe = requests.find((e) => e.endpoint === '/api/v2/health' || e.endpoint === '/api/v2/health/ready');
         return {
@@ -359,6 +378,7 @@ export class LocalTelemetry {
                 data: {
                     total: requests.length,
                     succeeded: requests.length - failures,
+                    timeline: q.service === 'all' || q.service === 'cheapestgo-api' ? timeline : undefined,
                     failed: failures,
                     errorRate: requests.length ? (100 * failures) / requests.length : null,
                     observed: requests[0]?.time ?? null,
