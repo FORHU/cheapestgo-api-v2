@@ -30,6 +30,8 @@ export interface AlertNotification {
     summary?:    string | null;
     description?: string | null;
     startsAt?:   string | null;
+    /** Who raised it. 'alertmanager' unless something else does the evaluating (see evaluate.ts). */
+    actor?:      string;
 }
 
 /**
@@ -105,7 +107,7 @@ async function write(alert: AlertNotification): Promise<void> {
                 select: { id: true },
             });
             await tx.monitoring_incident_transitions.create({
-                data: { incident_id: created.id, from_status: null, to_status: resolved ? 'resolved' : 'firing', actor: 'alertmanager' },
+                data: { incident_id: created.id, from_status: null, to_status: resolved ? 'resolved' : 'firing', actor: alert.actor ?? 'alertmanager' },
             });
             return;
         }
@@ -127,7 +129,7 @@ async function write(alert: AlertNotification): Promise<void> {
         });
         if (existing.status !== to) {
             await tx.monitoring_incident_transitions.create({
-                data: { incident_id: existing.id, from_status: existing.status, to_status: to, actor: 'alertmanager' },
+                data: { incident_id: existing.id, from_status: existing.status, to_status: to, actor: alert.actor ?? 'alertmanager' },
             });
         }
     });
