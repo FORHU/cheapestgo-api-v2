@@ -5,6 +5,13 @@ scratch=$(mktemp -d)
 export MONITOR_DATA="$scratch/data" MONITOR_KEYS="$scratch/keys"
 stores=(prometheus loki tempo grafana alertmanager)
 mkdir -p "$MONITOR_DATA"
+# Throwaway operations secrets. The compose file requires these variables so a production
+# stack cannot start without a real SMTP password or webhook credential (#214); a runner
+# only needs files that exist.
+mkdir -p "$scratch/secrets"
+printf 'runner-only' > "$scratch/secrets/smtp"
+printf 'runner-only' > "$scratch/secrets/cron"
+export OPS_SMTP_SECRET_FILE="$scratch/secrets/smtp" OPS_CRON_SECRET_FILE="$scratch/secrets/cron"
 python3 monitoring/provision.py "$MONITOR_KEYS"
 if python3 monitoring/persistent.py config >/dev/null 2>&1; then exit 1; fi
 for name in "${stores[@]}"; do

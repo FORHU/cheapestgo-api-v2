@@ -57,6 +57,10 @@ services:
       - ${MONITOR_KEYS}/tempo:/tls:ro
   alertmanager:
     <<: *common
+    # `operator` on top of the inherited `monitor`, because `monitor` is internal and an
+    # Alertmanager that cannot leave the host cannot send an email. This is the only
+    # egress it needs: SMTP straight to the provider, sharing nothing with the API (#214).
+    networks: [operator, monitor]
     image: prom/alertmanager:v0.28.1
     cpus: 0.25
     mem_limit: 96m
@@ -66,6 +70,7 @@ services:
       - ./config/alertmanager.yml:/etc/alertmanager/config.yml:ro
       - ./config/web-tls.yml:/etc/alertmanager/tls.yml:ro
       - ${MONITOR_KEYS}/alertmanager:/tls:ro
+    secrets: [ops-smtp-password, ops-cron-secret]
   monitoring-reader:
     <<: *common
     image: nginx:1.28.0-alpine
@@ -104,6 +109,12 @@ services:
       - ${MONITOR_KEYS}/grafana/datasources.yml:/etc/grafana/provisioning/datasources/api.yml:ro
       - ./config/dashboards.yml:/etc/grafana/provisioning/dashboards/api.yml:ro
       - ./dashboards:/etc/cheapestgo/dashboards:ro
+secrets:
+  # The SMTP password, never in the config file, the image, or a process listing.
+  ops-smtp-password: {file: "${OPS_SMTP_SECRET_FILE:?set OPS_SMTP_SECRET_FILE}"}
+  # The same CRON_SECRET the API already accepts on its internal routes.
+  ops-cron-secret: {file: "${OPS_CRON_SECRET_FILE:?set OPS_CRON_SECRET_FILE}"}
+
 networks:
   monitor: {internal: true}
   ingest: {internal: true}

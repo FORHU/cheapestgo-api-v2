@@ -3,6 +3,13 @@
 set -euo pipefail
 scratch=$(mktemp -d)
 export MONITOR_KEYS="$scratch/keys" TRACE_SAMPLE_PERCENT=100 API_BASE_URL=http://localhost:14000
+# Throwaway operations secrets. The compose file requires these variables so a production
+# stack cannot start without a real SMTP password or webhook credential (#214); a runner
+# only needs files that exist.
+mkdir -p "$scratch/secrets"
+printf 'runner-only' > "$scratch/secrets/smtp"
+printf 'runner-only' > "$scratch/secrets/cron"
+export OPS_SMTP_SECRET_FILE="$scratch/secrets/smtp" OPS_CRON_SECRET_FILE="$scratch/secrets/cron"
 python3 monitoring/provision.py "$MONITOR_KEYS"
 compose=(docker compose -f monitoring/compose.yml)
 app=(docker compose -f monitoring/test-app.yml)

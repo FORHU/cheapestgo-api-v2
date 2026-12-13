@@ -15,6 +15,12 @@ jobs:
           python3 -B -m unittest discover -s monitoring -p test_discord_incidents.py
           docker run --rm --entrypoint /bin/promtool -v "$PWD/monitoring:/cfg:ro" -w /cfg prom/prometheus:v3.5.0 test rules discord-rules-test.yml
           docker run --rm --entrypoint /bin/amtool -v "$PWD/monitoring/config:/cfg:ro" prom/alertmanager:v0.28.1 check-config /cfg/alertmanager-discord.yml
+          # The base config was never checked. A deployment without the Discord overlay uses
+          # it, so a syntax error there is an Alertmanager that refuses to start (#214).
+          docker run --rm --entrypoint /bin/amtool -v "$PWD/monitoring/config:/cfg:ro" prom/alertmanager:v0.28.1 check-config /cfg/alertmanager.yml
+          # promtool is the only thing that actually parses PromQL. A rule with a typo loads
+          # as valid YAML and then never fires.
+          docker run --rm --entrypoint /bin/promtool -v "$PWD/monitoring:/cfg:ro" -w /cfg prom/prometheus:v3.5.0 check rules rules/platform.yml rules/discord.yml
       - name: Build deployable API image
         run: docker build -t cg-monitor-test-api:local .
       - name: Bring up stack and verify production route

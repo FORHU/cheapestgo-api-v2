@@ -1,3 +1,9 @@
+# promtool rule tests for the Discord business alerts.
+#
+# `exp_labels` and `exp_annotations` are exact: promtool compares the whole set, so an omitted
+# annotation asserts the alert has none. The expectations below gained `service`, `severity` and
+# `summary` on 2026-12-13, when those labels were added to the rules so they also route through
+# the operations email and give the incident recorder something to file under (#214).
 rule_files: [rules/discord.yml]
 evaluation_interval: 30s
 tests:
@@ -17,17 +23,22 @@ tests:
       - eval_time: 5m
         alertname: CheapestGoServerErrors
         exp_alerts:
-          - exp_labels: {brand: cheapestgo, environment: production}
-          - exp_labels: {brand: airanggo, environment: production}
+          - exp_labels: {brand: cheapestgo, environment: production, service: api, severity: critical}
+            exp_annotations: {summary: "10 server errors in 5 minutes on cheapestgo/production"}
+          - exp_labels: {brand: airanggo, environment: production, service: api, severity: critical}
+            exp_annotations: {summary: "200 server errors in 5 minutes on airanggo/production"}
       - eval_time: 5m
         alertname: CheapestGoSupplierFailures
         exp_alerts:
-          - exp_labels: {brand: cheapestgo, environment: production, provider: duffel}
-          - exp_labels: {brand: airanggo, environment: production, provider: duffel}
+          - exp_labels: {brand: cheapestgo, environment: production, provider: duffel, service: suppliers, severity: warning}
+            exp_annotations: {summary: "5 failures from duffel in 5 minutes"}
+          - exp_labels: {brand: airanggo, environment: production, provider: duffel, service: suppliers, severity: warning}
+            exp_annotations: {summary: "5 failures from duffel in 5 minutes"}
       - eval_time: 13m
         alertname: CheapestGoServerErrors
         exp_alerts:
-          - exp_labels: {brand: airanggo, environment: production}
+          - exp_labels: {brand: airanggo, environment: production, service: api, severity: critical}
+            exp_annotations: {summary: "200 server errors in 5 minutes on airanggo/production"}
       - eval_time: 13m
         alertname: CheapestGoSupplierFailures
         exp_alerts: []
@@ -40,6 +51,8 @@ tests:
       - series: 'cheapestgo_api_server_errors_total{brand="airanggo",environment="production"}'
         values: '0+5x5'
     alert_rule_test:
+      # Suppressed while the database is down: a database outage presents as server errors, and
+      # the rule exists to report the cause rather than the symptom.
       - eval_time: 3m
         alertname: CheapestGoServerErrors
         exp_alerts: []
