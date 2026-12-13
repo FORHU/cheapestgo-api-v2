@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 
-export type Provider = 'travelgatex' | 'etg' | 'duffel' | 'mystifly' | 'stripe' | 'resend' | 'smtp' | 'mapbox';
+export type Provider = 'travelgatex' | 'etg' | 'duffel' | 'mystifly' | 'stripe' | 'smtp' | 'mapbox';
 export type Operation = 'search' | 'lookup' | 'book' | 'cancel' | 'quote' | 'send' | 'payment' | 'session' | 'canary' | 'download' | 'gateway' | 'other';
 type Business = 'unknown' | 'success' | 'failed' | 'zero' | 'partial' | 'pending' | 'timeout' | 'cache_hit';
 export interface SupplierEvent {
@@ -43,7 +43,7 @@ function classify(provider: Provider, op: Operation, body: any): { business: Bus
     const hotel: any = Object.values(body.data?.hotelX ?? {})[0];
     const errors = hotel?.errors ?? body.errors;
     const warnings = Array.isArray(hotel?.warnings) ? hotel.warnings : [];
-    const code = errors?.[0]?.code ?? body.error?.code ?? body.ErrorCode ?? (provider === 'resend' ? body.name : undefined) ?? (typeof body.error === 'string' ? body.error : undefined);
+    const code = errors?.[0]?.code ?? body.error?.code ?? body.ErrorCode ?? (typeof body.error === 'string' ? body.error : undefined);
     const failed = !!(errors?.length || body.error || body.Success === false || body.status === 'error');
     const items = hotel?.options ?? body.data?.hotels ?? body.data?.offers ?? body.features ?? (Array.isArray(body.data) ? body.data : undefined);
     if ((op === 'search' || op === 'canary') && Array.isArray(items) && items.length && (failed || warnings.length)) return { business: 'partial', code };
@@ -55,7 +55,7 @@ function classify(provider: Provider, op: Operation, body: any): { business: Bus
         hotel.booking.status === 'OK' ? 'success' : ['RQ', 'PENDING'].includes(hotel.booking.status) ? 'pending' : 'failed' };
     if (op === 'search' || op === 'canary') return { business: Array.isArray(items) ? (items.length ? 'success' : 'zero') : 'unknown' };
     const confirmed = provider === 'stripe' ? !!body.object : provider === 'mystifly' ? body.Success === true :
-        provider === 'resend' ? !!(body.id || body.data) : !!(body.data || body.features || hotel);
+        !!(body.data || body.features || hotel);
     return { business: confirmed ? 'success' : 'unknown' };
 }
 export function observePayload(res: Response, body: unknown) {
@@ -87,7 +87,7 @@ export async function supplierJson(res: Response): Promise<any> {
     }
 }
 
-const providers: Provider[] = ['travelgatex','etg','duffel','mystifly','stripe','resend','smtp','mapbox'];
+const providers: Provider[] = ['travelgatex','etg','duffel','mystifly','stripe','smtp','mapbox'];
 const history = new Map<Provider, { success?: number; failure?: number; failures?: number }>();
 supplierEvents.subscribe(value => {
     const event = value as SupplierEvent;

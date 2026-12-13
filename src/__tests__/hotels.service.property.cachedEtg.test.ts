@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  *
  * So this file mocks the row and the network, and leaves the function under test alone.
  */
-vi.mock('@/config', () => ({ config: { RESEND_API_KEY: '', SITE_URL: 'https://cheapestgo.com' } }));
+vi.mock('@/config', () => ({ config: { SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 vi.mock('@/lib/hotels/search', () => ({ runTgxSearch: vi.fn() }));
 vi.mock('@/lib/hotels/travelgatex', () => ({
   quoteTgx: vi.fn(), bookTgx: vi.fn(), cancelTgx: vi.fn(), fetchAmenitiesByDestination: vi.fn(),

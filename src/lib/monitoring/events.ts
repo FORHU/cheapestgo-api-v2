@@ -31,6 +31,9 @@ export const providers = [
     'duffel',
     'mystifly',
     'stripe',
+    // 'resend' stays in this list after #266 removed the transport: it is the whitelist for
+    // provider labels on *stored* telemetry, so dropping it would hide the history rather than
+    // the provider. Nothing emits it any more — Provider in suppliers.ts no longer has it.
     'resend',
     'smtp',
     'mapbox',

@@ -1,7 +1,7 @@
 // src/__tests__/hotels.service.mockProvider.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@/config', () => ({ config: { HOTEL_PROVIDER: 'mock', RESEND_API_KEY: '', SITE_URL: 'https://cheapestgo.com' } }));
+vi.mock('@/config', () => ({ config: { HOTEL_PROVIDER: 'mock', SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 vi.mock('@/lib/hotels/search', () => ({ runTgxSearch: vi.fn() }));
 vi.mock('@/lib/hotels/travelgatex', () => ({ quoteTgx: vi.fn(), bookTgx: vi.fn(), cancelTgx: vi.fn() }));
 vi.mock('@/lib/hotels/etgContent', () => ({ ensureEtgContent: vi.fn() }));

@@ -65,7 +65,7 @@ router.post('/google/native', authRateLimit, controller.googleNative);
  * POST /api/auth/request-reset
  *
  * Initiates a password reset flow. Creates a 1-hour token in password_reset_tokens
- * and sends an email via Resend. Always returns 200 to prevent email enumeration.
+ * and sends an email through the configured transport. Always returns 200 to prevent email enumeration.
  */
 router.post('/request-reset', authRateLimit, async (req: Request, res: Response, next: NextFunction) => {
     try {

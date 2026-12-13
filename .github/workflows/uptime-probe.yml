@@ -9,9 +9,15 @@
 # state between runs. A cron workflow has no memory of its last run, and emailing every five
 # minutes for the length of an outage is how people start filtering the alerts out.
 #
-# Known limitation, stated rather than hidden: delivery uses the same Resend account the booking
-# API sends customer mail from. A Resend outage therefore silences this too. A separate provider
-# would close that, and is a cost decision rather than a code one.
+# Delivery is AWS SES SMTP, as of #266 — the same provider the booking API uses, with its own
+# credential. Stated rather than hidden: that is still a shared dependency, so an SES outage
+# silences this probe as well as the mail it is watching over. It is a weaker coupling than it
+# sounds, because the thing this probe reports on is the *host* being unreachable, and SES does
+# not run on that host. Closing it properly means a second provider, which is a cost decision
+# rather than a code one.
+#
+# Its credentials are deliberately separate SES SMTP credentials from the API's, so revoking
+# one does not silence the other.
 
 name: Uptime probe
 on:
@@ -61,28 +67,51 @@ jobs:
 
       - name: Raise or clear the outage, and email on the transition
         env:
-          GH_TOKEN:      ${{ github.token }}
-          RESEND_API_KEY: ${{ secrets.UPTIME_RESEND_API_KEY }}
-          ALERT_TO:      ${{ vars.UPTIME_ALERT_EMAIL }}
-          ALERT_FROM:    ${{ vars.UPTIME_ALERT_FROM }}
-          DOWN:          ${{ steps.probe.outputs.down }}
-          DETAIL:        ${{ steps.probe.outputs.detail }}
+          GH_TOKEN:   ${{ github.token }}
+          SMTP_HOST:  ${{ vars.UPTIME_SMTP_HOST }}
+          SMTP_USER:  ${{ secrets.UPTIME_SMTP_USER }}
+          SMTP_PASS:  ${{ secrets.UPTIME_SMTP_PASS }}
+          ALERT_TO:   ${{ vars.UPTIME_ALERT_EMAIL }}
+          ALERT_FROM: ${{ vars.UPTIME_ALERT_FROM }}
+          DOWN:       ${{ steps.probe.outputs.down }}
+          DETAIL:     ${{ steps.probe.outputs.detail }}
         run: |
           set -euo pipefail
           TITLE="Uptime probe: production is unreachable"
 
           send() {   # send <subject> <body>
-            if [ -z "${RESEND_API_KEY:-}" ] || [ -z "${ALERT_TO:-}" ]; then
-              echo "::warning::UPTIME_RESEND_API_KEY or UPTIME_ALERT_EMAIL is unset — no email sent"
+            if [ -z "${SMTP_USER:-}" ] || [ -z "${SMTP_PASS:-}" ] || [ -z "${ALERT_TO:-}" ]; then
+              echo "::warning::UPTIME_SMTP_USER, UPTIME_SMTP_PASS or UPTIME_ALERT_EMAIL is unset — no email sent"
               return 0
             fi
-            curl -sS -X POST https://api.resend.com/emails \
-              -H "Authorization: Bearer ${RESEND_API_KEY}" \
-              -H 'Content-Type: application/json' \
-              --data "$(jq -n --arg f "${ALERT_FROM:-alerts@mail.cheapestgo.com}" --arg t "$ALERT_TO" \
-                             --arg s "$1" --arg b "$2" \
-                             '{from:$f, to:[$t], subject:$s, text:$b}')" \
-              -o /dev/null -w 'resend %{http_code}\n'
+            host="${SMTP_HOST:-email-smtp.ap-southeast-1.amazonaws.com}"
+            from="${ALERT_FROM:-alerts@mail.cheapestgo.com}"
+
+            # Strip CR and LF from the subject before it becomes a header. $1 is built in this
+            # workflow and not from a request, so this is belt-and-braces rather than a live hole
+            # — but a newline reaching a header line is header injection whatever produced it.
+            subject="$(printf '%s' "$1" | tr -d '\r\n')"
+
+            # RFC 5322, not JSON: SMTP takes a message, not a payload. Date is supplied so the
+            # mail sorts correctly in a client; SES fills in Message-ID itself.
+            {
+              printf 'From: %s\n' "$from"
+              printf 'To: %s\n' "$ALERT_TO"
+              printf 'Subject: %s\n' "$subject"
+              printf 'Date: %s\n' "$(date -R)"
+              printf 'Content-Type: text/plain; charset=utf-8\n'
+              printf '\n'
+              printf '%s\n' "$2"
+            } > /tmp/uptime-mail.txt
+
+            # 465 / smtps, so TLS is up before AUTH rather than negotiated into. --ssl-reqd makes
+            # a server that will not do TLS an error instead of a plaintext send of credentials.
+            curl -sS --url "smtps://${host}:465" --ssl-reqd \
+              --mail-from "$from" --mail-rcpt "$ALERT_TO" \
+              --user "${SMTP_USER}:${SMTP_PASS}" \
+              --upload-file /tmp/uptime-mail.txt \
+              -o /dev/null -w 'ses-smtp %{http_code} %{exitcode}\n'
+            rm -f /tmp/uptime-mail.txt
           }
 
           # The open issue is the state. No issue and a failure means the outage just started;
