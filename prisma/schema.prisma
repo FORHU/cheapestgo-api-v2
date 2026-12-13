@@ -1519,3 +1519,47 @@ model golf_course_extras {
 
   @@id([course_id, code])
 }
+
+/// Durable incident record fed by Alertmanager webhooks (#215). The email alert does not
+/// depend on this table; this is the record, not the delivery.
+model monitoring_incidents {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fingerprint      String    @unique
+  alertname        String
+  service          String
+  environment      String?
+  severity         String
+  status           String    @default("firing")
+  summary          String?
+  description      String?
+  first_seen       DateTime  @default(now()) @db.Timestamptz(6)
+  last_seen        DateTime  @default(now()) @db.Timestamptz(6)
+  occurrences      Int       @default(1)
+  acknowledged_by  String?
+  acknowledged_at  DateTime? @db.Timestamptz(6)
+  resolution_notes String?
+  resolved_at      DateTime? @db.Timestamptz(6)
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime  @default(now()) @db.Timestamptz(6)
+
+  monitoring_incident_transitions monitoring_incident_transitions[]
+
+  @@index([status, last_seen(sort: Desc)], map: "monitoring_incidents_open_idx")
+  @@index([service, last_seen(sort: Desc)], map: "monitoring_incidents_service_idx")
+}
+
+model monitoring_incident_transitions {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  incident_id String   @db.Uuid
+  at          DateTime @default(now()) @db.Timestamptz(6)
+  from_status String?
+  to_status   String
+  /// 'alertmanager' for an automatic transition, otherwise the staff email. Not a relation:
+  /// the history has to outlive the account that made it.
+  actor       String
+  note        String?
+
+  monitoring_incidents monitoring_incidents @relation(fields: [incident_id], references: [id], onDelete: Cascade)
+
+  @@index([incident_id, at(sort: Desc)], map: "monitoring_incident_transitions_incident_idx")
+}

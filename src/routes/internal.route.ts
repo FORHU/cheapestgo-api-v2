@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { recordAlert } from '@/lib/monitoring/incidents';
 import { scheduledRequest, queueRetry } from '@/lib/monitoring/schedule';
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { logAdminAction } from '@/lib/admin/audit';
@@ -474,6 +476,59 @@ function requireCronOrInternal(req: Request, res: Response, next: NextFunction) 
     }
     return res.status(401).json({ error: 'Unauthorized' });
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/v2/internal/alerts — Alertmanager's webhook (#215)
+//
+// The durable record of an alert, not its delivery. Alertmanager has already emailed by the
+// time this is called, and keeps its own state, so this endpoint failing costs the history
+// rather than the notification — which is why it answers 200 even when the database is down
+// and the transition has only been buffered. A non-2xx would make Alertmanager retry the
+// same batch for as long as the outage lasts, which is the one thing a database in trouble
+// does not need.
+// Auth: Bearer <CRON_SECRET> or <FUNCTIONS_SECRET>
+// ─────────────────────────────────────────────────────────────────────────────
+
+const alertBatch = z.object({
+    alerts: z.array(z.object({
+        fingerprint: z.string().min(1).max(128),
+        status:      z.enum(['firing', 'resolved']),
+        startsAt:    z.string().max(64).optional(),
+        labels:      z.object({
+            alertname:   z.string().min(1).max(120),
+            service:     z.string().max(60).optional(),
+            severity:    z.string().max(20).optional(),
+            environment: z.string().max(40).optional(),
+        }).passthrough(),
+        annotations: z.object({
+            summary:     z.string().max(500).optional(),
+            description: z.string().max(2000).optional(),
+        }).passthrough().optional(),
+    })).max(100),
+});
+
+internalRouter.post('/alerts', requireCronOrInternal, async (req: Request, res: Response) => {
+    const parsed = alertBatch.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'VALIDATION_ERROR' });
+
+    let written = 0, buffered = 0;
+    for (const a of parsed.data.alerts) {
+        const outcome = await recordAlert({
+            fingerprint: a.fingerprint,
+            status:      a.status,
+            alertname:   a.labels.alertname,
+            // A rule without these is a bug in the rule, not a reason to drop the incident.
+            service:     a.labels.service  ?? 'unknown',
+            severity:    a.labels.severity ?? 'warning',
+            environment: a.labels.environment ?? null,
+            summary:     a.annotations?.summary ?? null,
+            description: a.annotations?.description ?? null,
+            startsAt:    a.startsAt ?? null,
+        });
+        if (outcome === 'written') written++; else buffered++;
+    }
+    return res.json({ ok: true, written, buffered });
+});
 
 internalRouter.post('/auto-recover', requireCronOrInternal, async (_req: Request, res: Response) => {
     try {

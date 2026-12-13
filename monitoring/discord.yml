@@ -2,7 +2,7 @@ services:
   alertmanager:
     volumes:
       - ./config/alertmanager-discord.yml:/etc/alertmanager/config.yml:ro
-    networks: [monitor, discord-internal]
+    networks: [operator, monitor, discord-internal]
   discord-receiver:
     image: python:3.13-alpine
     command: [python, -B, -u, /app/discord_incidents.py, receive]

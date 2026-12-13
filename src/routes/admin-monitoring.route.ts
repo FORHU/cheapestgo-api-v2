@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { logAdminAction } from '@/lib/admin/audit';
 import { Router } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
@@ -102,4 +104,87 @@ view('/jobs', diagnostic, async (q) => {
         end: events?.end ?? bounds(q).end,
     };
 });
+// ─── Durable incidents (#215) ────────────────────────────────────────────────
+//
+// `view('/incidents', …)` above asks Alertmanager what is firing now. These read and write
+// the record that outlives it: whether this has happened before, who looked at it, and what
+// they did. Acknowledging and resolving go through `logAdminAction`, the one audit writer
+// (#118), rather than a second trail beside it.
+
+const uuid = z.string().uuid();
+const note = z.object({ note: z.string().trim().max(2000).optional() });
+
+router.get('/incidents/history', requirePermission('monitoring.incidents.manage'), async (req, res) => {
+    const open = String(req.query.open ?? '') === 'true';
+    const rows = await prisma.monitoring_incidents.findMany({
+        where:   open ? { status: { not: 'resolved' } } : {},
+        orderBy: { last_seen: 'desc' },
+        take:    100,
+        include: { monitoring_incident_transitions: { orderBy: { at: 'desc' }, take: 20 } },
+    });
+    return res.json({ total: rows.length, rows });
+});
+
+/** Acknowledged means a person has seen it. It does not clear, and it does not stop alerting. */
+router.post('/incidents/:id/acknowledge', requirePermission('monitoring.incidents.manage'), async (req, res) => {
+    const id = uuid.safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: 'VALIDATION_ERROR' });
+    const parsed = note.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: 'VALIDATION_ERROR' });
+
+    const actor = req.user?.email ?? req.user?.sub ?? 'unknown';
+    const updated = await transition(id.data, 'acknowledged', actor, parsed.data.note, {
+        acknowledged_by: actor, acknowledged_at: new Date(),
+    });
+    if (!updated) return res.status(404).json({ error: 'NOT_FOUND' });
+
+    await logAdminAction({
+        action: 'monitoring.incident.acknowledged', adminId: req.user?.sub, adminEmail: req.user?.email,
+        actorRole: req.user?.role, targetId: id.data, reason: parsed.data.note,
+        details: { alertname: updated.alertname, service: updated.service },
+    });
+    return res.json(updated);
+});
+
+/** Resolved by hand. Alertmanager resolves on its own when the condition clears. */
+router.post('/incidents/:id/resolve', requirePermission('monitoring.incidents.manage'), async (req, res) => {
+    const id = uuid.safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: 'VALIDATION_ERROR' });
+    const parsed = note.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: 'VALIDATION_ERROR' });
+
+    const actor = req.user?.email ?? req.user?.sub ?? 'unknown';
+    const updated = await transition(id.data, 'resolved', actor, parsed.data.note, {
+        resolution_notes: parsed.data.note ?? null, resolved_at: new Date(),
+    });
+    if (!updated) return res.status(404).json({ error: 'NOT_FOUND' });
+
+    await logAdminAction({
+        action: 'monitoring.incident.resolved', adminId: req.user?.sub, adminEmail: req.user?.email,
+        actorRole: req.user?.role, targetId: id.data, reason: parsed.data.note,
+        details: { alertname: updated.alertname, service: updated.service },
+    });
+    return res.json(updated);
+});
+
+/** The status change and its history row, together or not at all. */
+async function transition(id: string, to: string, actor: string, noteText: string | undefined, patch: Prisma.monitoring_incidentsUpdateInput) {
+    try {
+        return await prisma.$transaction(async (tx) => {
+            const current = await tx.monitoring_incidents.findUnique({ where: { id }, select: { status: true } });
+            if (!current) return null;
+            const updated = await tx.monitoring_incidents.update({
+                where: { id }, data: { ...patch, status: to, updated_at: new Date() },
+            });
+            await tx.monitoring_incident_transitions.create({
+                data: { incident_id: id, from_status: current.status, to_status: to, actor, note: noteText ?? null },
+            });
+            return updated;
+        });
+    } catch (err: any) {
+        console.error(`[incidents] could not move ${id} to ${to}:`, err?.message);
+        throw err;
+    }
+}
+
 export default router;

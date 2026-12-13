@@ -1,0 +1,110 @@
+# The outage that takes the monitoring down with the application (#216).
+#
+# Grafana, Prometheus and Alertmanager all run on the production box. When that box dies they die
+# with it, and the alert about the outage is never sent by the thing the outage just killed. This
+# runs on GitHub's infrastructure instead and shares nothing with it: not the host, not the
+# network, not the database.
+#
+# It emails on transition only — a failure, then a recovery — using an open GitHub issue as the
+# state between runs. A cron workflow has no memory of its last run, and emailing every five
+# minutes for the length of an outage is how people start filtering the alerts out.
+#
+# Known limitation, stated rather than hidden: delivery uses the same Resend account the booking
+# API sends customer mail from. A Resend outage therefore silences this too. A separate provider
+# would close that, and is a cost decision rather than a code one.
+
+name: Uptime probe
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+
+concurrency:
+  group: uptime-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe the public API and the staff sign-in
+        id: probe
+        run: |
+          set +e
+          failures=""
+          # Both storefronts' API, and the staff sign-in — the path a person needs to be able to
+          # reach to do anything about an incident.
+          for url in \
+            "https://cheapestgo.com/api/v2/health" \
+            "https://airanggo.com/api/v2/health" \
+            "https://staff.cheapestgo.com/login"
+          do
+            # Two attempts before calling it down: one timeout is the internet, not an outage.
+            ok=""
+            for attempt in 1 2; do
+              code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' -A 'cheapestgo-uptime-probe' "$url" || echo 000)
+              if [ "$code" = "200" ]; then ok=yes; break; fi
+              sleep 5
+            done
+            if [ -z "$ok" ]; then failures="${failures}${url} (last status ${code})%0A"; fi
+          done
+          if [ -n "$failures" ]; then
+            echo "down=true" >> "$GITHUB_OUTPUT"
+            echo "detail=${failures}" >> "$GITHUB_OUTPUT"
+          else
+            echo "down=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Raise or clear the outage, and email on the transition
+        env:
+          GH_TOKEN:      ${{ github.token }}
+          RESEND_API_KEY: ${{ secrets.UPTIME_RESEND_API_KEY }}
+          ALERT_TO:      ${{ vars.UPTIME_ALERT_EMAIL }}
+          ALERT_FROM:    ${{ vars.UPTIME_ALERT_FROM }}
+          DOWN:          ${{ steps.probe.outputs.down }}
+          DETAIL:        ${{ steps.probe.outputs.detail }}
+        run: |
+          set -euo pipefail
+          TITLE="Uptime probe: production is unreachable"
+
+          send() {   # send <subject> <body>
+            if [ -z "${RESEND_API_KEY:-}" ] || [ -z "${ALERT_TO:-}" ]; then
+              echo "::warning::UPTIME_RESEND_API_KEY or UPTIME_ALERT_EMAIL is unset — no email sent"
+              return 0
+            fi
+            curl -sS -X POST https://api.resend.com/emails \
+              -H "Authorization: Bearer ${RESEND_API_KEY}" \
+              -H 'Content-Type: application/json' \
+              --data "$(jq -n --arg f "${ALERT_FROM:-alerts@mail.cheapestgo.com}" --arg t "$ALERT_TO" \
+                             --arg s "$1" --arg b "$2" \
+                             '{from:$f, to:[$t], subject:$s, text:$b}')" \
+              -o /dev/null -w 'resend %{http_code}\n'
+          }
+
+          # The open issue is the state. No issue and a failure means the outage just started;
+          # an issue and a success means it just ended. Anything else is a repeat and stays quiet.
+          existing=$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+
+          if [ "$DOWN" = "true" ]; then
+            if [ -z "$existing" ]; then
+              body=$(printf 'The uptime probe could not reach:\n\n%s\n\nRun: %s/%s/actions/runs/%s' \
+                     "$(printf '%b' "${DETAIL//%0A/\\n}")" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+              gh issue create --title "$TITLE" --body "$body" --label bug >/dev/null
+              send "[DOWN] CheapestGo production is unreachable" "$body"
+              echo "outage opened"
+            else
+              echo "outage #$existing already open — staying quiet"
+            fi
+          else
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "The probe reached every endpoint again." >/dev/null
+              send "[RECOVERED] CheapestGo production is reachable" "Every probed endpoint answered 200 again."
+              echo "outage #$existing closed"
+            else
+              echo "all endpoints healthy"
+            fi
+          fi
