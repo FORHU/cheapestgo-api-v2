@@ -1,4 +1,5 @@
 import { scheduledRequest } from '@/lib/monitoring/schedule';
+import { evaluateAlerts } from '@/lib/monitoring/evaluate';
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Cron endpoints — all require Bearer <CRON_SECRET> authorization.
@@ -1789,6 +1790,27 @@ router.get('/golf-booking-sweep', async (_req: Request, res: Response, next: Nex
     try {
         const { GolfBookingsService } = await import('@/services/golfBookings.service');
         res.json({ success: true, ...(await new GolfBookingsService().sweep()) });
+    } catch (err) { next(err); }
+});
+
+/**
+ * Alert thresholds, evaluated against Postgres (every 5 minutes).
+ *
+ * Prometheus would do this, and the rules for it are written — but the stack is not deployed and
+ * the metrics it would read are only emitted when TELEMETRY_ENDPOINT is set, which in production
+ * it is not. These checks read the booking tables instead, which the money paths write whatever
+ * monitoring is running. See src/lib/monitoring/evaluate.ts for what it does not cover.
+ *
+ * Safe to run by hand: it writes incidents and emails transitions, and emails nothing when the
+ * condition it found was already firing.
+ */
+router.get('/evaluate-alerts', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+        const result = await evaluateAlerts();
+        if (result.firing.length || result.errored.length) {
+            console.warn('[cron/evaluate-alerts]', JSON.stringify(result));
+        }
+        res.json({ success: true, ...result });
     } catch (err) { next(err); }
 });
 

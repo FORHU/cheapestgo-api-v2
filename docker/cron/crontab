@@ -24,6 +24,11 @@
 # CG-EK8YNF sat confirmed-and-unpaid for six days and was eleven hours from losing both the money
 # and the free-cancellation window when a person found it by hand.
 */10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/hotel-booking-sweep            -H @/run/cron-auth -o /dev/null
+# Alert thresholds against Postgres, standing in for Prometheus while the monitoring stack has
+# nowhere to run (see docs/runbooks/monitoring-host.md). Emails ops on a firing or resolved
+# transition only, never on a repeat. Delete this line when Prometheus and Alertmanager land:
+# two evaluators raising one condition is two incidents and two emails for one fault.
+*/5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/evaluate-alerts               -H @/run/cron-auth -o /dev/null
 */15 * * * * curl -sf -X POST $APP_URL/api/v2/internal/retry-emails               -H @/run/cron-auth -o /dev/null
 */30 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/refresh-popular-flights        -H @/run/cron-auth -o /dev/null
 

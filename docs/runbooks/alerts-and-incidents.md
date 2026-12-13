@@ -24,6 +24,56 @@ retries.
 The uptime probe exists because everything in the first diagram runs on the production box. When
 that box dies, it dies too.
 
+## What is actually running (2026-12-13)
+
+**Prometheus, Alertmanager and the collector are not deployed.** The production box has 3,835 MiB
+and no swap with the booking path on it (see [monitoring-host.md](./monitoring-host.md)), and the
+rules below read metrics the API only emits when `TELEMETRY_ENDPOINT` is set, which in production
+it is not. The diagram above is the design, not the state.
+
+Two things do run:
+
+```
+GitHub Actions  --probe-->  cheapestgo.com / airanggo.com / staff sign-in   (#216)
+
+cron sidecar  --*/5-->  GET /api/v2/cron/evaluate-alerts
+                               |  reads the booking tables
+                               +--SMTP-->  ops@forhu.ai           (delivery)
+                               +-------->  monitoring_incidents   (record)
+```
+
+`src/lib/monitoring/evaluate.ts` evaluates six thresholds against Postgres in place of Prometheus.
+It reads the tables the money paths write unconditionally — `supplier_booking_attempts`,
+`hotel_bookings`, `hotel_booking_payments`, `email_logs` — so it needs no collector, no exporter
+and no new host.
+
+| Alert | Condition | Severity |
+|---|---|---|
+| `SupplierAttemptUnresolved` | an attempt opened >15m ago and never closed | critical |
+| `HotelBookingsNeedReview`   | a booking held at NEEDS_REVIEW or SUPPLIER_BOOKING >30m | critical |
+| `PaymentCaptureFailures`    | 2+ failed hotel payments in 30m | critical |
+| `SupplierBookingFailures`   | 3+ failed supplier calls in 15m | warning |
+| `HotelBookingFailures`      | 3+ bookings at FAILED or REFUND_FAILED in 30m | warning |
+| `EmailDeliveryFailures`     | 5+ failed sends in 30m | warning |
+
+The incidents it raises are fingerprinted `db:<environment>:<alertname>`, so they land in the same
+`monitoring_incidents` table and the same admin views as Alertmanager's, and the acknowledge and
+resolve endpoints work on them unchanged.
+
+It emails on a transition only: the first firing, a re-fire after acknowledgement or resolution,
+and the clear. A condition already firing is written — `last_seen` and `occurrences` are how you
+tell a blip from the fourth time this week — and not sent.
+
+**What it cannot do.** It runs inside the API, so it cannot tell you the API is down; that is the
+off-host probe's job and the reason the probe is a workflow rather than a cron route. It sees
+nothing of host CPU, memory, disk or dropped telemetry — those need Prometheus. Its thresholds are
+constants in a compiled image, so changing one is a deploy, not the SIGHUP below. And a check whose
+own query fails is reported in the response and leaves the incident alone, rather than counting
+zero and resolving something that never cleared.
+
+**When the stack lands, delete it** — the route, the module and its crontab line. Two evaluators
+raising one condition under two fingerprints is two incidents and two emails for one fault.
+
 ## Changing a threshold
 
 Thresholds live in the rule files, which are bind-mounted. Changing one is an edit and a reload,
@@ -54,6 +104,8 @@ one-file edit and alerts that silently stop.
 | Recipients, SMTP host, grouping, inhibition | `monitoring/config/alertmanager.yml` | no |
 | SMTP password | Docker secret, `OPS_SMTP_SECRET_FILE` | yes |
 | Incident webhook credential | Docker secret, `OPS_CRON_SECRET_FILE` — the API's `CRON_SECRET` | yes |
+| Database evaluator thresholds | `src/lib/monitoring/evaluate.ts` — a deploy, not a reload | no |
+| Database evaluator recipient | `OPS_ALERT_EMAIL`, default `ops@forhu.ai` | no |
 | Probe recipient | repo variable `UPTIME_ALERT_EMAIL` | no |
 | Probe sender | repo variable `UPTIME_ALERT_FROM` | no |
 | Probe delivery key | repo secret `UPTIME_RESEND_API_KEY` | yes |

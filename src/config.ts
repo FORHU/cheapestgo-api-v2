@@ -31,6 +31,10 @@ const schema = z.object({
     ONDA_SECRET_KEY: z.string().optional(),
     RESEND_API_KEY: z.string().optional(),
     CRON_SECRET: z.string().optional(),
+    // Where the database alert evaluator sends firing and resolved notices. Alertmanager has the
+    // same recipient hardcoded in monitoring/config/alertmanager.yml, where it is edited on the
+    // host rather than deployed; keep the two in step by hand.
+    OPS_ALERT_EMAIL: z.string().email().default('ops@forhu.ai'),
     FUNCTIONS_SECRET: z.string().optional(),
     ANTHROPIC_API_KEY: z.string().optional(),
     // Base URL of the forhu.ai chat service the AI chat (/api/v2/chat) calls.
