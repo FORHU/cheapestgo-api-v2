@@ -40,24 +40,17 @@ import { sendFlightConfirmationEmail } from '@/lib/email/flightConfirmation';
 const router: Router = Router();
 
 function verifyDuffelSignature(rawBody: Buffer, sigHeader: string, secret: string): boolean {
-    const parts = Object.fromEntries(sigHeader.split(',').map(p => p.split('=')));
-    const { t: timestamp, v1: expectedSig } = parts;
-    if (!timestamp || !expectedSig) return false;
-
-    const payload = `${timestamp}.${rawBody.toString('utf8')}`;
+    const fields = sigHeader.split(',').map(field => field.trim().split('='));
+    const { t: timestamp, v1, v2 } = Object.fromEntries(fields.filter(field => field.length === 2));
+    // Live Duffel deliveries use v2. Both versions sign timestamp + "." + the original bytes.
+    const expectedSig = v2 ?? v1;
+    if (!timestamp || !expectedSig || !/^[a-f0-9]{64}$/i.test(expectedSig)) return false;
     const computedSig = crypto
         .createHmac('sha256', secret)
-        .update(payload)
-        .digest('hex');
-
-    try {
-        return crypto.timingSafeEqual(
-            Buffer.from(computedSig, 'hex'),
-            Buffer.from(expectedSig, 'hex'),
-        );
-    } catch {
-        return false; // length mismatch, malformed hex, etc.
-    }
+        .update(timestamp + '.')
+        .update(rawBody)
+        .digest();
+    return crypto.timingSafeEqual(computedSig, Buffer.from(expectedSig, 'hex'));
 }
 
 /** Settle a booking whose Duffel order was cancelled — loaded late, as the Stripe handlers load theirs. */
