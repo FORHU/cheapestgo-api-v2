@@ -259,9 +259,9 @@ export class SupportService {
     }
 
     /** A chat as an Agent sees it: the transcript, plus who it belongs to. */
-    async getForAgent(actor: SupportActor, conversationId: string) {
+    async getForAgent(actor: SupportActor, conversationId: string, brand: StaffBrand = 'All') {
         const deskStaff = await this.checkTranscriptAccess(actor, conversationId);
-        const row = await this.repo.findForStaff(conversationId);
+        const row = await this.repo.findForStaff(conversationId, brand);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
         const messages = await this.withAttachments(await this.repo.listMessages(row.id));
         return {
