@@ -26,7 +26,8 @@ import { publish } from '@/lib/support/events';
 import { getSupportAvailability } from '@/lib/support/availability';
 import { nextOpening } from '@/lib/support/hours';
 import { translateInBackground } from '@/lib/support/translateInBackground';
-import type { SupportLang } from '@/lib/support/translation';
+import { detectLang, sourceScriptOnly, translate, type SupportLang } from '@/lib/support/translation';
+import { englishQuickQuestion } from '@/lib/support/quickQuestions';
 
 /** Whoever is acting on the Agent's side: an admin, or a Support Agent. */
 export interface SupportActor {
@@ -127,6 +128,18 @@ export function toPublicMessage(row: SupportMessageRow): PublicMessage {
  * pending past this was abandoned by a process that stopped, not one still working.
  */
 export const STALLED_TRANSLATION_MS = 3 * 60 * 1000;
+const staffRetries = new Map<string, Promise<void>>();
+
+function staffMessage(m: PublicMessage) {
+    if ((m.sender !== 'guest' && m.sender !== 'customer') || detectLang(m.body) === 'en') return m;
+    const invalidEnglish = m.translatedLang === 'en' && m.translatedBody && sourceScriptOnly(m.translatedBody);
+    if (m.translatedBody && !invalidEnglish) return m;
+    // Older messages can be read immediately using the storefront's own English copy.
+    const preset = englishQuickQuestion(m.body);
+    if (preset) return { ...m, translatedBody: preset, translatedLang: 'en', translationStatus: 'translated' };
+    return { ...m, translatedBody: null, translationStatus: invalidEnglish ? 'untranslated' : m.translationStatus,
+        needsEnglishTranslation: true };
+}
 
 export class SupportService {
     constructor(private readonly repo = new SupportRepository()) {}
@@ -237,20 +250,45 @@ export class SupportService {
         }));
     }
 
-    /** A chat as an Agent sees it: the transcript, plus who it belongs to. */
-    async getForAgent(actor: SupportActor, conversationId: string, brand: StaffBrand = 'All') {
+    private async checkTranscriptAccess(actor: SupportActor, conversationId: string) {
         const deskStaff = actor.role === 'admin' || await this.repo.canAnswerSupport(actor.id);
         if (!deskStaff && !await canReadDepartmentConversation(actor.role, conversationId)) {
             throw new AppError(403, 'You cannot read this conversation.', 'FORBIDDEN');
         }
-        const row = await this.repo.findForStaff(conversationId, brand);
+        return deskStaff;
+    }
+
+    /** A chat as an Agent sees it: the transcript, plus who it belongs to. */
+    async getForAgent(actor: SupportActor, conversationId: string) {
+        const deskStaff = await this.checkTranscriptAccess(actor, conversationId);
+        const row = await this.repo.findForStaff(conversationId);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
-        const messages = await this.repo.listMessages(row.id);
+        const messages = await this.withAttachments(await this.repo.listMessages(row.id));
         return {
             conversation: { ...toPublicConversation(row), assignedAdminId: row.assigned_admin_id, assignedAdminName: row.assigned_admin_name },
-            messages:     await this.withAttachments(messages),
+            messages: messages.map(staffMessage),
             canWrite:     deskStaff && canWriteIn(actor, row.assigned_admin_id),
         };
+    }
+
+    async retryCustomerTranslation(actor: SupportActor, conversationId: string, messageId: string) {
+        await this.checkTranscriptAccess(actor, conversationId);
+        const message = await this.repo.incomingForTranslation(conversationId, messageId);
+        if (!message) throw new AppError(404, 'Customer message not found.', 'NOT_FOUND');
+        if (message.translation_status === 'pending' || detectLang(message.body) === 'en') return;
+        const invalidEnglish = message.translated_lang === 'en' && message.translated_body && sourceScriptOnly(message.translated_body)
+            ? message.translated_body : null;
+        if (message.translation_status === 'translated' && !invalidEnglish) return;
+        const current = staffRetries.get(messageId);
+        if (current) return current;
+        const task = (async () => {
+            const rendered = await translate(message.body, 'en');
+            const saved = await this.repo.saveEnglishRetry(conversationId, messageId, rendered, invalidEnglish);
+            if (saved.count) await publish({ conversationId, messageId });
+            if (!rendered && saved.count) throw new AppError(503, 'English translation is unavailable. Try again later.', 'TRANSLATION_UNAVAILABLE');
+        })();
+        staffRetries.set(messageId, task);
+        try { await task; } finally { staffRetries.delete(messageId); }
     }
 
     /**
@@ -315,6 +353,7 @@ export class SupportService {
             senderType:     row.sender_type,
             body:           row.body,
             customerLang:   row.locale as SupportLang,
+            resumePending:  row.translation_status === 'pending',
             repo:           this.repo,
         })));
         return rows.length;

@@ -16,6 +16,7 @@ import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
 import { bookingHistory, listAdminBookings, bookingSources } from '@/repositories/adminBookings.repository';
+import { readStaffDuffelOrder } from '@/services/staffDuffelOrder.service';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
 import { Prisma, type users as UserRow } from '@prisma/client';
@@ -118,7 +119,14 @@ router.get('/bookings', requirePermission('bookings.view'), async (req, res, nex
 router.get('/bookings/:source/:id/history', requirePermission('bookings.view'), async (req, res, next) => {
     try {
         const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
-        res.json(await bookingHistory(source, id));
+        res.set('Cache-Control', 'no-store').json(await bookingHistory(source, id));
+    } catch (err) { next(err); }
+});
+
+router.get('/bookings/flight_bookings/:id/duffel-order', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        res.json(await readStaffDuffelOrder(z.string().uuid().parse(req.params.id)));
     } catch (err) { next(err); }
 });
 

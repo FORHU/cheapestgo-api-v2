@@ -139,6 +139,14 @@ router.get('/conversations/:id', async (req: Request, res: Response, next: NextF
     } catch (err) { next(err); }
 });
 
+router.post('/conversations/:id/messages/:messageId/translation', async (req, res, next) => {
+    try {
+        const { id, messageId } = z.object({ id: z.string().uuid(), messageId: z.string().uuid() }).parse(req.params);
+        await svc.retryCustomerTranslation(actorOf(req), id, messageId);
+        res.status(200).json({ success: true });
+    } catch (err) { next(err); }
+});
+
 /** An Agent's own attachment — a receipt, a voucher, a form for the customer to sign. */
 router.post('/conversations/:id/attachments', upload.single('file'), async (req: Request, res: Response, next: NextFunction) => {
     try {
