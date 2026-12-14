@@ -841,13 +841,13 @@ web flight checkout does not call it yet.)
 
 ### 9.3 Duffel's own webhook and the ticket
 
-`POST /webhooks/flight-supplier` verifies Duffel's HMAC (`t=…,v1=…` over `"<t>.<body>"`,
-constant-time compare) and acknowledges `200` immediately — Duffel retries aggressively on
-non-200 — then processes:
+`POST /api/v2/webhooks/flight-supplier` checks the `v2` or legacy `v1` HMAC-SHA256
+signature in `X-Duffel-Signature` against the timestamp, a period and the raw request body.
+It uses a constant-time comparison and acknowledges a verified delivery with `200` before processing it.
 
-- `order.updated` / `order.fulfilled` → re-fetch the order, read ticket numbers from
-  `documents[].unique_identifier` (`ticketNumbersFrom`), set the booking `ticketed` (or
-  `confirmed`) and, when ticketed, send the "your ticket is issued" email.
+- `order.created` / `air.order.changed` → re-fetch the order. Issued ticket numbers come from
+  `documents[].unique_identifier` (`ticketNumbersFrom`). A booking awaiting documents keeps
+  its current status. A cancelled order follows the cancellation path.
 - `order_cancellation.confirmed` → mark cancelled and refund the PaymentIntent if not already.
 
 `ticketNumbersFrom` exists because two places once read `document_number`, which Duffel never
