@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { recordBrand, type StaffBrand } from '@/lib/admin/staffBrand';
 import { prisma } from '@/lib/prisma';
 import { SUPPORT_DESK_ROLES } from '@/lib/auth/roles';
 import { URGENCY_SQL } from '@/lib/support/urgency';
@@ -98,9 +99,10 @@ export class SupportRepository {
         return rows[0] ?? null;
     }
 
-    async findForStaff(conversationId: string): Promise<StaffConversationRow | null> {
+    async findForStaff(conversationId: string, brand: StaffBrand = 'All'): Promise<StaffConversationRow | null> {
         const [row] = await prisma.$queryRaw<StaffConversationRow[]>(Prisma.sql`
             SELECT ${STAFF_CONVERSATION_COLUMNS} FROM support_conversations c WHERE c.id = ${conversationId}::uuid
+                ${brand === 'All' ? Prisma.empty : Prisma.sql`AND ${recordBrand(Prisma.sql`c.source_brand`)} = ${brand}`}
         `);
         return row ?? null;
     }
@@ -182,7 +184,7 @@ export class SupportRepository {
      * conversation the moment the panel opens, so without this the queue fills with chats
      * nobody ever wrote in.
      */
-    async listInbox(filter: InboxFilter, adminId: string): Promise<InboxRow[]> {
+    async listInbox(filter: InboxFilter, adminId: string, brand: StaffBrand = 'All'): Promise<InboxRow[]> {
         const written = Prisma.sql`EXISTS (SELECT 1 FROM support_messages m
                                             WHERE m.conversation_id = c.id AND m.sender_type = 'guest')`;
         const where =
@@ -205,6 +207,7 @@ export class SupportRepository {
                      WHERE m.conversation_id = c.id) AS message_count
               FROM support_conversations c
              WHERE ${where}
+               ${brand === 'All' ? Prisma.empty : Prisma.sql`AND ${recordBrand(Prisma.sql`c.source_brand`)} = ${brand}`}
              ORDER BY ${order}
              LIMIT 100
         `);
@@ -564,7 +567,7 @@ export class SupportRepository {
      * Unassigned counts only chats a customer has actually written in. A conversation that
      * reached `waiting_human` without a guest message is a widget someone opened and left.
      */
-    async inboxCounts(actorId: string): Promise<{ unassigned: number; mine: number; mineWaiting: number }> {
+    async inboxCounts(actorId: string, brand: StaffBrand = 'All'): Promise<{ unassigned: number; mine: number; mineWaiting: number }> {
         const rows = await prisma.$queryRaw<Array<{ unassigned: bigint; mine: bigint; mineWaiting: bigint }>>(Prisma.sql`
             SELECT
                 count(*) FILTER (WHERE c.assigned_admin_id IS NULL
@@ -574,6 +577,7 @@ export class SupportRepository {
                 count(*) FILTER (WHERE c.assigned_admin_id = ${actorId}::uuid AND c.status <> 'resolved') AS mine,
                 count(*) FILTER (WHERE c.assigned_admin_id = ${actorId}::uuid AND c.status = 'waiting_human') AS "mineWaiting"
               FROM support_conversations c
+              ${brand === 'All' ? Prisma.empty : Prisma.sql`WHERE ${recordBrand(Prisma.sql`c.source_brand`)} = ${brand}`}
         `);
         const r = rows[0];
         return {

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import type { StaffBrand } from '@/lib/admin/staffBrand';
 import { normaliseBooking, type AdminBookingType } from '@/lib/admin/normaliseBooking';
 import { formatStripeAmount, ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
 import { AppError } from '@/middleware/error.middleware';
@@ -22,6 +23,7 @@ interface BookingRow {
     supplier_reference: string | null;
     ticketing: string | null;
     context: Record<string, unknown>;
+    brand: string;
 }
 
 // A stay can have a lifecycle and a sale. Prefer the sale, retaining the attempt's reference
@@ -80,7 +82,7 @@ const indexSql = Prisma.sql`
     FROM golf_bookings g JOIN golf_courses c ON c.id = g.course_id`;
 
 const SIZE = 20;
-export async function listAdminBookings(page: number, q: string) {
+export async function listAdminBookings(page: number, q: string, brand: StaffBrand = 'All') {
     const search = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
     const where = q
         ? Prisma.sql`WHERE r.id::text ILIKE ${search} OR r.user_id::text ILIKE ${search}
@@ -88,10 +90,13 @@ export async function listAdminBookings(page: number, q: string) {
         OR EXISTS (SELECT 1 FROM unnest(r.aliases) a WHERE a ILIKE ${search})`
         : Prisma.empty;
     const [result] = await prisma.$queryRaw<{ total: number; rows: BookingRow[] }[]>`
-        WITH matches AS NOT MATERIALIZED (SELECT * FROM (${indexSql}) r ${where}),
+        WITH matches AS NOT MATERIALIZED (SELECT r.* FROM (${indexSql}) r
+            ${brand === 'All' ? Prisma.empty : Prisma.sql`JOIN staff_booking_brands owned ON owned.source=r.source AND owned.id=r.id AND owned.brand=${brand}`}
+            ${where}),
         page_rows AS (SELECT * FROM matches ORDER BY created_at DESC NULLS LAST, source, id LIMIT ${SIZE} OFFSET ${(page - 1) * SIZE})
         SELECT (SELECT count(*)::int FROM matches) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(p) ||
-            jsonb_build_object('context', p.context || CASE WHEN p.source = 'flight_bookings' THEN jsonb_build_object(
+            jsonb_build_object('brand', (SELECT brand FROM staff_booking_brands b WHERE b.source=p.source AND b.id=p.id),
+            'context', p.context || CASE WHEN p.source = 'flight_bookings' THEN jsonb_build_object(
                 'segments',(SELECT jsonb_agg(jsonb_build_object('airline',s.airline,'flight_number',s.flight_number,
                     'origin',s.origin,'destination',s.destination,'departure',s.departure) ORDER BY s.departure,s.id)
                     FROM flight_segments s WHERE s.booking_id=p.id),
@@ -101,6 +106,7 @@ export async function listAdminBookings(page: number, q: string) {
     const bookings = result.rows.map((r) => ({
         ...normaliseBooking({ ...r.context, ...r }, r.type),
         amountKnown: r.context.charged_price != null || r.context.total_price != null,
+        brand: r.brand,
         source: r.source,
         supplierReference: r.supplier_reference,
         ticketingStatus: r.ticketing,

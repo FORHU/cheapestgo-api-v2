@@ -242,6 +242,13 @@ export class LocalTelemetry {
         return this.events.between(start, end).sort((a, b) => b.at - a.at);
     }
 
+    supplierCalls(provider?: string) {
+        return this.events.between(Date.now() - day, Date.now())
+            .filter(({ row }) => row.event === 'supplier.attempt' && row.provider && (!provider || row.provider === provider))
+            .slice(0, 50).map(({ row }) => ({ provider: row.provider, created_at: row.time,
+                response_status: row.status, duration_ms: row.duration, operation: row.endpoint }));
+    }
+
     page(q: Filters, view: 'apis' | 'logs' | 'jobs') {
         const { end } = bounds(q);
         const events = this.window({ ...q, end }).filter(

@@ -21,6 +21,7 @@
  */
 
 import Stripe from 'stripe';
+import { attributedBrand, type StaffBrand } from '@/lib/admin/staffBrand';
 import { stripe } from '@/lib/stripe';
 import { prisma } from '@/lib/prisma';
 import { assertStripeAccount } from '@/lib/stripeAccount';
@@ -164,7 +165,7 @@ const RECORDED: Record<UnrecordedProduct, (intents: Stripe.PaymentIntent[]) => P
  * Not narrowed by brand on purpose. The storefronts write to the same tables, so filtering to one
  * would make the other's orphans permanently invisible.
  */
-export async function findUnrecordedReservations(windowDays = 30): Promise<ReconciliationResult> {
+export async function findUnrecordedReservations(windowDays = 30, brand: StaffBrand = 'All'): Promise<ReconciliationResult> {
     const guard = await assertStripeAccount();
     if (!guard.ok) {
         return { ok: false, refusedReason: guard.reason, scanned: 0, unrecorded: [], windowDays, warnings: [] };
@@ -176,6 +177,7 @@ export async function findUnrecordedReservations(windowDays = 30): Promise<Recon
     // `latest_charge` is a bare id unless expanded, and the refund flag reads its amount.
     for await (const pi of stripe.paymentIntents.list({ created: { gte: since }, limit: 100, expand: ['data.latest_charge'] })) {
         if (pi.status !== 'succeeded') continue;
+        if (brand !== 'All' && attributedBrand(pi.metadata?.brand, pi.metadata?.bookingReference) !== brand) continue;
         const product = productOf(pi);
         if (product) byProduct[product].push(pi);
     }

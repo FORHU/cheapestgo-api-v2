@@ -12,6 +12,8 @@ import { boundedRead } from '@/repositories/adminOperations.repository';
 import { scheduledJobs } from '@/services/adminOperations.service';
 import { databaseReady } from '@/lib/observability/readiness';
 import { localTelemetry } from '@/lib/monitoring/local';
+import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
+import { canonicalBrandName } from '@/lib/brand';
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -23,6 +25,10 @@ function view(path: string, permission: Permission, load: (query: Filters, id: s
     router.get(path, requirePermission(permission), async (req, res) => {
         const parsed = filters.safeParse(req.query);
         if (!parsed.success) return res.status(400).json({ message: 'Invalid monitoring filter.' });
+        const brand = parsed.data.brand;
+        if (brand && brand !== 'All' && (!localTelemetry || brand !== canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME))) {
+            return res.status(503).json({ error: 'BRAND_SOURCE_UNAVAILABLE', message: `Live monitoring for ${brand} is unavailable on this API.` });
+        }
         try {
             bounds(parsed.data);
         } catch {
@@ -74,6 +80,7 @@ view('/errors', diagnostic, async (q) => {
     >`
         SELECT category, operation, error_kind AS kind, occurrences::text AS count, first_seen AS first, last_seen AS last
         FROM monitoring_error_groups WHERE last_seen BETWEEN ${new Date(start)} AND ${new Date(end)}
+        ${q.brand && q.brand !== 'All' ? Prisma.sql`AND ${recordBrand(Prisma.sql`source_brand`)}=${q.brand}` : Prisma.empty}
         ORDER BY last_seen ${q.sort === 'oldest' ? Prisma.sql`ASC` : Prisma.sql`DESC`}, fingerprint LIMIT ${q.pageSize + 1} OFFSET ${(q.page - 1) * q.pageSize}`);
     return {
         end,
@@ -86,7 +93,7 @@ view('/errors', diagnostic, async (q) => {
 view('/jobs', diagnostic, async (q) => {
     if (localTelemetry) {
         const { rows: attempts, ...page } = localTelemetry.page(q, 'jobs');
-        return { ...page, attempts, attemptsAvailable: true, jobs: await scheduledJobs() };
+        return { ...page, attempts, attemptsAvailable: true, jobs: q.brand === 'AirangGo' ? [] : await scheduledJobs() };
     }
     const [jobs, events] = await Promise.all([
         scheduledJobs(),
@@ -120,8 +127,12 @@ router.get('/incidents/history', requirePermission('monitoring.incidents.manage'
     const page = z.coerce.number().int().min(1).max(1000000).default(1).safeParse(req.query.page);
     if (!page.success) return res.status(400).json({ message: 'Invalid incident page.' });
     const pageSize = 100;
+    const selected = staffBrand.optional().safeParse(req.query.brand);
+    if (!selected.success) return res.status(400).json({ message: 'Invalid brand.' });
+    const brand = readBrand(selected.data);
     const filter = {
-        where:   open ? { status: { not: 'resolved' } } : {},
+        where: { ...(open ? { status: { not: 'resolved' } } : {}),
+            ...(brand === 'All' ? {} : { source_brand: { in: brand === 'AirangGo' ? ['AirangGo','GeomeeGo'] : [brand], mode: 'insensitive' as const } }) },
         orderBy: [{ last_seen: 'desc' as const }, { id: 'asc' as const }],
         skip: (page.data - 1) * pageSize,
         take: pageSize,

@@ -1,4 +1,5 @@
-import { type Prisma } from '@prisma/client';
+import { recordBrand, type StaffBrand } from '@/lib/admin/staffBrand';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { logAdminAction, type AuditEvent } from '@/lib/admin/audit';
 import { AppError } from '@/middleware/error.middleware';
@@ -26,9 +27,13 @@ export async function threadEscalations(conversationId: string) {
     return rows.map(view);
 }
 
-export async function departmentQueue(department: Department, status: 'open' | 'handled', page: number) {
-    const rows = await prisma.support_escalations.findMany({ where: { department, status }, include,
-        orderBy: newest, skip: (page - 1) * pageSize, take: pageSize + 1 });
+export async function departmentQueue(department: Department, status: 'open' | 'handled', page: number, brand: StaffBrand = 'All') {
+    const ids = brand === 'All' ? undefined : await prisma.$queryRaw<{ id: string }[]>`
+        SELECT e.id FROM support_escalations e JOIN support_conversations c ON c.id = e.conversation_id
+        WHERE e.department=${department} AND e.status=${status} AND ${recordBrand(Prisma.sql`c.source_brand`)}=${brand}
+        ORDER BY e.created_at DESC,e.id DESC LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
+    const rows = await prisma.support_escalations.findMany({ where: { department, status, id: ids && { in: ids.map(r => r.id) } }, include,
+        orderBy: newest, skip: ids ? 0 : (page - 1) * pageSize, take: pageSize + 1 });
     return { department, items: rows.slice(0, pageSize).map(view), hasMore: rows.length > pageSize };
 }
 

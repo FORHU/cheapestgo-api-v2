@@ -10,11 +10,12 @@ import { approveRefund, executeRefund, refundRequestBody, refundView, requestRef
 import { hasPermission } from '@/lib/auth/permissions';
 import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 import { adminRevenueService } from '@/services/adminRevenue.service';
-import { readReport, reportQuery } from '@/repositories/managementReports.repository';
+import { brandSalesTotals, readReport, reportQuery } from '@/repositories/managementReports.repository';
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
 import { bookingHistory, listAdminBookings, bookingSources } from '@/repositories/adminBookings.repository';
+import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
 import { Prisma, type users as UserRow } from '@prisma/client';
@@ -80,8 +81,13 @@ router.get('/refunds', approvePermission, async (req, res, next) => {
             status: z.enum(['requested', 'approved', 'processing', 'pending', 'failed', 'complete']).default('requested'),
             page: z.coerce.number().int().min(1).max(1000000).default(1),
         }).parse(req.query);
-        const rows = await prisma.staff_refunds.findMany({ where: { status },
-            orderBy: [{ created_at: 'asc' }, { id: 'asc' }], skip: (page - 1) * 25, take: 26 });
+        const brand = readBrand(req.query.brand);
+        const rows = brand === 'All' ? await prisma.staff_refunds.findMany({ where: { status },
+            orderBy: [{ created_at: 'asc' }, { id: 'asc' }], skip: (page - 1) * 25, take: 26 }) :
+            await prisma.$queryRaw<Awaited<ReturnType<typeof prisma.staff_refunds.findMany>>>`
+                SELECT r.* FROM staff_refunds r LEFT JOIN staff_booking_brands b ON b.id=r.booking_id AND b.source=r.booking_source
+                WHERE r.status=${status} AND coalesce(nullif(b.brand,'Unattributed'), ${recordBrand(Prisma.sql`NULL::text`, Prisma.sql`r.booking_reference`)})=${brand}
+                ORDER BY r.created_at,r.id LIMIT 26 OFFSET ${(page - 1) * 25}`;
         res.set('Cache-Control', 'no-store').json({ items: rows.slice(0, 25).map(refundView), hasMore: rows.length > 25 });
     } catch (err) { next(err); }
 });
@@ -105,7 +111,7 @@ router.get('/bookings', requirePermission('bookings.view'), async (req, res, nex
             page: z.coerce.number().int().min(1).max(10000000).default(1),
             q: z.string().trim().max(200).default(''),
         }).parse(req.query);
-        res.json(await listAdminBookings(page, q));
+        res.json(await listAdminBookings(page, q, readBrand(req.query.brand)));
     } catch (err) { next(err); }
 });
 
@@ -124,6 +130,7 @@ router.get('/stripe/activity', requirePermission('payments.view'), async (req, r
 });
 
 const paymentListQuery = z.object({
+    brand: staffBrand.optional(),
     search:        z.string().trim().min(1).max(200).optional(),
     product:       z.enum(['hotel', 'flight', 'golf', 'unknown']).optional(),
     bookingStatus: z.string().trim().max(60).optional(),
@@ -252,8 +259,15 @@ const webhookListQuery = z.object({
 
 // ── GET /api/admin/stats ──────────────────────────────────────────────────────
 
-router.get('/stats', requirePermission('dashboard.view'), async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/stats', requirePermission('dashboard.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
+        if (req.query.brand !== undefined) {
+            const brand = readBrand(req.query.brand);
+            const totals = await brandSalesTotals(brand);
+            if (brand !== 'All') return res.json(totals);
+            const [activeUsers, hotelDeals] = await Promise.all([prisma.users.count(), prisma.hotel_deals.count()]);
+            return res.json({ ...totals, activeUsers, hotelDeals });
+        }
         const [bookingCount, userCount, hotelDeals, revenue] = await Promise.all([
             (prisma as any).bookings.count().catch(async () => {
                 const rows = await prisma.$queryRaw<{ count: bigint }[]>`SELECT COUNT(*)::int AS count FROM bookings`;
@@ -424,8 +438,9 @@ router.post('/users/:id/promote', requirePermission('staff.manage'), async (req:
 
 // ── GET /api/admin/customers ──────────────────────────────────────────────────
 
-router.get('/customers', requirePermission('users.view'), async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/customers', requirePermission('users.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
+        const brand = readBrand(req.query.brand);
         const rows = await prisma.$queryRaw<any[]>`
             SELECT
                 u.id,
@@ -438,7 +453,14 @@ router.get('/customers', requirePermission('users.view'), async (_req: Request, 
                 COALESCE(SUM(b.total_price), 0)::float AS total_spend,
                 MAX(b.created_at)         AS last_booking
             FROM users u
-            LEFT JOIN bookings b ON b.user_id = u.id
+            LEFT JOIN (
+                SELECT id,user_id,total_price,created_at,source_brand,coalesce(booking_reference,booking_id) AS ref FROM bookings
+                UNION ALL SELECT id,user_id,total_price,created_at,source_brand,booking_reference FROM flight_bookings
+                UNION ALL SELECT id,user_id,total,created_at,source_brand,reference FROM golf_bookings
+            ) b ON b.user_id = u.id
+                ${brand === 'All' ? Prisma.empty : Prisma.sql`AND ${recordBrand(Prisma.sql`b.source_brand`, Prisma.sql`b.ref`)}=${brand}`}
+            ${brand === 'All' ? Prisma.empty : Prisma.sql`WHERE u.id IN (SELECT user_id FROM staff_booking_brands owned WHERE owned.brand=${brand}
+                UNION SELECT user_id FROM support_conversations c WHERE ${recordBrand(Prisma.sql`c.source_brand`)}=${brand})`}
             GROUP BY u.id, u.email, u.first_name, u.last_name, u.banned_at, u.created_at
             ORDER BY total_spend DESC NULLS LAST, u.created_at DESC
             LIMIT 500
@@ -1190,9 +1212,10 @@ const rebuildBody = z.object({
 router.get('/reconciliation', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const q = reconciliationQuery.parse(req.query);
+        const brand = readBrand(req.query.brand);
         const [result, missingBrand] = await Promise.all([
-            findUnrecordedReservations(q.windowDays ?? 30),
-            findBookingsMissingBrand(),
+            findUnrecordedReservations(q.windowDays ?? 30, brand),
+            brand === 'All' ? findBookingsMissingBrand() : { items: [], total: 0 },
         ]);
         // A refusal is reported, not hidden behind an empty list: "cannot tell" is not "nothing wrong".
         res.json({ success: true, ...result, missingBrand });
