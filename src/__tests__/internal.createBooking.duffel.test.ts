@@ -142,6 +142,7 @@ describe('create-booking, Duffel', () => {
             provider_order_id:  'ord_1',
             duffel_order_id:    'ord_1',
             ticket_numbers:     ['1251234567890', '1251234567891'],
+            ticketed_at:        expect.any(Date),
             fare_policy:        { isRefundable: false },
             trip_type:          'round-trip',
             usd_amount:         112,
@@ -176,6 +177,7 @@ describe('create-booking, Duffel', () => {
         const res = await createBooking();
         expect(res.body.status).toBe('awaiting_ticket');
         expect(db.flight_bookings.create.mock.calls[0][0].data.ticket_numbers).toEqual([]);
+        expect(db.flight_bookings.create.mock.calls[0][0].data.ticketed_at).toBeNull();
     });
 
     it('writes the segments the airline is holding, not the ones the traveller selected', async () => {

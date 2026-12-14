@@ -1,4 +1,4 @@
-﻿import { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { normaliseBooking, type AdminBookingType } from '@/lib/admin/normaliseBooking';
 import { formatStripeAmount, ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
@@ -113,12 +113,81 @@ interface HistoryEvent {
     label: string;
     detail: string | null;
 }
-export async function bookingHistory(source: Source, id: string) {
-    const [booking] = await prisma.$queryRaw<{ reference: string; lifecycle_id: string | null }[]>`
-        SELECT reference, lifecycle_id FROM (${indexSql}) r WHERE r.source=${source} AND r.id=${id}::uuid`;
-    if (!booking) throw new AppError(404, 'Booking not found', 'NOT_FOUND');
-    const { lifecycle_id: lifecycle, reference } = booking;
+async function flightSaleHistory(id: string, ticketIssued: boolean) {
     const events: HistoryEvent[] = [];
+    const undated: Omit<HistoryEvent, 'at'>[] = [];
+    const flight = await prisma.flight_bookings.findUniqueOrThrow({
+        where: { id },
+        select: { created_at: true, ticketed_at: true, cancellation_log: true,
+            cancellation_requested_at: true, cancellation_completed_at: true,
+            flight_booking_notes: { select: { created_at: true, note: true } },
+            booking_financial_events: { where: { event_type: { in: ['payment', 'refund'] } },
+                select: { event_type: true, amount: true, currency: true, created_at: true } } },
+    });
+    events.push({ at: flight.created_at, label: 'Flight booking created', detail: null });
+    if (flight.ticketed_at) events.push({ at: flight.ticketed_at, label: 'Ticket issued', detail: 'Recorded on the flight booking' });
+    else if (ticketIssued) {
+        undated.push({ label: 'Ticket issued', detail: 'The booking confirms a ticket. Its issue time was not saved.' });
+    }
+    for (const payment of flight.booking_financial_events) {
+        events.push({ at: payment.created_at, label: payment.event_type === 'payment' ? 'Payment recorded' : 'Refund recorded',
+            detail: `${payment.currency} ${payment.amount.toString()}` });
+    }
+    const [emails, refunds] = await Promise.all([
+        prisma.email_logs.findMany({ where: { booking_id: id },
+            select: { email_type: true, status: true, created_at: true, sent_at: true } }),
+        prisma.refund_logs.findMany({ where: { booking_id: id },
+            select: { requested_at: true, processed_at: true, requested_amount: true, currency: true, status: true } }),
+    ]);
+    for (const mail of emails) {
+        const kind = mail.email_type === 'ticketed' ? 'Ticket confirmation' : mail.email_type.replace(/_/g, ' ');
+        const sent = mail.status === 'sent' && mail.sent_at;
+        events.push({ at: sent || mail.created_at, label: sent ? 'Email sent' : 'Email logged',
+            detail: `${kind} · ${mail.status}` });
+    }
+    for (const refund of refunds) {
+        events.push({ at: refund.requested_at, label: 'Refund requested',
+            detail: [refund.currency, refund.requested_amount.toString()].filter(Boolean).join(' ') });
+        if (refund.processed_at) events.push({ at: refund.processed_at, label: 'Refund processed', detail: refund.status });
+    }
+    const cancellationTimes = new Set<number>();
+    for (const entry of Array.isArray(flight.cancellation_log) ? flight.cancellation_log : []) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.at !== 'string' || !Number.isFinite(Date.parse(entry.at))) continue;
+        cancellationTimes.add(Date.parse(entry.at));
+        events.push({
+            at: entry.at,
+            label: String(entry.newStatus ?? 'Cancellation update'),
+            detail: typeof entry.note === 'string' ? entry.note : null,
+        });
+    }
+    for (const [at, label] of [[flight.cancellation_requested_at, 'Cancellation requested'],
+        [flight.cancellation_completed_at, 'Cancellation completed']] as const) {
+        if (at && !cancellationTimes.has(at.getTime())) events.push({ at, label, detail: null });
+    }
+    events.push(
+        ...flight.flight_booking_notes.map((n) => ({ at: n.created_at, label: 'Staff note', detail: n.note })),
+    );
+    return { events, undated };
+}
+
+export async function bookingHistory(source: Source, id: string) {
+    const [booking] = await prisma.$queryRaw<{ reference: string; lifecycle_id: string | null; ticketing: string | null }[]>`
+        SELECT reference, lifecycle_id, ticketing FROM (${indexSql}) r WHERE r.source=${source} AND r.id=${id}::uuid`;
+    if (!booking) throw new AppError(404, 'Booking not found', 'NOT_FOUND');
+    const { reference } = booking;
+    let lifecycle = booking.lifecycle_id;
+    const events: HistoryEvent[] = [];
+    const undated: Omit<HistoryEvent, 'at'>[] = [];
+    if (source === 'flight_bookings' && !lifecycle) {
+        // Some imports link checkout only through payment. Require a one-to-one match for this customer.
+        const matches = await prisma.$queryRaw<{ id: string }[]>`
+            SELECT s.id FROM flight_bookings f JOIN booking_sessions s
+              ON s.payment_intent_id = NULLIF(f.payment_intent_id, '') AND s.user_id = f.user_id
+            WHERE f.id = ${id}::uuid AND NOT EXISTS (SELECT 1 FROM flight_bookings other
+                WHERE other.id <> f.id AND (other.session_id = s.id OR other.payment_intent_id = f.payment_intent_id))
+            LIMIT 2`;
+        if (matches.length === 1) lifecycle = matches[0].id;
+    }
     const attemptSource = source === 'bookings' ? 'hotel_bookings' : source === 'flight_bookings' ? 'booking_sessions' : null;
     const attempt = lifecycle && attemptSource ? Prisma.sql`OR (r.booking_source=${attemptSource} AND r.booking_id=${lifecycle}::uuid)` : Prisma.empty;
     const refundEvents = await prisma.$queryRaw<{ at: Date; status: string; amount_minor: bigint; currency: string;
@@ -178,21 +247,9 @@ export async function bookingHistory(source: Source, id: string) {
         );
     }
     if (source === 'flight_bookings') {
-        const flight = await prisma.flight_bookings.findUniqueOrThrow({
-            where: { id },
-            select: { cancellation_log: true, flight_booking_notes: { select: { created_at: true, note: true } } },
-        });
-        for (const entry of Array.isArray(flight.cancellation_log) ? flight.cancellation_log : []) {
-            if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.at !== 'string') continue;
-            events.push({
-                at: entry.at,
-                label: String(entry.newStatus ?? 'Cancellation update'),
-                detail: typeof entry.note === 'string' ? entry.note : null,
-            });
-        }
-        events.push(
-            ...flight.flight_booking_notes.map((n) => ({ at: n.created_at, label: 'Staff note', detail: n.note })),
-        );
+        const sale = await flightSaleHistory(id, booking.ticketing === 'Ticket issued');
+        events.push(...sale.events);
+        undated.push(...sale.undated);
     }
     if (source === 'golf_bookings') {
         const g = await prisma.golf_bookings.findUniqueOrThrow({
@@ -219,5 +276,14 @@ export async function bookingHistory(source: Source, id: string) {
         select: { created_at: true, action: true, reason: true },
     });
     events.push(...actions.map((a) => ({ at: a.created_at, label: a.action, detail: a.reason })));
-    return events.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+    if ((source === 'flight_bookings' || source === 'booking_sessions') && lifecycle) {
+        const session = await prisma.booking_sessions.findUnique({ where: { id: lifecycle },
+            select: { created_at: true, completed_at: true } });
+        if (session) events.push({ at: session.created_at, label: 'Checkout started', detail: null });
+        if (session?.completed_at) events.push({ at: session.completed_at, label: 'Checkout completed', detail: null });
+        if (source === 'booking_sessions' && booking.ticketing === 'Ticket issued') {
+            undated.push({ label: 'Ticket issued', detail: 'Checkout records a ticket from the supplier. Its issue time was not saved.' });
+        }
+    }
+    return { events: events.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime()), undated };
 }
