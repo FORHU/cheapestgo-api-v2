@@ -10,7 +10,7 @@ import {
 } from '@/lib/email/templates';
 import { getDuffelBalances } from '@/lib/flights/duffel';
 import { schedule, lastScheduled } from '@/lib/monitoring/schedule';
-import { localTelemetry } from '@/lib/monitoring/local';
+import { localTelemetry, telemetryForBrand } from '@/lib/monitoring/local';
 import {
     deviceVersions,
     jobHistory,
@@ -30,10 +30,11 @@ export async function reviews(before?: bigint) {
 }
 
 function sourceCalls(brand: StaffBrand, provider?: string) {
-    if (brand !== 'All' && (!localTelemetry || canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME) !== brand)) {
+    const store = telemetryForBrand(brand);
+    if (brand !== 'All' && (!store || canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME) !== brand)) {
         throw new AppError(503, `Supplier activity for ${brand} is unavailable on this API.`, 'BRAND_SOURCE_UNAVAILABLE');
     }
-    return localTelemetry?.supplierCalls(provider);
+    return store?.supplierCalls(provider);
 }
 
 export async function supplierHealth(brand: StaffBrand = 'All') {

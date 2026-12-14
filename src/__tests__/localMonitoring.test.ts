@@ -2,7 +2,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { LocalTelemetry, localTelemetry, configureLocalTelemetry } from '@/lib/monitoring/local';
+import { LocalTelemetry, localTelemetry, configureLocalTelemetry, telemetryForBrand } from '@/lib/monitoring/local';
 import { filters } from '@/lib/monitoring/source';
 import { instrumentRequests, type RequestContext } from '@/lib/observability/request';
 import { emitEvent } from '@/lib/observability/events';
@@ -20,11 +20,18 @@ const context = (): RequestContext => ({
 });
 
 describe('monitoring a standalone API process', () => {
-    it('keeps an explicitly configured reader on the central path', () => {
+    it('keeps the central reader for All brands and retains this storefront’s events for scoped views', () => {
         vi.stubEnv('MONITORING_QUERY_ORIGIN', 'https://reader.example.test');
         try {
             configureLocalTelemetry();
             expect(localTelemetry).toBeUndefined();
+            expect(telemetryForBrand('All')).toBeUndefined();
+            const scoped = telemetryForBrand('CheapestGo');
+            expect(scoped).toBeInstanceOf(LocalTelemetry);
+            configureLocalTelemetry();
+            expect(telemetryForBrand('CheapestGo')).toBe(scoped);
+            emitEvent('WARN', 'audit.write_failed');
+            expect(scoped!.page(query, 'logs').rows.filter(row => row.event === 'audit.write_failed')).toHaveLength(1);
         } finally {
             vi.unstubAllEnvs();
         }

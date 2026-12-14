@@ -435,17 +435,21 @@ export class LocalTelemetry {
 }
 
 export let localTelemetry: LocalTelemetry | undefined;
+let instanceTelemetry: LocalTelemetry | undefined;
+
+// The central reader can combine storefronts. A brand-specific request must read this API's own observations.
+export function telemetryForBrand(brand: Filters['brand']) {
+    return brand && brand !== 'All' ? instanceTelemetry : localTelemetry;
+}
+
 export function configureLocalTelemetry() {
     const dir = process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring';
-    if (
-        localTelemetry ||
-        process.env.TELEMETRY_ENDPOINT ||
-        process.env.MONITORING_QUERY_ORIGIN ||
-        process.env.TELEMETRY_CERT_DIR ||
-        ['ca.pem', 'cert.pem', 'key.pem'].some((file) => existsSync(join(dir, file)))
-    )
-        return;
-    const store = (localTelemetry = new LocalTelemetry());
+    const centralReader = process.env.TELEMETRY_ENDPOINT || process.env.MONITORING_QUERY_ORIGIN ||
+        process.env.TELEMETRY_CERT_DIR || ['ca.pem', 'cert.pem', 'key.pem'].some((file) => existsSync(join(dir, file)));
+    const store = instanceTelemetry ?? new LocalTelemetry();
+    localTelemetry = centralReader ? undefined : store;
+    if (instanceTelemetry) return;
+    instanceTelemetry = store;
     store.sample(true);
     setInterval(() => store.sample(), 60000).unref();
     completedRequests.subscribe((value) => {
