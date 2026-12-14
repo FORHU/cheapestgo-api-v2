@@ -43,6 +43,16 @@ export function travelokaCampaign(country: string | undefined): TravelokaCampaig
     return globalCamref ? { market: 'global', site: GLOBAL_SITE, camref: globalCamref } : null;
 }
 
+/** Every campaign with a camref: the countries' first, then the global one. */
+export function travelokaCampaigns(): TravelokaCampaign[] {
+    const out: TravelokaCampaign[] = COUNTRY_CAMPAIGNS.flatMap(c => {
+        const camref = c.camref();
+        return camref ? [{ market: c.market, site: c.site, camref }] : [];
+    });
+    if (config.TRAVELOKA_CAMREF) out.push({ market: 'global', site: GLOBAL_SITE, camref: config.TRAVELOKA_CAMREF });
+    return out;
+}
+
 /** Whether any Traveloka campaign is set, so that some visitor gets Traveloka links. */
 export function anyTravelokaCampaign(): boolean {
     return Boolean(config.TRAVELOKA_CAMREF) || COUNTRY_CAMPAIGNS.some(c => Boolean(c.camref()));

@@ -376,6 +376,11 @@ jobs:
           TRAVELOKA_MALAYSIA_CAMREF: ${{ secrets.TRAVELOKA_MALAYSIA_CAMREF || vars.TRAVELOKA_MALAYSIA_CAMREF }}
           TRAVELOKA_KOREA_CAMREF: ${{ secrets.TRAVELOKA_KOREA_CAMREF || vars.TRAVELOKA_KOREA_CAMREF }}
           TRAVELOKA_AUSTRALIA_CAMREF: ${{ secrets.TRAVELOKA_AUSTRALIA_CAMREF || vars.TRAVELOKA_AUSTRALIA_CAMREF }}
+          # Partnerize's API, which lists those campaigns' banners (partnerizeBanners.ts). The two
+          # keys are credentials: set them as secrets.
+          PARTNERIZE_APPLICATION_KEY: ${{ secrets.PARTNERIZE_APPLICATION_KEY || vars.PARTNERIZE_APPLICATION_KEY }}
+          PARTNERIZE_USER_API_KEY: ${{ secrets.PARTNERIZE_USER_API_KEY || vars.PARTNERIZE_USER_API_KEY }}
+          PARTNERIZE_PUBLISHER_ID: ${{ secrets.PARTNERIZE_PUBLISHER_ID || vars.PARTNERIZE_PUBLISHER_ID }}
           # TRAVELOKA_HOTEL_GEO_<CITY>, RECOMMENDATION_DEAL_<NAME> and TRAVELOKA_BANNER_<NAME> are one
           # variable per city, deal or banner, so they cannot be listed by name: every variable is
           # handed over as JSON, and the script keeps those three families. Variables only; none is
@@ -499,6 +504,9 @@ jobs:
           add TRAVELOKA_MALAYSIA_CAMREF        "${TRAVELOKA_MALAYSIA_CAMREF:-}"
           add TRAVELOKA_KOREA_CAMREF           "${TRAVELOKA_KOREA_CAMREF:-}"
           add TRAVELOKA_AUSTRALIA_CAMREF       "${TRAVELOKA_AUSTRALIA_CAMREF:-}"
+          add PARTNERIZE_APPLICATION_KEY       "${PARTNERIZE_APPLICATION_KEY:-}"
+          add PARTNERIZE_USER_API_KEY          "${PARTNERIZE_USER_API_KEY:-}"
+          add PARTNERIZE_PUBLISHER_ID          "${PARTNERIZE_PUBLISHER_ID:-}"
 
           # Each TRAVELOKA_HOTEL_GEO_*, RECOMMENDATION_DEAL_* and TRAVELOKA_BANNER_* variable, as
           # KEY=value. A value over more than one line would break the env file, so it is left out

@@ -54,11 +54,12 @@ const BannerQuery = z.object({ slot: z.enum(BANNER_SLOTS) });
  * visitor, or `banner: null`. Their country picks the campaign. The answer differs by country, so
  * it is cached by the browser alone, never by a shared cache.
  */
-router.get('/banner', (req: Request, res: Response, next: NextFunction) => {
+router.get('/banner', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { slot } = BannerQuery.parse(req.query);
+        const answer = await partnerBanner(slot, req.get('cf-ipcountry'));
         res.set('Cache-Control', 'private, max-age=300');
-        res.json(partnerBanner(slot, req.get('cf-ipcountry')));
+        res.json(answer);
     } catch (err) {
         next(err);
     }

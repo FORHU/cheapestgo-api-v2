@@ -10,6 +10,8 @@ import { rankPicks } from '@/lib/recommendations/ranking';
 import { travelpayoutsConfigured } from '@/lib/recommendations/configured';
 import { anyTravelokaCampaign, travelokaCampaign, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 import { bannerFor, type BannerSlot, type PartnerBannerResponse } from '@/lib/recommendations/banners';
+import { autoBannerFor } from '@/lib/recommendations/partnerizeBanners';
+import { partnerizeBanners } from '@/services/partnerizeBanners.service';
 import {
     subIdFor,
     type Candidate, type CandidateRequest, type RecommendationsMarket, type RecommendationsRequest, type RecommendationsResponse,
@@ -117,11 +119,15 @@ export async function recommend(req: RecommendationsRequest, visitorCountry?: st
 }
 
 /**
- * GET /api/v2/recommendations/banner: the Traveloka banner a page's slot shows this visitor
- * (lib/recommendations/banners.ts), or null. Their country picks the campaign. It does not wait on
- * recommenderEnabled(): a banner needs only its campaign and itself.
+ * GET /api/v2/recommendations/banner: the Traveloka banner a page's slot shows this visitor, or
+ * null. Their country picks the campaign. A TRAVELOKA_BANNER_* banner that names the slot comes
+ * first (lib/recommendations/banners.ts); without one, the campaign's own from Partnerize's API
+ * (partnerizeBanners.ts). It does not wait on recommenderEnabled(): a banner needs only its
+ * campaign and itself.
  */
-export function partnerBanner(slot: BannerSlot, visitorCountry?: string): PartnerBannerResponse {
+export async function partnerBanner(slot: BannerSlot, visitorCountry?: string): Promise<PartnerBannerResponse> {
     const { traveloka, market } = visitorMarket(visitorCountry);
-    return { banner: bannerFor(slot, traveloka, config.TRAVELOKA_BANNERS), market };
+    if (!traveloka) return { banner: null, market };
+    const set = bannerFor(slot, traveloka, config.TRAVELOKA_BANNERS);
+    return { banner: set ?? autoBannerFor(slot, traveloka, await partnerizeBanners()), market };
 }

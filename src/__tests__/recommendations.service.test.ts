@@ -13,6 +13,8 @@ const cfg = vi.hoisted(() => ({
     TRAVELOKA_BANNERS: [] as unknown[],
 }));
 vi.mock('@/config', () => ({ config: cfg }));
+const auto = vi.hoisted(() => ({ banners: vi.fn() }));
+vi.mock('@/services/partnerizeBanners.service', () => ({ partnerizeBanners: auto.banners }));
 
 import { partnerBanner, recommenderEnabled, toPick, visitorMarket } from '@/services/recommendations.service';
 import type { Candidate } from '@/lib/recommendations/types';
@@ -27,6 +29,7 @@ beforeEach(() => {
     cfg.TRAVELOKA_AUSTRALIA_CAMREF = undefined;
     cfg.RECOMMENDATION_DEALS = [];
     cfg.TRAVELOKA_BANNERS = [];
+    auto.banners.mockReset().mockResolvedValue([]);
 });
 
 describe('recommenderEnabled', () => {
@@ -106,6 +109,14 @@ const bannerOf = (market: string, camref: string, alt: string) => ({
     width: 728, height: 90, alt,
 });
 
+/** A banner Partnerize lists for a campaign, as the service keeps it. */
+const autoOf = (camref: string, alt: string, extra: Record<string, unknown> = {}) => ({
+    camref, creativeId: `c-${alt}`, shape: 'wide',
+    href: `https://prf.hn/click/camref:${camref}/creativeref:c-${alt}`,
+    image: { src: `https://creative.prf.hn/source/camref:${camref}/creativeref:c-${alt}`, width: 728, height: 90, alt },
+    startsAt: null, endsAt: null, addedAt: 0, ...extra,
+});
+
 describe('partnerBanner', () => {
     beforeEach(() => {
         cfg.TRAVELOKA_MALAYSIA_CAMREF = 'my1';
@@ -113,8 +124,8 @@ describe('partnerBanner', () => {
         cfg.TRAVELOKA_BANNERS = [bannerOf('MY', 'my1', 'Malaysia'), bannerOf('global', 'gl1', 'Global')];
     });
 
-    it("gives a visitor their own campaign's banner, and says whose it is", () => {
-        expect(partnerBanner('landing', 'my')).toEqual({
+    it("gives a visitor their own campaign's banner, and says whose it is", async () => {
+        expect(await partnerBanner('landing', 'my')).toEqual({
             banner: {
                 href: 'https://prf.hn/click/camref:my1/creativeref:1',
                 image: { src: 'https://prf.hn/display/camref:my1/creativeref:1', width: 728, height: 90, alt: 'Malaysia' },
@@ -123,20 +134,44 @@ describe('partnerBanner', () => {
         });
     });
 
-    it('gives a visitor elsewhere, or of unknown country, the global banner', () => {
-        expect(partnerBanner('landing', 'PH').banner?.image.alt).toBe('Global');
-        expect(partnerBanner('hotel_search').banner?.image.alt).toBe('Global');
-        expect(partnerBanner('hotel_search').market).toEqual({ country: null, traveloka: 'global' });
+    it('gives a visitor elsewhere, or of unknown country, the global banner', async () => {
+        expect((await partnerBanner('landing', 'PH')).banner?.image.alt).toBe('Global');
+        expect((await partnerBanner('hotel_search')).banner?.image.alt).toBe('Global');
+        expect((await partnerBanner('hotel_search')).market).toEqual({ country: null, traveloka: 'global' });
     });
 
-    it('gives nothing for a slot no banner names, or while the visitor has no campaign', () => {
-        expect(partnerBanner('flight_search', 'MY').banner).toBeNull();
+    it('gives nothing for a slot no banner names, or while the visitor has no campaign', async () => {
+        expect((await partnerBanner('flight_search', 'MY')).banner).toBeNull();
         cfg.TRAVELOKA_CAMREF = undefined;
-        expect(partnerBanner('landing', 'PH')).toEqual({ banner: null, market: { country: 'PH', traveloka: null } });
+        expect(await partnerBanner('landing', 'PH')).toEqual({ banner: null, market: { country: 'PH', traveloka: null } });
     });
 
-    it("gives a visitor whose country's campaign is unset the global banner", () => {
+    it("gives a visitor whose country's campaign is unset the global banner", async () => {
         cfg.TRAVELOKA_MALAYSIA_CAMREF = undefined;
-        expect(partnerBanner('landing', 'MY').banner?.image.alt).toBe('Global');
+        expect((await partnerBanner('landing', 'MY')).banner?.image.alt).toBe('Global');
+    });
+
+    it("fills a slot no TRAVELOKA_BANNER_* names with the campaign's banner from Partnerize", async () => {
+        auto.banners.mockResolvedValue([autoOf('gl1', 'Auto global'), autoOf('my1', 'Auto Malaysia')]);
+        expect(await partnerBanner('flight_search', 'MY')).toEqual({
+            banner: {
+                href: 'https://prf.hn/click/camref:my1/creativeref:c-Auto Malaysia',
+                image: { src: 'https://creative.prf.hn/source/camref:my1/creativeref:c-Auto Malaysia', width: 728, height: 90, alt: 'Auto Malaysia' },
+            },
+            market: { country: 'MY', traveloka: 'MY' },
+        });
+    });
+
+    it('lets a TRAVELOKA_BANNER_* banner win over the ones from Partnerize', async () => {
+        auto.banners.mockResolvedValue([autoOf('my1', 'Auto Malaysia')]);
+        expect((await partnerBanner('landing', 'MY')).banner?.image.alt).toBe('Malaysia');
+        expect(auto.banners).not.toHaveBeenCalled();
+    });
+
+    it('asks Partnerize nothing for a visitor with no campaign', async () => {
+        cfg.TRAVELOKA_CAMREF = undefined;
+        cfg.TRAVELOKA_BANNERS = [];
+        expect((await partnerBanner('landing', 'PH')).banner).toBeNull();
+        expect(auto.banners).not.toHaveBeenCalled();
     });
 });

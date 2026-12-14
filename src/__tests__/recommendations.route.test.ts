@@ -82,7 +82,7 @@ describe('GET /recommendations/banner', () => {
             banner: { href: 'https://prf.hn/click/camref:my1', image: { src: 'https://prf.hn/display/x', width: 728, height: 90, alt: 'Deals' } },
             market: { country: 'MY', traveloka: 'MY' },
         };
-        partnerBanner.mockReturnValue(answer);
+        partnerBanner.mockResolvedValue(answer);
         const res = await get('?slot=landing', { 'CF-IPCountry': 'MY' });
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual(answer);
@@ -92,9 +92,15 @@ describe('GET /recommendations/banner', () => {
     });
 
     it('asks for an unknown country when the header is missing', async () => {
-        partnerBanner.mockReturnValue(NO_BANNER);
+        partnerBanner.mockResolvedValue(NO_BANNER);
         await get('?slot=hotel_search');
         expect(partnerBanner).toHaveBeenCalledWith('hotel_search', undefined);
+    });
+
+    it('passes a failure on, as the other routes do', async () => {
+        partnerBanner.mockRejectedValue(new Error('boom'));
+        const res = await get('?slot=landing');
+        expect(res.status).toBe(500);
     });
 
     it('refuses a slot that is not one of the banner slots with 422', async () => {

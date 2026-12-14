@@ -22,9 +22,13 @@
  *    each Traveloka campaign's visitors. Open each: it must land on the deal's page. A Traveloka
  *    page on one country's storefront is offered only to that country's visitors. A variable that
  *    did not parse is listed at the top, by config.ts, with what is wrong with it.
- * 5. For each Traveloka campaign with a camref: which TRAVELOKA_BANNER_* banner each page slot
- *    shows its visitors. Open each click link: it must land on Traveloka, and the click shows in
- *    that campaign in Partnerize. A banner no visitor would see is listed with why.
+ * 5. With the three Partnerize values set (a real call): for each Traveloka campaign, how many
+ *    creatives Partnerize lists, how many became banners, and why the rest were skipped. A camref
+ *    the account does not have is named. Then, for each campaign with a camref: which banner each
+ *    page slot shows its visitors, and whether it came from a TRAVELOKA_BANNER_* variable or from
+ *    Partnerize. Open each click link: it must land on Traveloka, and the click shows in that
+ *    campaign in Partnerize. Open each image link: it must be the banner. A TRAVELOKA_BANNER_*
+ *    banner no visitor would see is listed with why.
  * 6. With the three Travelpayouts values set (a real call): converts a link for each Travelpayouts
  *    program, Aviasales included, and prints OK or FAIL. FAIL means the account has not joined that
  *    program: leave it out of TRAVELPAYOUTS_PROGRAMS, and name every OK one.
@@ -44,8 +48,9 @@ import { partnerCandidates } from '@/lib/recommendations/candidates/partners';
 import { dealLink } from '@/lib/recommendations/candidates/deals';
 import { toAffiliateLinks } from '@/lib/recommendations/affiliate';
 import { travelpayoutsConfigured, travelpayoutsJoined } from '@/lib/recommendations/configured';
-import { travelokaCampaign, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
+import { travelokaCampaigns } from '@/lib/recommendations/travelokaMarkets';
 import { BANNER_SLOTS, bannerFor } from '@/lib/recommendations/banners';
+import { autoBannerFor, fetchPartnerizeBanners, partnerizeConfigured, type AutoBanner } from '@/lib/recommendations/partnerizeBanners';
 import { CompareRequest, RecommendationsRequest } from '@/lib/recommendations/types';
 import { recommend, recommenderEnabled } from '@/services/recommendations.service';
 import { compareOffers } from '@/services/priceComparison.service';
@@ -67,13 +72,8 @@ const SAMPLE = RecommendationsRequest.parse({
     ] },
 });
 
-/** Each Traveloka campaign with a camref, once: ZZ is a country no campaign covers, so the global one. */
-const CAMPAIGNS: TravelokaCampaign[] = [...new Map(
-    ['ID', 'MY', 'KR', 'AU', 'ZZ'].flatMap(country => {
-        const campaign = travelokaCampaign(country);
-        return campaign ? [[campaign.market, campaign] as const] : [];
-    }),
-).values()];
+/** Each Traveloka campaign with a camref, once: the countries' first, then the global one. */
+const CAMPAIGNS = travelokaCampaigns();
 
 async function main() {
     console.log('1) Partner links for a sample Seoul trip — open each and check where it lands:');
@@ -140,15 +140,35 @@ async function main() {
     }
 
     console.log('\n5) Traveloka banners — what each page slot shows each campaign\'s visitors:');
-    if (config.TRAVELOKA_BANNERS.length === 0) {
-        console.log('   SKIP: no TRAVELOKA_BANNER_* variable set.');
-    } else if (CAMPAIGNS.length === 0) {
+    if (CAMPAIGNS.length === 0) {
         console.log('   SKIP: a banner needs its campaign\'s TRAVELOKA_*CAMREF.');
     } else {
+        let auto: AutoBanner[] = [];
+        if (!partnerizeConfigured()) {
+            console.log('   Partnerize: SKIP, set PARTNERIZE_APPLICATION_KEY, PARTNERIZE_USER_API_KEY and PARTNERIZE_PUBLISHER_ID to read the campaigns\' banners from it.');
+        } else {
+            const got = await fetchPartnerizeBanners(CAMPAIGNS);
+            if (!got) console.log('   Partnerize: FAIL, see the warning above (a wrong key or publisher id answers 401 or 403).');
+            for (const r of got?.report ?? []) {
+                if (!r.campaignId) {
+                    console.log(`   Partnerize, ${r.market} campaign: its camref ${r.camref} is not among the account's campaigns`);
+                    continue;
+                }
+                const mine = got?.banners.filter(b => b.camref === r.camref) ?? [];
+                const shapes = (['large', 'wide'] as const).map(s => `${mine.filter(b => b.shape === s).length} ${s}`).join(', ');
+                console.log(`   Partnerize, ${r.market} campaign ${r.campaignId}: ${r.found} creatives, ${r.kept} kept (${shapes})`);
+                const reasons = new Map<string, number>();
+                for (const s of r.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
+                for (const [reason, n] of reasons) console.log(`     skipped ${n}: ${reason}`);
+            }
+            auto = got?.banners ?? [];
+        }
         for (const campaign of CAMPAIGNS) {
             for (const slot of BANNER_SLOTS) {
-                const banner = bannerFor(slot, campaign, config.TRAVELOKA_BANNERS);
-                const shown = banner ? `${banner.image.alt} (${banner.image.width}×${banner.image.height}) → ${banner.href}` : 'none';
+                const set = bannerFor(slot, campaign, config.TRAVELOKA_BANNERS);
+                const banner = set ?? autoBannerFor(slot, campaign, auto);
+                const from = set ? 'TRAVELOKA_BANNER_*' : 'Partnerize';
+                const shown = banner ? `${banner.image.alt} (${banner.image.width}×${banner.image.height}), from ${from} → ${banner.href}` : 'none';
                 console.log(`   ${campaign.market} visitors, ${slot}: ${shown}`);
             }
         }

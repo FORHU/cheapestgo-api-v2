@@ -9,7 +9,7 @@ const cfg = vi.hoisted(() => ({
 }));
 vi.mock('@/config', () => ({ config: cfg }));
 
-import { anyTravelokaCampaign, opensOn, travelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
+import { anyTravelokaCampaign, opensOn, travelokaCampaign, travelokaCampaigns } from '@/lib/recommendations/travelokaMarkets';
 
 const GLOBAL = { market: 'global', camref: 'global1', site: 'https://www.traveloka.com/en-en' };
 
@@ -96,5 +96,19 @@ describe('opensOn', () => {
         expect(opensOn('https://www.traveloka.com/en-id/activities/indonesia/product/nusa-penida-1', korea)).toBe(false);
         expect(opensOn('https://www.traveloka.com/en-id/hotel', GLOBAL)).toBe(false);
         expect(opensOn('https://www.traveloka.com/en-en/hotel', GLOBAL)).toBe(true);
+    });
+});
+
+describe('travelokaCampaigns', () => {
+    it('lists every campaign with a camref, the global one last', () => {
+        cfg.TRAVELOKA_KOREA_CAMREF = undefined;
+        expect(travelokaCampaigns().map(c => [c.market, c.camref])).toEqual([
+            ['ID', 'id1'], ['MY', 'my1'], ['AU', 'au1'], ['global', 'global1'],
+        ]);
+    });
+
+    it('lists none while no camref is set', () => {
+        for (const key of Object.keys(cfg) as Array<keyof typeof cfg>) cfg[key] = undefined;
+        expect(travelokaCampaigns()).toEqual([]);
     });
 });

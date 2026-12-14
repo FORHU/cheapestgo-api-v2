@@ -66,6 +66,13 @@ const schema = z.object({
     TRAVELOKA_MALAYSIA_CAMREF: camref,
     TRAVELOKA_KOREA_CAMREF: camref,
     TRAVELOKA_AUSTRALIA_CAMREF: camref,
+    // Partnerize's API, which lists every banner on the campaigns above
+    // (lib/recommendations/partnerizeBanners.ts). Partnerize → Account settings: the application
+    // key, the user API key (both credentials) and the publisher id. With any unset, banners come
+    // only from TRAVELOKA_BANNER_* variables.
+    PARTNERIZE_APPLICATION_KEY: z.string().trim().optional(),
+    PARTNERIZE_USER_API_KEY: z.string().trim().optional(),
+    PARTNERIZE_PUBLISHER_ID: z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the publisher id only, e.g. 1100l123456').optional(),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
