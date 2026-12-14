@@ -1,4 +1,6 @@
 import { config } from '@/config';
+import { type StaffBrand } from '@/lib/admin/staffBrand';
+import { AppError } from '@/middleware/error.middleware';
 import { canonicalBrandName, fromNoReply } from '@/lib/brand';
 import { mailConfigured, mailTransport } from '@/lib/email/mailer';
 import {
@@ -8,7 +10,7 @@ import {
 } from '@/lib/email/templates';
 import { getDuffelBalances } from '@/lib/flights/duffel';
 import { schedule, lastScheduled } from '@/lib/monitoring/schedule';
-import { localTelemetry } from '@/lib/monitoring/local';
+import { localTelemetry, telemetryForBrand } from '@/lib/monitoring/local';
 import {
     deviceVersions,
     jobHistory,
@@ -27,25 +29,35 @@ export async function reviews(before?: bigint) {
     };
 }
 
-export async function supplierHealth() {
-    return { calls: await latestSupplierCalls() };
+function sourceCalls(brand: StaffBrand, provider?: string) {
+    const store = telemetryForBrand(brand);
+    if (brand !== 'All' && (!store || canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME) !== brand)) {
+        throw new AppError(503, `Supplier activity for ${brand} is unavailable on this API.`, 'BRAND_SOURCE_UNAVAILABLE');
+    }
+    return store?.supplierCalls(provider);
 }
 
-export async function travelgatex() {
+export async function supplierHealth(brand: StaffBrand = 'All') {
+    return { recentCalls: sourceCalls(brand), calls: brand === 'All' ? await latestSupplierCalls() : [] };
+}
+
+export async function travelgatex(brand: StaffBrand = 'All') {
     return {
         configured: Boolean(config.TRAVELGATEX_API_KEY),
         context: process.env.TRAVELGATEX_CONTEXT || 'OTV',
-        calls: await latestSupplierCalls('travelgatex'),
+        recentCalls: sourceCalls(brand, 'travelgatex'),
+        calls: brand === 'All' ? await latestSupplierCalls('travelgatex') : [],
     };
 }
 
-export async function duffel() {
+export async function duffel(brand: StaffBrand = 'All') {
     const token = config.DUFFEL_ACCESS_TOKEN;
+    const recentCalls = sourceCalls(brand, 'duffel');
     const [calls, balances] = await Promise.all([
-        latestSupplierCalls('duffel'),
+        brand === 'All' ? latestSupplierCalls('duffel') : [],
         token ? getDuffelBalances(token, false, AbortSignal.timeout(4000)).catch(() => null) : null,
     ]);
-    return { configured: Boolean(token), balances, calls };
+    return { configured: Boolean(token), balances, calls, recentCalls };
 }
 
 export async function mobile() {

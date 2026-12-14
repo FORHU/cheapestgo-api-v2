@@ -5,6 +5,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { prisma } from '@/lib/prisma';
+import { staffBrand } from '@/lib/admin/staffBrand';
 
 /**
  * The reading end of #118. Filtered, paginated, and nothing here ever writes — the "nothing
@@ -22,6 +23,7 @@ const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 const dateBound = z.union([z.string().date(), z.string().datetime()]);
 const filters = z.object({
+    brand:    staffBrand.optional(),
     staff:    z.string().trim().min(1).max(200).optional(),
     action:   z.string().trim().min(1).max(80).optional(),
     resource: z.string().trim().min(1).max(120).optional(),
@@ -37,6 +39,7 @@ const newestFirst: Prisma.admin_audit_logOrderByWithRelationInput[] = [{ created
 
 function auditWhere(q: z.infer<typeof filters>): Prisma.admin_audit_logWhereInput {
     const where: Prisma.admin_audit_logWhereInput = {};
+    if (q.brand && q.brand !== 'All') where.subject_brand = { is: { brand: q.brand } };
     if (q.staff) {
         where.OR = [
             { admin_email: { contains: q.staff, mode: 'insensitive' } },

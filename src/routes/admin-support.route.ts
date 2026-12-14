@@ -9,6 +9,7 @@ import multer from 'multer';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/support/attachments';
 import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
 import { DEPARTMENTS, departmentForRole } from '@/lib/support/departments';
+import { readBrand } from '@/lib/admin/staffBrand';
 import { createEscalation, departmentQueue, handleEscalation, threadEscalations } from '@/services/supportEscalations.service';
 import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 
@@ -43,7 +44,7 @@ router.get('/escalations', receive, async (req, res, next) => {
     try {
         const { status, page } = z.object({ status: z.enum(['open', 'handled']).default('open'),
             page: z.coerce.number().int().min(1).max(1000000).default(1) }).parse(req.query);
-        res.json({ success: true, data: await departmentQueue(departmentForRole(req.user!.role)!, status, page) });
+        res.json({ success: true, data: await departmentQueue(departmentForRole(req.user!.role)!, status, page, readBrand(req.query.brand)) });
     } catch (err) { next(err); }
 });
 
@@ -109,7 +110,7 @@ router.get('/conversations', async (req: Request, res: Response, next: NextFunct
         const { filter } = z.object({
             filter: z.enum(['unassigned', 'mine', 'assigned', 'resolved']).default('unassigned'),
         }).parse(req.query);
-        const data = await svc.listInbox(actorOf(req), filter);
+        const data = await svc.listInbox(actorOf(req), filter, readBrand(req.query.brand));
         return res.json({ success: true, data });
     } catch (err) { next(err); }
 });
@@ -133,8 +134,16 @@ router.get('/stream', async (req: Request, res: Response, next: NextFunction) =>
 router.get('/conversations/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        const data = await svc.getForAgent(actorOf(req), id);
+        const data = await svc.getForAgent(actorOf(req), id, readBrand(req.query.brand));
         return res.json({ success: true, data });
+    } catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/messages/:messageId/translation', async (req, res, next) => {
+    try {
+        const { id, messageId } = z.object({ id: z.string().uuid(), messageId: z.string().uuid() }).parse(req.params);
+        await svc.retryCustomerTranslation(actorOf(req), id, messageId);
+        res.status(200).json({ success: true });
     } catch (err) { next(err); }
 });
 
@@ -237,7 +246,7 @@ router.get('/agents', requirePermission('support.conversations.assign'), async (
 /** Two integers for the sidebar badge, which renders on every admin page and polls. */
 router.get('/counts', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        return res.json({ success: true, data: await svc.counts(actorOf(req)) });
+        return res.json({ success: true, data: await svc.counts(actorOf(req), readBrand(req.query.brand)) });
     } catch (err) { next(err); }
 });
 
@@ -262,7 +271,7 @@ router.patch('/conversations/:id/priority', async (req: Request, res: Response, 
 router.get('/conversations/:id/bookings', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        return res.json({ success: true, data: await svc.linkedBookings(actorOf(req), id) });
+        return res.json({ success: true, data: await svc.linkedBookings(actorOf(req), id, readBrand(req.query.brand)) });
     } catch (err) { next(err); }
 });
 

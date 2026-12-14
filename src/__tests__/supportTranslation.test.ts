@@ -23,6 +23,25 @@ import {
 
 const SOURCE_KO = '호텔에 도착했는데 제 예약이 없다고 합니다. 도와주세요.';
 
+describe('storefront support questions', () => {
+    it('rejects a Chinese paraphrase labelled as an English translation', () => {
+        expect(guardTranslation('付款发生了问题', '支付出现问题', 'en')).toBeNull();
+    });
+    it('reads the Chinese payment question without a translation service', async () => {
+        vi.stubEnv('TRANSLATION_BASE_URL', '');
+        vi.stubEnv('CHAT_WONDER_API_URL', '');
+        const request = vi.spyOn(globalThis, 'fetch');
+        try {
+            expect(await translate('支付出现问题', 'en')).toBe('A payment problem');
+            expect(await translate('支付出现问题，请帮我确认金额', 'en')).toBeNull();
+            expect(request).not.toHaveBeenCalled();
+        } finally {
+            request.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
 describe('guardTranslation — refusals are never stored', () => {
     // Verbatim refusals from the measured runs.
     const REFUSALS = [

@@ -1,11 +1,14 @@
-﻿import { z } from 'zod';
+import { z } from 'zod';
 import { getStripe } from '@/lib/stripe';
 import { formatStripeAmount } from '@/lib/pricing';
 import { bookingsForIntents } from '@/repositories/payments.repository';
+import { attributedBrand, attributedPaymentIds, staffBrand } from '@/lib/admin/staffBrand';
+import { prisma } from '@/lib/prisma';
 
 export const activityQuery = z
     .object({
         kind: z.enum(['intents', 'charges', 'disputes']),
+        brand: staffBrand.optional(),
         cursor: z
             .string()
             .regex(/^(pi|ch|py|dp)_[a-zA-Z0-9]+$/)
@@ -46,6 +49,7 @@ async function readBatch(q: ActivityQuery, cursor?: string) {
             more: result.has_more,
             rows: result.data.map((i) => ({
                 id: i.id,
+                brand: attributedBrand(i.metadata?.brand, i.metadata?.bookingReference),
                 intent: i.id,
                 status: i.status,
                 live: i.livemode,
@@ -63,6 +67,7 @@ async function readBatch(q: ActivityQuery, cursor?: string) {
             more: result.has_more,
             rows: result.data.map((c) => ({
                 id: c.id,
+                brand: attributedBrand(c.metadata?.brand, c.metadata?.bookingReference),
                 intent: stripeId(c.payment_intent),
                 status: c.status,
                 live: c.livemode,
@@ -79,6 +84,7 @@ async function readBatch(q: ActivityQuery, cursor?: string) {
         more: result.has_more,
         rows: result.data.map((d) => ({
             id: d.id,
+            brand: attributedBrand(d.metadata?.brand, d.metadata?.bookingReference),
             intent: stripeId(d.payment_intent),
             status: d.status,
             live: d.livemode,
@@ -98,8 +104,14 @@ export async function stripeActivity(q: ActivityQuery) {
     let next = q.cursor;
     for (let batch = 0; batch < 3; batch++) {
         const { more, rows: candidates } = await readBatch(q, next);
+        const scoped = q.brand && q.brand !== 'All';
+        const unattributed = candidates.flatMap(r => !r.brand && r.intent ? [r.intent] : []);
+        const local = q.brand && scoped && unattributed.length ? await prisma.$queryRaw<{ payment_intent_id: string }[]>(
+            attributedPaymentIds(q.brand, unattributed)) : [];
+        const matching = new Set(local.map(b => b.payment_intent_id));
         for (const [index, r] of candidates.entries()) {
             if (
+                (!scoped || (r.brand ? r.brand === q.brand : r.intent && matching.has(r.intent))) &&
                 (!q.status || r.status === q.status) &&
                 (!q.currency || q.currency.toLowerCase() === r.currency) &&
                 (!q.amount || Number(r.amount) === Number(q.amount))
@@ -115,7 +127,7 @@ export async function stripeActivity(q: ActivityQuery) {
         if (!next) break;
     }
     const ids = [...new Set(rows.flatMap((r) => (r.intent ? [r.intent] : [])))];
-    const bookings = await bookingsForIntents(ids);
+    const bookings = q.brand && q.brand !== 'All' ? await bookingsForIntents(ids, q.brand) : await bookingsForIntents(ids);
     return {
         items: rows.map((r) => ({
             ...r,

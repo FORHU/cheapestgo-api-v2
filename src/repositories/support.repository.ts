@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { recordBrand, type StaffBrand } from '@/lib/admin/staffBrand';
 import { prisma } from '@/lib/prisma';
 import { SUPPORT_DESK_ROLES } from '@/lib/auth/roles';
 import { URGENCY_SQL } from '@/lib/support/urgency';
@@ -14,7 +15,7 @@ import type { SupportAttachmentView } from '@/lib/support/attachments';
  */
 export type SupportStatus = 'ai_active' | 'waiting_human' | 'human_active' | 'resolved';
 
-export type SupportSender = 'guest' | 'ai' | 'agent' | 'system';
+export type SupportSender = 'guest' | 'customer' | 'ai' | 'agent' | 'system';
 
 export interface SupportConversationRow {
     id:                 string;
@@ -98,9 +99,10 @@ export class SupportRepository {
         return rows[0] ?? null;
     }
 
-    async findForStaff(conversationId: string): Promise<StaffConversationRow | null> {
+    async findForStaff(conversationId: string, brand: StaffBrand = 'All'): Promise<StaffConversationRow | null> {
         const [row] = await prisma.$queryRaw<StaffConversationRow[]>(Prisma.sql`
             SELECT ${STAFF_CONVERSATION_COLUMNS} FROM support_conversations c WHERE c.id = ${conversationId}::uuid
+                ${brand === 'All' ? Prisma.empty : Prisma.sql`AND ${recordBrand(Prisma.sql`c.source_brand`)} = ${brand}`}
         `);
         return row ?? null;
     }
@@ -182,7 +184,7 @@ export class SupportRepository {
      * conversation the moment the panel opens, so without this the queue fills with chats
      * nobody ever wrote in.
      */
-    async listInbox(filter: InboxFilter, adminId: string): Promise<InboxRow[]> {
+    async listInbox(filter: InboxFilter, adminId: string, brand: StaffBrand = 'All'): Promise<InboxRow[]> {
         const written = Prisma.sql`EXISTS (SELECT 1 FROM support_messages m
                                             WHERE m.conversation_id = c.id AND m.sender_type = 'guest')`;
         const where =
@@ -205,6 +207,7 @@ export class SupportRepository {
                      WHERE m.conversation_id = c.id) AS message_count
               FROM support_conversations c
              WHERE ${where}
+               ${brand === 'All' ? Prisma.empty : Prisma.sql`AND ${recordBrand(Prisma.sql`c.source_brand`)} = ${brand}`}
              ORDER BY ${order}
              LIMIT 100
         `);
@@ -275,20 +278,38 @@ export class SupportRepository {
      * reader show "translating…" rather than a message that changes under them, and what makes
      * the settles below idempotent — two runs of the same message cannot both land.
      */
-    async markTranslationPending(messageId: string, lang: string): Promise<void> {
-        await prisma.$executeRaw(Prisma.sql`
+    async markTranslationPending(messageId: string, lang: string): Promise<boolean> {
+        const changed = await prisma.$executeRaw(Prisma.sql`
             UPDATE support_messages
                SET translation_status = 'pending', translated_lang = ${lang}
              WHERE id = ${messageId}::uuid AND translation_status IS NULL
         `);
+        return changed > 0;
+    }
+
+    async incomingForTranslation(conversationId: string, messageId: string) {
+        return prisma.support_messages.findFirst({
+            where: { id: messageId, conversation_id: conversationId, sender_type: { in: ['guest', 'customer'] } },
+            select: { body: true, translation_status: true, translated_lang: true, translated_body: true },
+        });
+    }
+
+    // Publish the first usable answer, including when recovery starts during a staff retry.
+    async saveEnglishRetry(conversationId: string, messageId: string, rendered: string | null, invalidEnglish: string | null) {
+        return prisma.support_messages.updateMany({
+            where: { id: messageId, conversation_id: conversationId, sender_type: { in: ['guest', 'customer'] },
+                OR: [{ translation_status: null }, { translation_status: 'untranslated' },
+                    ...(rendered ? [{ translation_status: 'pending', translated_lang: 'en' }] : []),
+                    ...(invalidEnglish ? [{ translation_status: 'translated', translated_lang: 'en', translated_body: invalidEnglish }] : [])] },
+            data: { translated_body: rendered, translated_lang: 'en', translation_status: rendered ? 'translated' : 'untranslated' },
+        });
     }
 
     /**
      * Store a rendering beside the author's words, which are never touched.
      *
-     * Only onto a row still pending, and the caller is told whether it landed: a second run
-     * that finished first has already said what this one would, and a back-translation must
-     * not be made of a rendering that was not the one stored.
+     * Recovery may overlap another attempt. An empty failed result can be improved. The first
+     * successful rendering wins, and only its writer makes the back-translation.
      */
     async settleTranslated(messageId: string, translated: string, lang: string): Promise<boolean> {
         const rows = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
@@ -296,7 +317,8 @@ export class SupportRepository {
                SET translated_body    = ${translated},
                    translated_lang    = ${lang},
                    translation_status = 'translated'
-             WHERE id = ${messageId}::uuid AND translation_status = 'pending'
+             WHERE id = ${messageId}::uuid AND translation_status IN ('pending', 'untranslated')
+               AND translated_body IS NULL AND (translated_lang = ${lang} OR translated_lang IS NULL)
             RETURNING id
         `);
         return rows.length > 0;
@@ -330,7 +352,8 @@ export class SupportRepository {
     }
 
     /**
-     * Translations a stopped process left in flight.
+     * Recover pending translations first. Use up to five remaining slots for older customer
+     * messages in our supported scripts that never entered the translation queue.
      *
      * `pending` is written before the engine is called, so a deploy or a crash mid-call leaves
      * a row that nothing is coming back to settle — and a reply held for its translation is
@@ -341,15 +364,23 @@ export class SupportRepository {
      * minutes, so three is past anything still working.
      */
     async findStalledTranslations(olderThanMs: number, limit = 50): Promise<{
-        id: string; conversation_id: string; sender_type: string; body: string; locale: string;
+        id: string; conversation_id: string; sender_type: string; body: string; locale: string; translation_status: string | null;
     }[]> {
         return prisma.$queryRaw`
-            SELECT m.id, m.conversation_id, m.sender_type, m.body, c.locale
-              FROM support_messages m
+            WITH candidates AS (
+                (SELECT id FROM support_messages WHERE translation_status = 'pending'
+                    AND created_at < now() - (${olderThanMs} * interval '1 millisecond')
+                    ORDER BY created_at, id LIMIT ${limit})
+                UNION ALL
+                (SELECT id FROM support_messages WHERE translation_status IS NULL AND sender_type IN ('guest','customer')
+                    AND body COLLATE "C" ~ '[가-힯ᄀ-ᇿ㄰-㆏぀-ゟ゠-ヿ一-鿿]'
+                    AND created_at < now() - (${olderThanMs} * interval '1 millisecond')
+                    ORDER BY created_at, id LIMIT ${Math.min(limit, 5)})
+            )
+            SELECT m.id, m.conversation_id, m.sender_type, m.body, c.locale, m.translation_status
+              FROM candidates JOIN support_messages m ON m.id = candidates.id
               JOIN support_conversations c ON c.id = m.conversation_id
-             WHERE m.translation_status = 'pending'
-               AND m.created_at < now() - (${olderThanMs} * interval '1 millisecond')
-             ORDER BY m.created_at
+             ORDER BY m.translation_status NULLS LAST, m.created_at, m.id
              LIMIT ${limit}
         `;
     }
@@ -564,7 +595,7 @@ export class SupportRepository {
      * Unassigned counts only chats a customer has actually written in. A conversation that
      * reached `waiting_human` without a guest message is a widget someone opened and left.
      */
-    async inboxCounts(actorId: string): Promise<{ unassigned: number; mine: number; mineWaiting: number }> {
+    async inboxCounts(actorId: string, brand: StaffBrand = 'All'): Promise<{ unassigned: number; mine: number; mineWaiting: number }> {
         const rows = await prisma.$queryRaw<Array<{ unassigned: bigint; mine: bigint; mineWaiting: bigint }>>(Prisma.sql`
             SELECT
                 count(*) FILTER (WHERE c.assigned_admin_id IS NULL
@@ -574,6 +605,7 @@ export class SupportRepository {
                 count(*) FILTER (WHERE c.assigned_admin_id = ${actorId}::uuid AND c.status <> 'resolved') AS mine,
                 count(*) FILTER (WHERE c.assigned_admin_id = ${actorId}::uuid AND c.status = 'waiting_human') AS "mineWaiting"
               FROM support_conversations c
+              ${brand === 'All' ? Prisma.empty : Prisma.sql`WHERE ${recordBrand(Prisma.sql`c.source_brand`)} = ${brand}`}
         `);
         const r = rows[0];
         return {
@@ -773,7 +805,7 @@ export class SupportRepository {
      * that resolves to nothing — an Agent typing one from a phone call gets it wrong
      * sometimes, and a silent miss is worse than a visible one.
      */
-    async listLinkedBookings(conversationId: string): Promise<Array<{
+    async listLinkedBookings(conversationId: string, brand: StaffBrand = 'All'): Promise<Array<{
         bookingReference: string; linkedBy: string | null; linkedAt: Date; known: boolean;
     }>> {
         return prisma.$queryRaw(Prisma.sql`
@@ -787,6 +819,10 @@ export class SupportRepository {
                    ) AS known
               FROM support_conversation_bookings scb
              WHERE scb.conversation_id = ${conversationId}::uuid
+               ${brand === 'All' ? Prisma.empty : Prisma.sql`AND EXISTS (
+                   SELECT 1 FROM support_conversations c WHERE c.id=scb.conversation_id
+                       AND ${recordBrand(Prisma.sql`c.source_brand`)}=${brand})
+                   AND EXISTS (SELECT 1 FROM staff_booking_brands b WHERE b.reference=scb.booking_reference AND b.brand=${brand})`}
              ORDER BY scb.linked_at ASC
         `);
     }

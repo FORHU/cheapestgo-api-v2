@@ -27,6 +27,7 @@ export interface AlertNotification {
     service:     string;
     severity:    string;
     environment?: string | null;
+    brand?: string | null;
     summary?:    string | null;
     description?: string | null;
     startsAt?:   string | null;
@@ -98,6 +99,7 @@ async function write(alert: AlertNotification): Promise<void> {
                 data: {
                     fingerprint: alert.fingerprint, alertname: alert.alertname, service: alert.service,
                     environment: alert.environment ?? null, severity: alert.severity,
+                    source_brand: alert.brand ?? null,
                     status: resolved ? 'resolved' : 'firing',
                     summary: alert.summary ?? null, description: alert.description ?? null,
                     first_seen: alert.startsAt ? new Date(alert.startsAt) : now,

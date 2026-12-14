@@ -2,6 +2,7 @@ import { Agent, request } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { staffBrand } from '@/lib/admin/staffBrand';
 
 type Source = 'loki' | 'tempo' | 'prometheus' | 'alertmanager';
 export class MonitoringIdentityMissing extends Error {}
@@ -75,6 +76,7 @@ export const services = ['cheapestgo-api', 'cheapestgo-web', 'airanggo-web', 'ch
 export const filters = z
     .object({
         range: z.enum(['15m', '1h', '6h', '24h']).default('1h'),
+        brand: staffBrand.optional(),
         service: z.enum(['all', ...services]).default('all'),
         end: z.coerce.number().int().positive().optional(),
         page: z.coerce.number().int().min(1).max(100).default(1),
