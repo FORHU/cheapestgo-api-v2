@@ -1,3 +1,4 @@
+import type { StaffBrand } from '@/lib/admin/staffBrand';
 import { AppError } from '@/middleware/error.middleware';
 import { canonicalBrandName } from '@/lib/brand';
 import { randomUUID } from 'node:crypto';
@@ -236,9 +237,9 @@ export class SupportService {
      * another left off and how an admin sees what is happening without taking it over. What is
      * gated is writing, below.
      */
-    async listInbox(actor: SupportActor, filter: InboxFilter) {
+    async listInbox(actor: SupportActor, filter: InboxFilter, brand: StaffBrand = 'All') {
         await this.assertCanAnswer(actor);
-        const rows = await this.repo.listInbox(filter, actor.id);
+        const rows = await this.repo.listInbox(filter, actor.id, brand);
         return rows.map(r => ({
             ...toPublicConversation(r),
             urgency:         urgencyFromRank(r.urgency_rank),
@@ -258,9 +259,9 @@ export class SupportService {
     }
 
     /** A chat as an Agent sees it: the transcript, plus who it belongs to. */
-    async getForAgent(actor: SupportActor, conversationId: string) {
+    async getForAgent(actor: SupportActor, conversationId: string, brand: StaffBrand = 'All') {
         const deskStaff = await this.checkTranscriptAccess(actor, conversationId);
-        const row = await this.repo.findForStaff(conversationId);
+        const row = await this.repo.findForStaff(conversationId, brand);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
         const messages = await this.withAttachments(await this.repo.listMessages(row.id));
         return {
@@ -564,9 +565,9 @@ export class SupportService {
      * purpose. Managers distribute the waiting queue and admins monitor it. Agents work
      * the chats assigned to them.
      */
-    async counts(actor: SupportActor) {
+    async counts(actor: SupportActor, brand: StaffBrand = 'All') {
         await this.assertCanAnswer(actor);
-        const { unassigned, mine, mineWaiting } = await this.repo.inboxCounts(actor.id);
+        const { unassigned, mine, mineWaiting } = await this.repo.inboxCounts(actor.id, brand);
         return { unassigned, mine, waiting: actor.role === 'support_agent' ? mineWaiting : unassigned };
     }
 
@@ -762,9 +763,9 @@ export class SupportService {
     }
 
     /** What an Agent sees attached to a chat they are reading. */
-    async linkedBookings(actor: SupportActor, conversationId: string) {
+    async linkedBookings(actor: SupportActor, conversationId: string, brand: StaffBrand = 'All') {
         await this.assertCanAnswer(actor);
-        return { linked: await this.repo.listLinkedBookings(conversationId) };
+        return { linked: await this.repo.listLinkedBookings(conversationId, brand) };
     }
 
     /**

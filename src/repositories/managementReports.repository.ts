@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
-import { BOOKING_REFERENCE_PATTERN } from '@/lib/payments/bookingReference';
+import { recordBrand, type StaffBrand } from '@/lib/admin/staffBrand';
 
 const brands = ['CheapestGo', 'AirangGo', 'Unattributed'] as const;
 const group = z.object({
@@ -51,10 +51,7 @@ interface Evidence {
 }
 
 // No implicit home brand for old records. Only the platform's own minted references encode one.
-const canonicalBrand = Prisma.sql`CASE lower(trim(raw_brand))
-    WHEN 'cheapestgo' THEN 'CheapestGo' WHEN 'airanggo' THEN 'AirangGo' WHEN 'geomeego' THEN 'AirangGo'
-    ELSE CASE WHEN nullif(trim(raw_brand),'') IS NULL AND brand_ref ~ ${BOOKING_REFERENCE_PATTERN.source}
-        THEN CASE left(brand_ref,2) WHEN 'GG' THEN 'AirangGo' ELSE 'CheapestGo' END ELSE 'Unattributed' END END`;
+const canonicalBrand = recordBrand(Prisma.sql`raw_brand`, Prisma.sql`brand_ref`);
 
 // fx_rate is locked USD per unit of the charge currency. Other currency pairs
 // have no recorded conversion here and cannot contribute a margin.
@@ -100,7 +97,7 @@ const sales = Prisma.sql`
         )},
         NULL::numeric
     FROM flight_bookings f LEFT JOIN booking_sessions s ON s.id=f.session_id
-    UNION ALL SELECT g.id,'golf_bookings',g.reference,g.created_at,NULL,g.reference,'Golf',c.name,lower(g.status),
+    UNION ALL SELECT g.id,'golf_bookings',g.reference,g.created_at,g.source_brand,g.reference,'Golf',c.name,lower(g.status),
         upper(g.currency),g.total,g.total-g.green_fee-g.extras_total,g.service_fee
     FROM golf_bookings g JOIN golf_courses c ON c.id=g.course_id
     UNION ALL SELECT u.id,'unified_bookings',coalesce(u.booking_reference,u.external_id,u.id::text),u.created_at,
@@ -113,28 +110,41 @@ const sales = Prisma.sql`
             (f.id=u.id OR f.booking_reference=u.booking_reference OR f.provider_order_id=u.external_id OR f.duffel_order_id=u.external_id))`;
 
 const attempts = Prisma.sql`
-    SELECT h.id,'hotel_bookings' AS source,h.booking_reference AS reference,h.created_at AS at,NULL::text AS raw_brand,
+    SELECT h.id,'hotel_bookings' AS source,h.booking_reference AS reference,h.created_at AS at,h.source_brand AS raw_brand,
         h.booking_reference AS brand_ref,'Hotel' AS product,h.provider AS vendor,lower(h.status) AS status
     FROM hotel_bookings h WHERE NOT EXISTS (SELECT 1 FROM bookings b WHERE b.booking_id=h.booking_reference
         OR b.booking_reference=h.booking_reference OR b.payment_intent_id=h.payment_intent_id)
         AND NOT EXISTS (SELECT 1 FROM unified_bookings u WHERE u.type='hotel'
             AND h.booking_reference IN (u.booking_reference,u.external_id))
-    UNION ALL SELECT s.id,'booking_sessions',coalesce(s.booking_reference,s.id::text),s.created_at,NULL,
+    UNION ALL SELECT s.id,'booking_sessions',coalesce(s.booking_reference,s.id::text),s.created_at,s.source_brand,
         s.booking_reference,'Flight',s.provider,lower(CASE WHEN s.status='failed' THEN 'failed' ELSE s.lifecycle_status END)
     FROM booking_sessions s WHERE (s.lifecycle_status IN ('FAILED','NEEDS_REVIEW') OR s.status='failed')
         AND NOT EXISTS (SELECT 1 FROM flight_bookings f WHERE f.session_id=s.id OR f.payment_intent_id=s.payment_intent_id)
         AND NOT EXISTS (SELECT 1 FROM unified_bookings u WHERE u.type='flight' AND u.booking_reference=s.booking_reference)`;
 
+/** Dashboard totals use the same deduplicated sales and charge currencies as Revenue. */
+export async function brandSalesTotals(brand: StaffBrand) {
+    const [totals] = await prisma.$queryRaw<{ count: number; amounts: { currency: string; amount: string }[] }[]>`
+        WITH selected AS (SELECT * FROM (${sales}) s
+            WHERE ${brand === 'All' ? Prisma.sql`true` : Prisma.sql`${canonicalBrand}=${brand}`})
+        SELECT (SELECT count(*)::int FROM selected) AS count, coalesce((SELECT jsonb_agg(t ORDER BY t.currency)
+            FROM (SELECT unit AS currency, sum(gross)::text AS amount FROM selected
+                WHERE status IN ('confirmed','ticketed','booked','awaiting_ticket') AND unit<>'' AND gross IS NOT NULL
+                GROUP BY unit) t),'[]'::jsonb) AS amounts`;
+    return { totalBookings: totals.count, salesByCurrency: totals.amounts };
+}
+
 const refunds = Prisma.sql`
     SELECT r.id,'staff_refunds' AS source,r.booking_reference AS reference,r.created_at AS at,
-        coalesce(b.source_brand,f.source_brand) AS raw_brand,r.booking_reference AS brand_ref,
+        coalesce(b.source_brand,f.source_brand,nullif(owned.brand,'Unattributed')) AS raw_brand,r.booking_reference AS brand_ref,
         CASE r.booking_source WHEN 'bookings' THEN 'Hotel' WHEN 'hotel_bookings' THEN 'Hotel'
             WHEN 'flight_bookings' THEN 'Flight' WHEN 'booking_sessions' THEN 'Flight'
             WHEN 'golf_bookings' THEN 'Golf' ELSE 'Unknown' END AS product,
         '' AS supplier, r.status, 'Staff · '||r.status AS segment,upper(r.currency) AS currency,
         r.amount_minor / CASE WHEN lower(r.currency) IN (${Prisma.join([...ZERO_DECIMAL_CURRENCIES])})
             THEN 1.0 ELSE 100.0 END AS value, NULL::numeric AS base
-    FROM staff_refunds r LEFT JOIN LATERAL (SELECT source_brand FROM bookings b
+    FROM staff_refunds r LEFT JOIN staff_booking_brands owned ON owned.source=r.booking_source AND owned.id=r.booking_id
+        LEFT JOIN LATERAL (SELECT source_brand FROM bookings b
         WHERE (r.booking_source='bookings' AND r.booking_id=b.id)
             OR (r.booking_source='hotel_bookings' AND b.payment_intent_id=r.payment_intent_id)
         ORDER BY b.created_at,b.id LIMIT 1) b ON true
@@ -142,7 +152,7 @@ const refunds = Prisma.sql`
         WHERE (r.booking_source='flight_bookings' AND r.booking_id=f.id)
             OR (r.booking_source='booking_sessions' AND f.payment_intent_id=r.payment_intent_id)
         ORDER BY f.created_at,f.id LIMIT 1) f ON true
-    UNION ALL SELECT r.id,'refund_logs',r.booking_id,r.requested_at,coalesce(b.source_brand,f.source_brand),
+    UNION ALL SELECT r.id,'refund_logs',r.booking_id,r.requested_at,coalesce(b.source_brand,f.source_brand,g.source_brand),
         coalesce(b.booking_reference,f.booking_reference,g.reference,r.booking_id),
         CASE WHEN b.id IS NOT NULL THEN 'Hotel' WHEN f.id IS NOT NULL THEN 'Flight' WHEN g.id IS NOT NULL THEN 'Golf'
             ELSE coalesce(initcap(substring(r.status_reason from '^\\[(hotel|flight|golf)\\]')),'Unknown') END,

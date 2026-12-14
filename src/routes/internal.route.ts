@@ -499,6 +499,7 @@ const alertBatch = z.object({
             service:     z.string().max(60).optional(),
             severity:    z.string().max(20).optional(),
             environment: z.string().max(40).optional(),
+            brand:       z.string().max(40).optional(),
         }).passthrough(),
         annotations: z.object({
             summary:     z.string().max(500).optional(),
@@ -521,6 +522,7 @@ internalRouter.post('/alerts', requireCronOrInternal, async (req: Request, res: 
             service:     a.labels.service  ?? 'unknown',
             severity:    a.labels.severity ?? 'warning',
             environment: a.labels.environment ?? null,
+            brand:       a.labels.brand ?? null,
             summary:     a.annotations?.summary ?? null,
             description: a.annotations?.description ?? null,
             startsAt:    a.startsAt ?? null,

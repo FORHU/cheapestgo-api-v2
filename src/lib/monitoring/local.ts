@@ -242,6 +242,13 @@ export class LocalTelemetry {
         return this.events.between(start, end).sort((a, b) => b.at - a.at);
     }
 
+    supplierCalls(provider?: string) {
+        return this.events.between(Date.now() - day, Date.now())
+            .filter(({ row }) => row.event === 'supplier.attempt' && row.provider && (!provider || row.provider === provider))
+            .slice(0, 50).map(({ row }) => ({ provider: row.provider, created_at: row.time,
+                response_status: row.status, duration_ms: row.duration, operation: row.endpoint }));
+    }
+
     page(q: Filters, view: 'apis' | 'logs' | 'jobs') {
         const { end } = bounds(q);
         const events = this.window({ ...q, end }).filter(
@@ -428,17 +435,21 @@ export class LocalTelemetry {
 }
 
 export let localTelemetry: LocalTelemetry | undefined;
+let instanceTelemetry: LocalTelemetry | undefined;
+
+// The central reader can combine storefronts. A brand-specific request must read this API's own observations.
+export function telemetryForBrand(brand: Filters['brand']) {
+    return brand && brand !== 'All' ? instanceTelemetry : localTelemetry;
+}
+
 export function configureLocalTelemetry() {
     const dir = process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring';
-    if (
-        localTelemetry ||
-        process.env.TELEMETRY_ENDPOINT ||
-        process.env.MONITORING_QUERY_ORIGIN ||
-        process.env.TELEMETRY_CERT_DIR ||
-        ['ca.pem', 'cert.pem', 'key.pem'].some((file) => existsSync(join(dir, file)))
-    )
-        return;
-    const store = (localTelemetry = new LocalTelemetry());
+    const centralReader = process.env.TELEMETRY_ENDPOINT || process.env.MONITORING_QUERY_ORIGIN ||
+        process.env.TELEMETRY_CERT_DIR || ['ca.pem', 'cert.pem', 'key.pem'].some((file) => existsSync(join(dir, file)));
+    const store = instanceTelemetry ?? new LocalTelemetry();
+    localTelemetry = centralReader ? undefined : store;
+    if (instanceTelemetry) return;
+    instanceTelemetry = store;
     store.sample(true);
     setInterval(() => store.sample(), 60000).unref();
     completedRequests.subscribe((value) => {

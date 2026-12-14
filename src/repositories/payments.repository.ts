@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { paymentMatchesBrand, type StaffBrand } from '@/lib/admin/staffBrand';
 import { prisma } from '@/lib/prisma';
 import { ZERO_DECIMAL_CURRENCIES } from '@/lib/pricing';
 
@@ -87,6 +88,7 @@ export interface PaymentGroup {
 }
 
 export interface PaymentListFilters {
+    brand?: StaffBrand;
     /** Matches a booking reference, PaymentIntent, PNR or customer email. */
     search?: string;
     product?: PaymentProduct;
@@ -238,6 +240,7 @@ export function unionSelect(): Prisma.Sql {
 /** The filters, as one WHERE applied to the unioned set rather than to each source. */
 function whereFor(f: PaymentListFilters): Prisma.Sql {
     const clauses: Prisma.Sql[] = [];
+    if (f.brand && f.brand !== 'All') clauses.push(paymentMatchesBrand(f.brand, Prisma.sql`p.payment_intent_id`));
 
     if (f.search) {
         // One box for the four things a customer or an agent actually quotes.
@@ -386,12 +389,14 @@ function toPaymentRow(r: Record<string, unknown>): PaymentRow {
 }
 
 /** Resolve only product records for a page of Stripe activity. Checkout sessions alone do not prove a sale. */
-export async function bookingsForIntents(ids: string[]) {
+export async function bookingsForIntents(ids: string[], brand: StaffBrand = 'All') {
     if (!ids.length) return [];
     return prisma.$queryRaw<{ intent: string; id: string; reference: string }[]>`
         SELECT p.payment_intent_id AS intent, p.internal_id AS id,
             COALESCE(p.booking_reference,p.internal_id) AS reference
         FROM (${unionSelect()}) p WHERE p.payment_intent_id IN (${Prisma.join(ids)})
+            ${brand === 'All' ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM staff_booking_brands b
+                WHERE b.id=p.internal_id::uuid AND b.source=p.source AND b.brand=${brand})`}
             AND (p.source IN ('bookings','flight_bookings','golf_bookings') OR
                 (p.source='hotel_bookings' AND p.supplier_reference IS NOT NULL
                     AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.payment_intent_id=p.payment_intent_id)))

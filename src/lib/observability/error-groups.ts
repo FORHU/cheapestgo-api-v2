@@ -1,3 +1,4 @@
+import { canonicalBrandName } from '@/lib/brand';
 import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
 import { requestContext, type RequestContext } from './request';
@@ -38,11 +39,12 @@ export function captureOperationalFailure(category: ErrorCategory, operation: st
 }
 
 export function startErrorGroups(sql: postgres.Sql, output: (group: Group, count: string) => void, dropped: (n: number) => void) {
+    const brand = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
     const pending = new Map<string, Group>();
     let busy = false, cleanupAt = 0;
     capture = ({ category, operation, kind, site }, context) => {
         if (context) { context.errorCategory = category; context.errorKind = kind; context.errorSite = site; }
-        const fingerprint = createHash('sha256').update([category, operation, kind, site ?? ''].join('\n')).digest('hex');
+        const fingerprint = createHash('sha256').update([brand, category, operation, kind, site ?? ''].join('\n')).digest('hex');
         const existing = pending.get(fingerprint), last = new Date();
         if (existing) { existing.count++; existing.last = last; return; }
         if (pending.size >= 256) { dropped(1); return; }
@@ -54,7 +56,7 @@ export function startErrorGroups(sql: postgres.Sql, output: (group: Group, count
         const batch = [...pending.values()];
         pending.clear();
         try {
-            const rows = batch.map(g => ({ fingerprint: g.fingerprint, category: g.category, operation: g.operation,
+            const rows = batch.map(g => ({ fingerprint: g.fingerprint, source_brand: brand, category: g.category, operation: g.operation,
                 error_kind: g.kind, occurrences: g.count, first_seen: g.first, last_seen: g.last }));
             const saved = await sql`INSERT INTO monitoring_error_groups ${sql(rows)} ON CONFLICT (fingerprint) DO UPDATE SET
                 occurrences = monitoring_error_groups.occurrences + excluded.occurrences,

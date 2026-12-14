@@ -11,7 +11,9 @@ import { incidents, infrastructure, integrations, overview, rules } from '@/lib/
 import { boundedRead } from '@/repositories/adminOperations.repository';
 import { scheduledJobs } from '@/services/adminOperations.service';
 import { databaseReady } from '@/lib/observability/readiness';
-import { localTelemetry } from '@/lib/monitoring/local';
+import { telemetryForBrand, type LocalTelemetry } from '@/lib/monitoring/local';
+import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
+import { canonicalBrandName } from '@/lib/brand';
 
 const router = Router();
 router.use((_req, res, next) => {
@@ -19,10 +21,15 @@ router.use((_req, res, next) => {
     next();
 });
 router.use(requireAuth);
-function view(path: string, permission: Permission, load: (query: Filters, id: string) => Promise<object> | object) {
+function view(path: string, permission: Permission, load: (query: Filters, id: string, store: LocalTelemetry | undefined) => Promise<object> | object) {
     router.get(path, requirePermission(permission), async (req, res) => {
         const parsed = filters.safeParse(req.query);
         if (!parsed.success) return res.status(400).json({ message: 'Invalid monitoring filter.' });
+        const brand = parsed.data.brand;
+        const store = telemetryForBrand(brand);
+        if (brand && brand !== 'All' && (!store || brand !== canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME))) {
+            return res.status(503).json({ error: 'BRAND_SOURCE_UNAVAILABLE', message: `Live monitoring for ${brand} is unavailable on this API.` });
+        }
         try {
             bounds(parsed.data);
         } catch {
@@ -32,8 +39,8 @@ function view(path: string, permission: Permission, load: (query: Filters, id: s
         if (path.includes(':id') && !/^[a-f0-9]{32}$/.test(id))
             return res.status(400).json({ message: 'Invalid trace ID.' });
         try {
-            const data = await load(parsed.data, id);
-            return res.json(localTelemetry ? { ...data, local: localTelemetry.describe(parsed.data) } : data);
+            const data = await load(parsed.data, id, store);
+            return res.json(store ? { ...data, local: store.describe(parsed.data) } : data);
         } catch (error) {
             if (error instanceof MonitoringIdentityMissing) {
                 return res.status(503).json({
@@ -46,26 +53,26 @@ function view(path: string, permission: Permission, load: (query: Filters, id: s
     });
 }
 const diagnostic = 'monitoring.diagnostics.view';
-view('/overview', 'monitoring.summary.view', async (q) => {
-    if (localTelemetry) return localTelemetry.overview(q, await databaseReady());
+view('/overview', 'monitoring.summary.view', async (q, _id, store) => {
+    if (store) return store.overview(q, await databaseReady());
     const summary = await overview(q);
     return { ...summary, databaseReadyNow: summary.host.available ? undefined : await databaseReady() };
 });
-view('/apis', diagnostic, (q) => localTelemetry?.page(q, 'apis') ?? eventPage(q, true));
-view('/logs', diagnostic, (q) => localTelemetry?.page(q, 'logs') ?? eventPage(q, false));
-view('/traces/:id', diagnostic, (_q, id) => localTelemetry?.trace(id) ?? traceRows(id));
-view('/integrations', diagnostic, (q) => localTelemetry?.integrations(q) ?? integrations(q));
-view('/infrastructure', diagnostic, (q) => localTelemetry?.infrastructure(q) ?? infrastructure(q));
-view('/incidents', 'monitoring.incidents.manage', async () => {
-    if (!localTelemetry) return incidents();
-    const checks = localTelemetry.checks(await databaseReady());
+view('/apis', diagnostic, (q, _id, store) => store?.page(q, 'apis') ?? eventPage(q, true));
+view('/logs', diagnostic, (q, _id, store) => store?.page(q, 'logs') ?? eventPage(q, false));
+view('/traces/:id', diagnostic, (_q, id, store) => store?.trace(id) ?? traceRows(id));
+view('/integrations', diagnostic, (q, _id, store) => store?.integrations(q) ?? integrations(q));
+view('/infrastructure', diagnostic, (q, _id, store) => store?.infrastructure(q) ?? infrastructure(q));
+view('/incidents', 'monitoring.incidents.manage', async (_q, _id, store) => {
+    if (!store) return incidents();
+    const checks = store.checks(await databaseReady());
     const rows = checks.filter((check) => check.state === 'Active');
     return { rows, total: rows.length, partial: checks.some((check) => check.state === 'Insufficient history') };
 });
-view('/rules', 'monitoring.rules.manage', async () =>
-    localTelemetry ? { rows: localTelemetry.checks(await databaseReady()) } : rules(),
+view('/rules', 'monitoring.rules.manage', async (_q, _id, store) =>
+    store ? { rows: store.checks(await databaseReady()) } : rules(),
 );
-view('/errors', diagnostic, async (q) => {
+view('/errors', diagnostic, async (q, _id, store) => {
     const { start, end } = bounds(q);
     if (q.service !== 'all' && q.service !== 'cheapestgo-api')
         return { rows: [], hasMore: false, end, pageSize: q.pageSize };
@@ -74,19 +81,20 @@ view('/errors', diagnostic, async (q) => {
     >`
         SELECT category, operation, error_kind AS kind, occurrences::text AS count, first_seen AS first, last_seen AS last
         FROM monitoring_error_groups WHERE last_seen BETWEEN ${new Date(start)} AND ${new Date(end)}
+        ${q.brand && q.brand !== 'All' ? Prisma.sql`AND ${recordBrand(Prisma.sql`source_brand`)}=${q.brand}` : Prisma.empty}
         ORDER BY last_seen ${q.sort === 'oldest' ? Prisma.sql`ASC` : Prisma.sql`DESC`}, fingerprint LIMIT ${q.pageSize + 1} OFFSET ${(q.page - 1) * q.pageSize}`);
     return {
         end,
         pageSize: q.pageSize,
         rows: rows.slice(0, q.pageSize),
         hasMore: rows.length > q.pageSize && q.page * q.pageSize < rowLimit,
-        recentErrors: q.page === 1 ? localTelemetry?.recentErrors({ ...q, end }) : undefined,
+        recentErrors: q.page === 1 ? store?.recentErrors({ ...q, end }) : undefined,
     };
 });
-view('/jobs', diagnostic, async (q) => {
-    if (localTelemetry) {
-        const { rows: attempts, ...page } = localTelemetry.page(q, 'jobs');
-        return { ...page, attempts, attemptsAvailable: true, jobs: await scheduledJobs() };
+view('/jobs', diagnostic, async (q, _id, store) => {
+    if (store) {
+        const { rows: attempts, ...page } = store.page(q, 'jobs');
+        return { ...page, attempts, attemptsAvailable: true, jobs: q.brand === 'AirangGo' ? [] : await scheduledJobs() };
     }
     const [jobs, events] = await Promise.all([
         scheduledJobs(),
@@ -120,8 +128,12 @@ router.get('/incidents/history', requirePermission('monitoring.incidents.manage'
     const page = z.coerce.number().int().min(1).max(1000000).default(1).safeParse(req.query.page);
     if (!page.success) return res.status(400).json({ message: 'Invalid incident page.' });
     const pageSize = 100;
+    const selected = staffBrand.optional().safeParse(req.query.brand);
+    if (!selected.success) return res.status(400).json({ message: 'Invalid brand.' });
+    const brand = readBrand(selected.data);
     const filter = {
-        where:   open ? { status: { not: 'resolved' } } : {},
+        where: { ...(open ? { status: { not: 'resolved' } } : {}),
+            ...(brand === 'All' ? {} : { source_brand: { in: brand === 'AirangGo' ? ['AirangGo','GeomeeGo'] : [brand], mode: 'insensitive' as const } }) },
         orderBy: [{ last_seen: 'desc' as const }, { id: 'asc' as const }],
         skip: (page.data - 1) * pageSize,
         take: pageSize,

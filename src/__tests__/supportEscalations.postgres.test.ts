@@ -67,7 +67,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('department escalatio
 
     it('shows historical customer questions in English, recovers missed work and retries only the selected message', async () => {
         const [agent, customer] = await Promise.all(['support_agent', 'user'].map(account));
-        const chat = await prisma.support_conversations.create({ data: { user_id: customer.id, locale: 'zh' } });
+        const chat = await prisma.support_conversations.create({ data: { user_id: customer.id, locale: 'zh', source_brand: 'AirangGo' } });
         chats.push(chat.id);
         const thread = `/admin/support/conversations/${chat.id}`;
         const seed = (body: string, status: string | null, sender = 'guest') => prisma.support_messages.create({
@@ -84,6 +84,8 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('department escalatio
         vi.stubEnv('TRANSLATION_BASE_URL', '');
         vi.stubEnv('CHAT_WONDER_API_URL', '');
         try {
+            expect((await request(thread + '?brand=CheapestGo', agent.cookie)).status).toBe(404);
+            expect((await request(thread + '?brand=AirangGo', agent.cookie)).status).toBe(200);
             expect((await reader()).messages).toContainEqual(expect.objectContaining({
                 id: preset.id, body: '支付出现问题', translatedBody: 'A payment problem', translationStatus: 'translated',
             }));

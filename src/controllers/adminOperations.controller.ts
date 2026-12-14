@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { readBrand } from '@/lib/admin/staffBrand';
 import * as operations from '@/services/adminOperations.service';
 
 type Read = (req: Request) => unknown;
@@ -24,9 +25,9 @@ const preview = z.object({
 
 export const adminOperations = {
     reviews: read((req) => operations.reviews(beforeId.optional().parse(req.query.before))),
-    suppliers: read(operations.supplierHealth),
-    travelgatex: read(operations.travelgatex),
-    duffel: read(operations.duffel),
+    suppliers: read(req => operations.supplierHealth(readBrand(req.query.brand))),
+    travelgatex: read(req => operations.travelgatex(readBrand(req.query.brand))),
+    duffel: read(req => operations.duffel(readBrand(req.query.brand))),
     mobile: read(operations.mobile),
     crons: read(async () => ({ jobs: await operations.scheduledJobs() })),
     settings: read(operations.settings),
