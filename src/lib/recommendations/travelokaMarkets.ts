@@ -1,4 +1,7 @@
 import { config } from '@/config';
+import type { TravelokaMarket } from '@/lib/recommendations/markets';
+
+export { TRAVELOKA_MARKETS, marketValue, type TravelokaMarket } from '@/lib/recommendations/markets';
 
 /**
  * Traveloka's Partnerize campaigns, one per storefront.
@@ -12,7 +15,6 @@ import { config } from '@/config';
  * The storefronts are Traveloka's own paths. Its pages live at the same paths on each one, which is
  * what the partner catalogue relies on; open the smoke script's links to check a new one by eye.
  */
-export type TravelokaMarket = 'ID' | 'MY' | 'KR' | 'AU' | 'global';
 
 export interface TravelokaCampaign {
     market: TravelokaMarket;
@@ -41,6 +43,20 @@ export function travelokaCampaign(country: string | undefined): TravelokaCampaig
     if (own && ownCamref) return { market: own.market, site: own.site, camref: ownCamref };
     const globalCamref = config.TRAVELOKA_CAMREF;
     return globalCamref ? { market: 'global', site: GLOBAL_SITE, camref: globalCamref } : null;
+}
+
+/**
+ * One market's own campaign, or null while its camref is unset: never another in its place. For a
+ * storefront that has chosen its campaign: AirangGo shows the Korean campaign's banners alone, so
+ * with TRAVELOKA_KOREA_CAMREF unset it shows none rather than the global campaign's.
+ */
+export function travelokaCampaignOf(market: TravelokaMarket): TravelokaCampaign | null {
+    if (market === 'global') {
+        return config.TRAVELOKA_CAMREF ? { market: 'global', site: GLOBAL_SITE, camref: config.TRAVELOKA_CAMREF } : null;
+    }
+    const own = COUNTRY_CAMPAIGNS.find(c => c.market === market);
+    const camref = own?.camref();
+    return own && camref ? { market: own.market, site: own.site, camref } : null;
 }
 
 /** Every campaign with a camref: the countries' first, then the global one. */

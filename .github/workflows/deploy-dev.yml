@@ -381,6 +381,8 @@ jobs:
           PARTNERIZE_APPLICATION_KEY: ${{ secrets.PARTNERIZE_APPLICATION_KEY || vars.PARTNERIZE_APPLICATION_KEY }}
           PARTNERIZE_USER_API_KEY: ${{ secrets.PARTNERIZE_USER_API_KEY || vars.PARTNERIZE_USER_API_KEY }}
           PARTNERIZE_PUBLISHER_ID: ${{ secrets.PARTNERIZE_PUBLISHER_ID || vars.PARTNERIZE_PUBLISHER_ID }}
+          # Creative ids never to show, comma-separated (config.ts). Not a secret.
+          PARTNERIZE_SKIP_CREATIVES: ${{ vars.PARTNERIZE_SKIP_CREATIVES }}
           # TRAVELOKA_HOTEL_GEO_<CITY>, RECOMMENDATION_DEAL_<NAME> and TRAVELOKA_BANNER_<NAME> are one
           # variable per city, deal or banner, so they cannot be listed by name: every variable is
           # handed over as JSON, and the script keeps those three families. Variables only; none is
@@ -507,6 +509,7 @@ jobs:
           add PARTNERIZE_APPLICATION_KEY       "${PARTNERIZE_APPLICATION_KEY:-}"
           add PARTNERIZE_USER_API_KEY          "${PARTNERIZE_USER_API_KEY:-}"
           add PARTNERIZE_PUBLISHER_ID          "${PARTNERIZE_PUBLISHER_ID:-}"
+          add PARTNERIZE_SKIP_CREATIVES        "${PARTNERIZE_SKIP_CREATIVES:-}"
 
           # Each TRAVELOKA_HOTEL_GEO_*, RECOMMENDATION_DEAL_* and TRAVELOKA_BANNER_* variable, as
           # KEY=value. A value over more than one line would break the env file, so it is left out

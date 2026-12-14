@@ -16,7 +16,7 @@ vi.mock('@/config', () => ({ config: cfg }));
 const auto = vi.hoisted(() => ({ banners: vi.fn() }));
 vi.mock('@/services/partnerizeBanners.service', () => ({ partnerizeBanners: auto.banners }));
 
-import { partnerBanner, recommenderEnabled, toPick, visitorMarket } from '@/services/recommendations.service';
+import { partnerBanner, recommenderEnabled, sizedBanners, toPick, visitorMarket } from '@/services/recommendations.service';
 import type { Candidate } from '@/lib/recommendations/types';
 
 /** Nothing configured; a test sets what it needs. */
@@ -173,5 +173,63 @@ describe('partnerBanner', () => {
         cfg.TRAVELOKA_BANNERS = [];
         expect((await partnerBanner('landing', 'PH')).banner).toBeNull();
         expect(auto.banners).not.toHaveBeenCalled();
+    });
+});
+
+describe('sizedBanners', () => {
+    const rect = (camref: string, alt: string, extra: Record<string, unknown> = {}) =>
+        autoOf(camref, alt, { shape: 'other', image: { ...autoOf(camref, alt).image, width: 300, height: 250 }, ...extra });
+
+    beforeEach(() => {
+        cfg.TRAVELOKA_MALAYSIA_CAMREF = 'my1';
+        cfg.TRAVELOKA_KOREA_CAMREF = 'kr1';
+        cfg.TRAVELOKA_CAMREF = 'gl1';
+        cfg.TRAVELOKA_BANNERS = [bannerOf('MY', 'my1', 'Malaysia')];
+        auto.banners.mockResolvedValue([]);
+    });
+
+    it("gives every banner of the size in the visitor's campaign, TRAVELOKA_BANNER_* first, with each creative's id", async () => {
+        auto.banners.mockResolvedValue([autoOf('my1', 'Auto Malaysia'), autoOf('gl1', 'Auto global'), rect('my1', 'Rect')]);
+        expect(await sizedBanners('728x90', 'MY')).toEqual({
+            banners: [
+                {
+                    href: 'https://prf.hn/click/camref:my1/creativeref:1',
+                    image: { src: 'https://prf.hn/display/camref:my1/creativeref:1', width: 728, height: 90, alt: 'Malaysia' },
+                    creative: 'TRAVELOKA_BANNER_MY',
+                },
+                {
+                    href: 'https://prf.hn/click/camref:my1/creativeref:c-Auto Malaysia',
+                    image: { src: 'https://creative.prf.hn/source/camref:my1/creativeref:c-Auto Malaysia', width: 728, height: 90, alt: 'Auto Malaysia' },
+                    creative: 'c-Auto Malaysia',
+                },
+            ],
+            market: { country: 'MY', traveloka: 'MY' },
+        });
+        expect((await sizedBanners('300x250', 'MY')).banners.map(b => b.image.alt)).toEqual(['Rect']);
+        expect((await sizedBanners('300x600', 'MY')).banners).toEqual([]);
+    });
+
+    it("gives the named market's campaign alone, wherever the visitor is: AirangGo's Korean campaign", async () => {
+        auto.banners.mockResolvedValue([rect('my1', 'Malaysia rect'), rect('kr1', 'Korea rect'), rect('gl1', 'Global rect')]);
+        expect(await sizedBanners('300x250', 'PH', 'KR')).toEqual({
+            banners: [expect.objectContaining({ creative: 'c-Korea rect' })],
+            market: { country: 'PH', traveloka: 'KR' },
+        });
+    });
+
+    it("gives nothing for a named market whose camref is unset, never the global campaign's in its place", async () => {
+        cfg.TRAVELOKA_KOREA_CAMREF = undefined;
+        auto.banners.mockResolvedValue([rect('gl1', 'Global rect')]);
+        expect(await sizedBanners('300x250', 'KR', 'KR')).toEqual({ banners: [], market: { country: 'KR', traveloka: null } });
+        expect(auto.banners).not.toHaveBeenCalled();
+    });
+
+    it('gives at most five, and a banner set in both places once', async () => {
+        const many = Array.from({ length: 7 }, (_, i) => rect('my1', `R${i}`, { addedAt: 10 - i }));
+        auto.banners.mockResolvedValue(many);
+        expect((await sizedBanners('300x250', 'MY')).banners.map(b => b.image.alt)).toEqual(['R0', 'R1', 'R2', 'R3', 'R4']);
+
+        auto.banners.mockResolvedValue([{ ...autoOf('my1', 'Same'), href: 'https://prf.hn/click/camref:my1/creativeref:1' }]);
+        expect((await sizedBanners('728x90', 'MY')).banners.map(b => b.creative)).toEqual(['TRAVELOKA_BANNER_MY']);
     });
 });

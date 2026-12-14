@@ -9,7 +9,7 @@ const cfg = vi.hoisted(() => ({
 }));
 vi.mock('@/config', () => ({ config: cfg }));
 
-import { anyTravelokaCampaign, opensOn, travelokaCampaign, travelokaCampaigns } from '@/lib/recommendations/travelokaMarkets';
+import { anyTravelokaCampaign, opensOn, travelokaCampaign, travelokaCampaignOf, travelokaCampaigns } from '@/lib/recommendations/travelokaMarkets';
 
 const GLOBAL = { market: 'global', camref: 'global1', site: 'https://www.traveloka.com/en-en' };
 
@@ -110,5 +110,19 @@ describe('travelokaCampaigns', () => {
     it('lists none while no camref is set', () => {
         for (const key of Object.keys(cfg) as Array<keyof typeof cfg>) cfg[key] = undefined;
         expect(travelokaCampaigns()).toEqual([]);
+    });
+});
+
+describe('travelokaCampaignOf', () => {
+    it("gives the market's own campaign", () => {
+        expect(travelokaCampaignOf('KR')).toEqual({ market: 'KR', camref: 'kr1', site: 'https://www.traveloka.com/ko-kr' });
+        expect(travelokaCampaignOf('global')).toEqual(GLOBAL);
+    });
+
+    it('gives nothing while its camref is unset, never the global campaign in its place', () => {
+        cfg.TRAVELOKA_KOREA_CAMREF = undefined;
+        expect(travelokaCampaignOf('KR')).toBeNull();
+        cfg.TRAVELOKA_CAMREF = undefined;
+        expect(travelokaCampaignOf('global')).toBeNull();
     });
 });

@@ -1,31 +1,32 @@
-import { randomUUID } from 'node:crypto';
 import { config } from '@/config';
-import { logger } from '@/lib/logger';
 import { ownCandidates } from '@/lib/recommendations/candidates/own';
 import { aviasalesCandidates } from '@/lib/recommendations/candidates/aviasales';
 import { dealCandidates } from '@/lib/recommendations/candidates/deals';
 import { partnerCandidates } from '@/lib/recommendations/candidates/partners';
 import { toAffiliateLinks } from '@/lib/recommendations/affiliate';
-import { rankPicks } from '@/lib/recommendations/ranking';
 import { travelpayoutsConfigured } from '@/lib/recommendations/configured';
-import { anyTravelokaCampaign, travelokaCampaign, type TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
-import { bannerFor, type BannerSlot, type PartnerBannerResponse } from '@/lib/recommendations/banners';
-import { autoBannerFor } from '@/lib/recommendations/partnerizeBanners';
+import {
+    anyTravelokaCampaign, travelokaCampaign, travelokaCampaignOf, type TravelokaCampaign, type TravelokaMarket,
+} from '@/lib/recommendations/travelokaMarkets';
+import {
+    bannerFor, bannersOfSize, type AdSize, type BannerSlot, type PartnerBannerResponse, type SizedBanner,
+    type SizedBannerResponse,
+} from '@/lib/recommendations/banners';
+import { autoBannerFor, autoBannersOfSize } from '@/lib/recommendations/partnerizeBanners';
 import { partnerizeBanners } from '@/services/partnerizeBanners.service';
 import {
     subIdFor,
-    type Candidate, type CandidateRequest, type RecommendationsMarket, type RecommendationsRequest, type RecommendationsResponse,
-    type RecommendedPick,
+    type Candidate, type CandidateRequest, type RecommendationsMarket, type RecommendedPick,
 } from '@/lib/recommendations/types';
 
 /**
- * The "Picked for your trip" strip (recommend), the Traveloka banners, and what the price
- * comparison (priceComparison.service.ts) shares with the strip.
+ * What the price comparison (priceComparison.service.ts) gathers its offers with, and the
+ * Traveloka banners. The "Picked for your trip" strip that used to share these is gone.
  */
 
 /**
- * On once at least one partner program or deal is configured: the strip and the price comparison
- * exist to show partner offers beside CheapestGo's own, and the page already lists its own results.
+ * On once at least one partner program or deal is configured: the price comparison exists to show
+ * partner offers beside CheapestGo's own, and the page already lists its own results.
  */
 export function recommenderEnabled(): boolean {
     return travelpayoutsConfigured()
@@ -50,12 +51,6 @@ export function visitorMarket(visitorCountry?: string): { traveloka: TravelokaCa
         traveloka,
         market: { country: visitorCountry?.trim().toUpperCase() || null, traveloka: traveloka?.market ?? null },
     };
-}
-
-function countBySource(items: Array<{ source: string }>): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const item of items) out[item.source] = (out[item.source] ?? 0) + 1;
-    return out;
 }
 
 /**
@@ -95,30 +90,6 @@ export async function gatherCandidates(
 }
 
 /**
- * POST /api/v2/recommendations: the "Picked for your trip" strip. CheapestGo's own cheapest hotel
- * and flight, the cheapest partner fare, then one partner offer of each other kind, in the order
- * rankPicks gives (ranking.ts).
- *
- * `visitorCountry` is Cloudflare's CF-IPCountry for the request, which picks the visitor's Traveloka
- * campaign (travelokaMarkets.ts).
- */
-export async function recommend(req: RecommendationsRequest, visitorCountry?: string): Promise<RecommendationsResponse> {
-    const requestId = randomUUID();
-    const started = Date.now();
-    const { traveloka, market } = visitorMarket(visitorCountry);
-    if (!recommenderEnabled()) return { requestId, picks: [], market };
-
-    const { candidates, partnerDropped } = await gatherCandidates(req, traveloka);
-    const picks = rankPicks(candidates, req.limit).map(toPick);
-
-    logger.info('[recommendations] served', {
-        requestId, surface: req.surface, country: market.country, traveloka: market.traveloka,
-        candidates: countBySource(candidates), picks: countBySource(picks), partnerDropped, ms: Date.now() - started,
-    });
-    return { requestId, picks, market };
-}
-
-/**
  * GET /api/v2/recommendations/banner: the Traveloka banner a page's slot shows this visitor, or
  * null. Their country picks the campaign. A TRAVELOKA_BANNER_* banner that names the slot comes
  * first (lib/recommendations/banners.ts); without one, the campaign's own from Partnerize's API
@@ -130,4 +101,33 @@ export async function partnerBanner(slot: BannerSlot, visitorCountry?: string): 
     if (!traveloka) return { banner: null, market };
     const set = bannerFor(slot, traveloka, config.TRAVELOKA_BANNERS);
     return { banner: set ?? autoBannerFor(slot, traveloka, await partnerizeBanners()), market };
+}
+
+/** At most this many banners of one size go back: enough for a page's slots of that size to differ. */
+export const SIZED_BANNER_LIMIT = 5;
+
+/**
+ * GET /api/v2/recommendations/banner?size=…: every banner of exactly that IAB size in a Traveloka
+ * campaign, TRAVELOKA_BANNER_* ones first and then Partnerize's, newest first; the app's ad slots
+ * ask this way (cheapestgo-app-v2 src/features/ads).
+ *
+ * The campaign is the visitor's, picked by their country, unless the storefront names one:
+ * AirangGo asks for `market=KR` and gets the Korean campaign's banners alone, or none while
+ * TRAVELOKA_KOREA_CAMREF is unset, never the global campaign's in their place.
+ */
+export async function sizedBanners(
+    size: AdSize, visitorCountry?: string, market?: TravelokaMarket,
+): Promise<SizedBannerResponse> {
+    const visitor = visitorMarket(visitorCountry);
+    const traveloka = market ? travelokaCampaignOf(market) : visitor.traveloka;
+    const reported = { country: visitor.market.country, traveloka: traveloka?.market ?? null };
+    if (!traveloka) return { banners: [], market: reported };
+
+    const found: SizedBanner[] = [
+        ...bannersOfSize(size, traveloka, config.TRAVELOKA_BANNERS),
+        ...autoBannersOfSize(size, traveloka, await partnerizeBanners()),
+    ];
+    const seen = new Set<string>();
+    const banners = found.filter(b => !seen.has(b.href) && Boolean(seen.add(b.href))).slice(0, SIZED_BANNER_LIMIT);
+    return { banners, market: reported };
 }

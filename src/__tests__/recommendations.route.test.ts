@@ -4,8 +4,8 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 
 const partnerBanner = vi.hoisted(() => vi.fn());
-const recommend = vi.hoisted(() => vi.fn());
-vi.mock('@/services/recommendations.service', () => ({ partnerBanner, recommend }));
+const sizedBanners = vi.hoisted(() => vi.fn());
+vi.mock('@/services/recommendations.service', () => ({ partnerBanner, sizedBanners }));
 const compareOffers = vi.hoisted(() => vi.fn());
 vi.mock('@/services/priceComparison.service', () => ({ compareOffers }));
 const flightDeals = vi.hoisted(() => vi.fn());
@@ -33,42 +33,16 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 // Braces matter: a function returned from beforeEach is run as teardown, and mockReset() returns
 // the mock — so the bare arrow would call partnerBanner() after each test.
-beforeEach(() => { partnerBanner.mockReset(); recommend.mockReset(); compareOffers.mockReset(); flightDeals.mockReset(); });
+beforeEach(() => { partnerBanner.mockReset(); sizedBanners.mockReset(); compareOffers.mockReset(); flightDeals.mockReset(); });
 
-const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`${base}/recommendations`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
-});
-const VALID = { surface: 'property', trip: { destination: { city: 'Seoul' }, adults: 2, currency: 'usd', locale: 'en' } };
-const NO_PICKS = { requestId: 'r1', picks: [], market: { country: null, traveloka: null } };
-
+// The "Picked for your trip" strip (Grokbot) is gone, and its endpoint with it.
 describe('POST /recommendations', () => {
-    it('refuses an invalid body with 422 and does not run the recommender', async () => {
-        const res = await post({ surface: 'nowhere', trip: {} });
-        expect(res.status).toBe(422);
-        expect(((await res.json()) as { error: string }).error).toBe('VALIDATION_ERROR');
-        expect(recommend).not.toHaveBeenCalled();
-    });
-
-    it('passes the parsed request to the recommender and returns its answer', async () => {
-        recommend.mockResolvedValue(NO_PICKS);
-        const res = await post(VALID);
-        expect(res.status).toBe(200);
-        expect(await res.json()).toEqual(NO_PICKS);
-        // no CF-IPCountry header: a visitor whose country is unknown
-        expect(recommend).toHaveBeenCalledWith(expect.objectContaining({
-            limit: 4, trip: expect.objectContaining({ currency: 'USD' }),
-        }), undefined);
-    });
-
-    it("passes on the visitor's country from Cloudflare's CF-IPCountry header", async () => {
-        recommend.mockResolvedValue(NO_PICKS);
-        await post(VALID, { 'CF-IPCountry': 'MY' });
-        expect(recommend).toHaveBeenCalledWith(expect.objectContaining({ surface: 'property' }), 'MY');
-    });
-
-    it('answers 500 when the recommender throws', async () => {
-        recommend.mockRejectedValue(new Error('boom'));
-        expect((await post(VALID)).status).toBe(500);
+    it('is no longer served', async () => {
+        const res = await fetch(`${base}/recommendations`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ surface: 'property', trip: { destination: { city: 'Seoul' }, adults: 2, currency: 'usd', locale: 'en' } }),
+        });
+        expect(res.status).toBe(404);
     });
 });
 
@@ -109,6 +83,40 @@ describe('GET /recommendations/banner', () => {
             expect(res.status).toBe(422);
         }
         expect(partnerBanner).not.toHaveBeenCalled();
+    });
+
+    describe('by size, as the ad slots ask', () => {
+        const NONE = { banners: [], market: { country: null, traveloka: null } };
+
+        it("returns the size's banners for the visitor's country, kept private to their browser", async () => {
+            const answer = {
+                banners: [{ href: 'https://prf.hn/click/camref:my1', image: { src: 'https://prf.hn/display/x', width: 300, height: 250, alt: 'Deals' }, creative: '9' }],
+                market: { country: 'MY', traveloka: 'MY' },
+            };
+            sizedBanners.mockResolvedValue(answer);
+            const res = await get('?size=300x250', { 'CF-IPCountry': 'MY' });
+            expect(res.status).toBe(200);
+            expect(await res.json()).toEqual(answer);
+            expect(sizedBanners).toHaveBeenCalledWith('300x250', 'MY', undefined);
+            expect(partnerBanner).not.toHaveBeenCalled();
+            expect(res.headers.get('cache-control')).toMatch(/^private/);
+        });
+
+        it('passes on the market a storefront names, in any case', async () => {
+            sizedBanners.mockResolvedValue(NONE);
+            await get('?size=320x100&market=kr');
+            expect(sizedBanners).toHaveBeenCalledWith('320x100', undefined, 'KR');
+            await get('?size=320x100&market=Global');
+            expect(sizedBanners).toHaveBeenLastCalledWith('320x100', undefined, 'global');
+        });
+
+        it('refuses a size that is not an ad size, or a market that is not a campaign, with 422', async () => {
+            for (const query of ['?size=160x600', '?size=', '?size=300x250&market=PH']) {
+                const res = await get(query);
+                expect(res.status).toBe(422);
+            }
+            expect(sizedBanners).not.toHaveBeenCalled();
+        });
     });
 });
 

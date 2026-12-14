@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bannerFor, parseBanners, type Banner } from '@/lib/recommendations/banners';
+import { bannerFor, bannersOfSize, parseBanners, type Banner } from '@/lib/recommendations/banners';
 
 const json = (value: unknown) => JSON.stringify(value);
 
@@ -114,5 +114,38 @@ describe('bannerFor', () => {
 
     it('accepts a link that names no camref, such as a Partnerize short link', () => {
         expect(bannerFor('landing', MY, [banner({ href: 'https://prf.hn/l/AbC123' })])?.href).toBe('https://prf.hn/l/AbC123');
+    });
+});
+
+describe('parseBanners, for the ad slots', () => {
+    it('reads a banner that names no slots: one only the ad slots, which ask by size, show', () => {
+        const { slots: _slots, ...sizeOnly } = HOTELS_728;
+        const { banners, problems } = parseBanners({ TRAVELOKA_BANNER_RECT: json({ ...sizeOnly, width: 300, height: 250 }) });
+        expect(problems).toEqual([]);
+        expect(banners[0]).toMatchObject({ slots: [], width: 300, height: 250 });
+        expect(bannerFor('landing', MY, banners)).toBeNull();
+    });
+});
+
+describe('bannersOfSize', () => {
+    it("gives every one of the campaign's banners of exactly that size, whatever slots it names, with its variable as the creative", () => {
+        const banners = [
+            banner({ key: 'TRAVELOKA_BANNER_A', slots: ['flight_search'], alt: 'Flights' }),
+            banner({ key: 'TRAVELOKA_BANNER_B', width: 300, height: 250, alt: 'Rect' }),
+            banner({ key: 'TRAVELOKA_BANNER_C', slots: [], alt: 'No slots' }),
+        ];
+        expect(bannersOfSize('728x90', MY, banners)).toEqual([
+            { href: HOTELS_728.href, image: { src: HOTELS_728.image, width: 728, height: 90, alt: 'Flights' }, creative: 'TRAVELOKA_BANNER_A' },
+            { href: HOTELS_728.href, image: { src: HOTELS_728.image, width: 728, height: 90, alt: 'No slots' }, creative: 'TRAVELOKA_BANNER_C' },
+        ]);
+        expect(bannersOfSize('300x250', MY, banners).map(b => b.image.alt)).toEqual(['Rect']);
+        expect(bannersOfSize('320x50', MY, banners)).toEqual([]);
+    });
+
+    it("gives nothing without a campaign, and never another campaign's", () => {
+        const pastedWrong = banner({ href: 'https://prf.hn/click/camref:1100lSomeoneElse/creativeref:9' });
+        expect(bannersOfSize('728x90', null, [banner()])).toEqual([]);
+        expect(bannersOfSize('728x90', GLOBAL, [banner()])).toEqual([]);
+        expect(bannersOfSize('728x90', MY, [pastedWrong])).toEqual([]);
     });
 });

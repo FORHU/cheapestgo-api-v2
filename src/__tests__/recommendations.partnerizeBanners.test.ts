@@ -4,13 +4,14 @@ const cfg = vi.hoisted(() => ({
     PARTNERIZE_APPLICATION_KEY: 'app-key' as string | undefined,
     PARTNERIZE_USER_API_KEY: 'user-key' as string | undefined,
     PARTNERIZE_PUBLISHER_ID: '1100l42' as string | undefined,
+    PARTNERIZE_SKIP_CREATIVES: [] as string[],
 }));
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('@/config', () => ({ config: cfg }));
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn, error: vi.fn() } }));
 
 import {
-    autoBannerFor, fetchPartnerizeBanners, partnerizeConfigured, toAutoBanners, type AutoBanner,
+    autoBannerFor, autoBannersOfSize, fetchPartnerizeBanners, partnerizeConfigured, toAutoBanners, type AutoBanner,
 } from '@/lib/recommendations/partnerizeBanners';
 
 const MY = { market: 'MY' as const, camref: '1011lMy' };
@@ -84,12 +85,12 @@ describe('toAutoBanners', () => {
         expect(shapes).toEqual([['a', 'wide'], ['b', 'large'], ['c', 'large']]);
     });
 
-    it('leaves out what the page slots cannot show, and says why', () => {
+    it('leaves out what no slot can show, and says why', () => {
         const { banners, skipped } = toAutoBanners(MY, [
             creative({ creative_id: 'text', creative_items: [], width: 0, height: 0 }),
             creative({ creative_id: 'html', creative_items: [{ content_type: 'text/html' }] }),
             creative({ creative_id: 'off', active: 'n' }),
-            creative({ creative_id: 'square', width: 300, height: 250 }),
+            creative({ creative_id: 'square', width: 250, height: 250 }),
             creative({ creative_id: 'tall', width: 160, height: 600 }),
             creative({ creative_id: 'huge', width: 3000, height: 600 }),
             creative({ creative_id: 'ended', end_date_time: '2026-12-01 00:00:00' }),
@@ -100,12 +101,35 @@ describe('toAutoBanners', () => {
             { creativeId: 'text', reason: 'not an image' },
             { creativeId: 'html', reason: 'not an image' },
             { creativeId: 'off', reason: 'inactive' },
-            { creativeId: 'square', reason: 'not landscape (300×250)' },
-            { creativeId: 'tall', reason: 'not landscape (160×600)' },
+            { creativeId: 'square', reason: 'neither landscape nor an ad size (250×250)' },
+            { creativeId: 'tall', reason: 'neither landscape nor an ad size (160×600)' },
             { creativeId: 'huge', reason: 'too large (3000×600)' },
             { creativeId: 'ended', reason: 'ended 2026-12-01' },
             { creativeId: '?', reason: 'unexpected shape' },
         ]);
+    });
+
+    it('keeps an ad size that is not landscape, such as a medium rectangle or a half page, for the ad slots alone', () => {
+        const shapes = toAutoBanners(MY, [
+            creative({ creative_id: 'rect', width: 300, height: 250 }),
+            creative({ creative_id: 'half', width: 300, height: 600 }),
+            creative({ creative_id: 'phone', width: 320, height: 50 }),
+        ], NOW).banners.map(b => [b.creativeId, b.shape]);
+        expect(shapes).toEqual([['rect', 'other'], ['half', 'other'], ['phone', 'wide']]);
+    });
+
+    it('leaves out a creative PARTNERIZE_SKIP_CREATIVES names, such as one in the wrong language', () => {
+        cfg.PARTNERIZE_SKIP_CREATIVES = ['english-one'];
+        try {
+            const { banners, skipped } = toAutoBanners(MY, [
+                creative({ creative_id: 'english-one' }),
+                creative({ creative_id: 'korean-one' }),
+            ], NOW);
+            expect(banners.map(b => b.creativeId)).toEqual(['korean-one']);
+            expect(skipped).toEqual([{ creativeId: 'english-one', reason: 'left out by PARTNERIZE_SKIP_CREATIVES' }]);
+        } finally {
+            cfg.PARTNERIZE_SKIP_CREATIVES = [];
+        }
     });
 
     it('takes an image by its file name when Partnerize gives no content type', () => {
@@ -176,6 +200,41 @@ describe('autoBannerFor', () => {
         expect(shown('landing', [auto('now', { startsAt: NOW - day, endsAt: NOW + day })])).toBe('now');
         expect(shown('landing', [])).toBeNull();
     });
+
+    it('never puts an ad size that is not landscape in a page slot', () => {
+        const rect = auto('rect', { shape: 'other', image: { ...auto('rect').image, width: 300, height: 250 } });
+        expect(shown('landing', [rect])).toBeNull();
+        expect(shown('hotel_search', [rect])).toBeNull();
+    });
+});
+
+describe('autoBannersOfSize', () => {
+    const auto = (creativeId: string, width: number, height: number, extra: Partial<AutoBanner> = {}): AutoBanner => ({
+        camref: MY.camref, creativeId, shape: 'other',
+        href: `https://prf.hn/click/camref:${MY.camref}/creativeref:${creativeId}`,
+        image: { src: `https://creative.prf.hn/source/camref:${MY.camref}/creativeref:${creativeId}`, width, height, alt: creativeId },
+        startsAt: null, endsAt: null, addedAt: 0,
+        ...extra,
+    });
+
+    it('gives every running banner of exactly that size, newest first, each with its creative id', () => {
+        const banners = [
+            auto('old', 300, 250, { addedAt: 1 }),
+            auto('leader', 728, 90),
+            auto('new', 300, 250, { addedAt: 9 }),
+            auto('over', 300, 250, { endsAt: NOW - 1 }),
+        ];
+        expect(autoBannersOfSize('300x250', MY, banners, NOW)).toEqual([
+            { href: banners[2].href, image: banners[2].image, creative: 'new' },
+            { href: banners[0].href, image: banners[0].image, creative: 'old' },
+        ]);
+        expect(autoBannersOfSize('728x90', MY, banners, NOW).map(b => b.creative)).toEqual(['leader']);
+        expect(autoBannersOfSize('300x600', MY, banners, NOW)).toEqual([]);
+    });
+
+    it("gives only the campaign's own", () => {
+        expect(autoBannersOfSize('300x250', GLOBAL, [auto('mine', 300, 250)], NOW)).toEqual([]);
+    });
 });
 
 describe('fetchPartnerizeBanners', () => {
@@ -210,14 +269,14 @@ describe('fetchPartnerizeBanners', () => {
 
     it("finds each campaign by its camref and gathers its active banners, signed in with the account's keys", async () => {
         routes({
-            '1011l7': { creatives: [{ creative: creative({ creative_id: 'my-1' }) }, { creative: creative({ creative_id: 'my-sq', width: 300, height: 250 }) }] },
+            '1011l7': { creatives: [{ creative: creative({ creative_id: 'my-1' }) }, { creative: creative({ creative_id: 'my-sq', width: 250, height: 250 }) }] },
             '1011l9': { creatives: [{ creative: creative({ creative_id: 'gl-1', width: 1200, height: 628 }) }] },
         });
         const out = await fetchPartnerizeBanners([MY, GLOBAL], NOW);
 
         expect(out?.banners.map(b => [b.camref, b.creativeId])).toEqual([['1011lMy', 'my-1'], ['1011lGl', 'gl-1']]);
         expect(out?.report).toEqual([
-            { market: 'MY', camref: '1011lMy', campaignId: '1011l7', found: 2, kept: 1, skipped: [{ creativeId: 'my-sq', reason: 'not landscape (300×250)' }] },
+            { market: 'MY', camref: '1011lMy', campaignId: '1011l7', found: 2, kept: 1, skipped: [{ creativeId: 'my-sq', reason: 'neither landscape nor an ad size (250×250)' }] },
             { market: 'global', camref: '1011lGl', campaignId: '1011l9', found: 1, kept: 1, skipped: [] },
         ]);
         expect(paths()).toEqual([

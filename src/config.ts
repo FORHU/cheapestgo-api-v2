@@ -73,6 +73,11 @@ const schema = z.object({
     PARTNERIZE_APPLICATION_KEY: z.string().trim().optional(),
     PARTNERIZE_USER_API_KEY: z.string().trim().optional(),
     PARTNERIZE_PUBLISHER_ID: z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the publisher id only, e.g. 1100l123456').optional(),
+    // Partnerize creatives never to show, by creative id, comma-separated: one in the wrong
+    // language for its storefront (AirangGo shows the Korean campaign's alone, and only Korean
+    // creatives), or one the partner asked us to take down. The smoke script lists the ids.
+    PARTNERIZE_SKIP_CREATIVES: z.string().optional().transform(v =>
+        (v ?? '').split(',').map(s => s.trim()).filter(Boolean)),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),

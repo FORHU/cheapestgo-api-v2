@@ -28,18 +28,18 @@
  *    page slot shows its visitors, and whether it came from a TRAVELOKA_BANNER_* variable or from
  *    Partnerize. Open each click link: it must land on Traveloka, and the click shows in that
  *    campaign in Partnerize. Open each image link: it must be the banner. A TRAVELOKA_BANNER_*
- *    banner no visitor would see is listed with why.
+ *    banner no visitor would see is listed with why. Last, what each campaign has in each ad size
+ *    (the app's ad slots ask by size): every creative's id, what it says and its click link. AirangGo
+ *    shows the KR campaign's alone, and only Korean creatives: open each KR one, and put the id of
+ *    any that is not in Korean in PARTNERIZE_SKIP_CREATIVES.
  * 6. With the three Travelpayouts values set (a real call): converts a link for each Travelpayouts
  *    program, Aviasales included, and prints OK or FAIL. FAIL means the account has not joined that
  *    program: leave it out of TRAVELPAYOUTS_PROGRAMS, and name every OK one.
- * 7. With at least one partner program or deal set: runs the strip for the sample's hotel search,
- *    as a visitor from <country> if given (e.g. KR; none is a visitor with no country: the global
- *    campaign), and prints the answer: our cheapest stay first, then the cheapest fare, then one
- *    partner offer of each kind.
- * 8. The same, for the price comparison: the sample's hotel search and a MNL → SEL flight search,
- *    both answers printed. The flight one asks Aviasales for fares (a real call, with the
- *    Travelpayouts values set). Each answer's offers must be cheapest first, and its links one per
- *    brand.
+ * 7. With at least one partner program or deal set: runs the price comparison for the sample's hotel
+ *    search and a MNL → SEL flight search, as a visitor from <country> if given (e.g. KR; none is a
+ *    visitor with no country: the global campaign), and prints both answers. The flight one asks
+ *    Aviasales for fares (a real call, with the Travelpayouts values set). Each answer's offers must
+ *    be cheapest first, and its links one per brand.
  */
 import 'dotenv/config';
 import { config } from '@/config';
@@ -49,10 +49,12 @@ import { dealLink } from '@/lib/recommendations/candidates/deals';
 import { toAffiliateLinks } from '@/lib/recommendations/affiliate';
 import { travelpayoutsConfigured, travelpayoutsJoined } from '@/lib/recommendations/configured';
 import { travelokaCampaigns } from '@/lib/recommendations/travelokaMarkets';
-import { BANNER_SLOTS, bannerFor } from '@/lib/recommendations/banners';
-import { autoBannerFor, fetchPartnerizeBanners, partnerizeConfigured, type AutoBanner } from '@/lib/recommendations/partnerizeBanners';
+import { AD_SIZES, BANNER_SLOTS, bannerFor, bannersOfSize, dimensionsOf } from '@/lib/recommendations/banners';
+import {
+    autoBannerFor, autoBannersOfSize, fetchPartnerizeBanners, partnerizeConfigured, type AutoBanner,
+} from '@/lib/recommendations/partnerizeBanners';
 import { CompareRequest, RecommendationsRequest } from '@/lib/recommendations/types';
-import { recommend, recommenderEnabled } from '@/services/recommendations.service';
+import { recommenderEnabled } from '@/services/recommendations.service';
 import { compareOffers } from '@/services/priceComparison.service';
 import { redis } from '@/lib/redis';
 
@@ -155,7 +157,7 @@ async function main() {
                     continue;
                 }
                 const mine = got?.banners.filter(b => b.camref === r.camref) ?? [];
-                const shapes = (['large', 'wide'] as const).map(s => `${mine.filter(b => b.shape === s).length} ${s}`).join(', ');
+                const shapes = (['large', 'wide', 'other'] as const).map(s => `${mine.filter(b => b.shape === s).length} ${s}`).join(', ');
                 console.log(`   Partnerize, ${r.market} campaign ${r.campaignId}: ${r.found} creatives, ${r.kept} kept (${shapes})`);
                 const reasons = new Map<string, number>();
                 for (const s of r.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
@@ -174,9 +176,20 @@ async function main() {
         }
         for (const banner of config.TRAVELOKA_BANNERS) {
             const campaign = CAMPAIGNS.find(c => c.market === banner.market);
+            const size = AD_SIZES.find(a => dimensionsOf(a).width === banner.width && dimensionsOf(a).height === banner.height);
+            const shown = campaign && (banner.slots[0]
+                ? bannerFor(banner.slots[0], campaign, [banner])
+                : size && bannersOfSize(size, campaign, [banner]).length > 0);
             if (!campaign) console.log(`   NOT SHOWN: ${banner.key}, as no ${banner.market} camref is set`);
-            else if (!bannerFor(banner.slots[0], campaign, [banner])) {
-                console.log(`   NOT SHOWN: ${banner.key}, as its link names another campaign's camref`);
+            else if (!banner.slots[0] && !size) console.log(`   NOT SHOWN: ${banner.key}, as it names no slots and ${banner.width}×${banner.height} is not an ad size`);
+            else if (!shown) console.log(`   NOT SHOWN: ${banner.key}, as its link names another campaign's camref`);
+        }
+        console.log("   By ad size, as the app's ad slots ask:");
+        for (const campaign of CAMPAIGNS) {
+            for (const size of AD_SIZES) {
+                const found = [...bannersOfSize(size, campaign, config.TRAVELOKA_BANNERS), ...autoBannersOfSize(size, campaign, auto)];
+                console.log(`   ${campaign.market} campaign, ${size}: ${found.length || 'none'}`);
+                for (const b of found) console.log(`     ${b.creative}  "${b.image.alt}" → ${b.href}`);
             }
         }
     }
@@ -197,16 +210,12 @@ async function main() {
         }
     }
 
-    console.log('\n7) Picked for your trip:');
+    console.log('\n7) Price comparison:');
     if (!recommenderEnabled()) {
-        console.log('   SKIP (7 and 8): set at least one partner program (Travelpayouts, a TRAVELOKA_*CAMREF or COMFORTPASS_REFERRAL_URL) or a RECOMMENDATION_DEAL_ variable.');
+        console.log('   SKIP: set at least one partner program (Travelpayouts, a TRAVELOKA_*CAMREF or COMFORTPASS_REFERRAL_URL) or a RECOMMENDATION_DEAL_ variable.');
         return;
     }
     const country = process.argv[2];
-    console.log(`   as a visitor from ${country ?? 'nowhere known'}:`);
-    console.log(JSON.stringify(await recommend(SAMPLE, country), null, 2));
-
-    console.log('\n8) Price comparison:');
     const flightSearch = CompareRequest.parse({
         surface: 'flight_search',
         trip: SAMPLE.trip,

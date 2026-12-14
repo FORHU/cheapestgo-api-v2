@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { config } from '@/config';
 import { logger } from '@/lib/logger';
-import type { BannerSlot, PartnerBanner } from '@/lib/recommendations/banners';
+import {
+    dimensionsOf, isAdSize, type AdSize, type BannerSlot, type PartnerBanner, type SizedBanner,
+} from '@/lib/recommendations/banners';
 import type { TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
 
 /**
@@ -16,10 +18,13 @@ import type { TravelokaCampaign } from '@/lib/recommendations/travelokaMarkets';
  *   click  https://prf.hn/click/camref:<camref>/creativeref:<creative id>
  *   image  https://creative.prf.hn/source/camref:<camref>/creativeref:<creative id>
  *
- * The page slots are wide strips, so only landscape banners are taken. A wide one (three times as
- * wide as it is tall or more, such as 728×90) suits the search pages; a large one (1200×628) the
- * landing page. Each slot takes its own shape first and the other when its own has none, and the
- * newest banner of that shape.
+ * Two kinds of page ask. An app that asks by page slot (`?slot=`) has wide strips to fill, so it
+ * takes landscape banners: a wide one (three times as wide as it is tall or more, such as 728×90)
+ * on the search pages, a large one (1200×628) on the landing page, each slot its own shape first
+ * and the other when its own has none, the newest of that shape. An app that asks by size
+ * (`?size=300x250`, its ad slots) takes banners of exactly that IAB size, whatever their shape, so
+ * a creative that is not landscape is kept as well when it is one of the ad sizes (banners.ts
+ * AD_SIZES). PARTNERIZE_SKIP_CREATIVES leaves out any creative by its id.
  *
  * API: https://api-docs.partnerize.com/partner/ — HTTP Basic, the application key as the user name
  * and the user API key as the password (Partnerize → Account settings).
@@ -34,7 +39,8 @@ const WIDE_RATIO = 3;
 const LANDSCAPE_RATIO = 1.5;
 const MAX_ALT = 120;
 
-export type BannerShape = 'wide' | 'large';
+/** `other`: an ad size that is not landscape (300×250, 300×600), shown only to a request by size. */
+export type BannerShape = 'wide' | 'large' | 'other';
 
 /** One banner from Partnerize, ready to show; its dates are checked as it is served. */
 export type AutoBanner = PartnerBanner & {
@@ -120,6 +126,7 @@ export function toAutoBanners(
 ): { banners: AutoBanner[]; skipped: CampaignReport['skipped'] } {
     const banners: AutoBanner[] = [];
     const skipped: CampaignReport['skipped'] = [];
+    const leftOut = new Set(config.PARTNERIZE_SKIP_CREATIVES ?? []);
 
     for (const raw of creatives) {
         const inner = raw && typeof raw === 'object' && 'creative' in raw ? (raw as { creative: unknown }).creative : raw;
@@ -133,10 +140,15 @@ export function toAutoBanners(
         const { width, height } = c;
         const endsAt = partnerizeTime(c.end_date_time);
 
+        if (leftOut.has(c.creative_id)) { skip('left out by PARTNERIZE_SKIP_CREATIVES'); continue; }
         if (!isImage(c)) { skip('not an image'); continue; }
         if (c.active && c.active.toLowerCase() !== 'y') { skip('inactive'); continue; }
         if (!(width > 0 && height > 0)) { skip('no size'); continue; }
-        if (width < height * LANDSCAPE_RATIO) { skip(`not landscape (${width}×${height})`); continue; }
+        const landscape = width >= height * LANDSCAPE_RATIO;
+        if (!landscape && !isAdSize(width, height)) {
+            skip(`neither landscape nor an ad size (${width}×${height})`);
+            continue;
+        }
         if (width > MAX_SIDE || height > MAX_SIDE) { skip(`too large (${width}×${height})`); continue; }
         if (endsAt !== null && endsAt <= now) { skip(`ended ${new Date(endsAt).toISOString().slice(0, 10)}`); continue; }
 
@@ -145,7 +157,7 @@ export function toAutoBanners(
         banners.push({
             camref: campaign.camref,
             creativeId: c.creative_id,
-            shape: width >= height * WIDE_RATIO ? 'wide' : 'large',
+            shape: !landscape ? 'other' : width >= height * WIDE_RATIO ? 'wide' : 'large',
             href: `https://prf.hn/click/${ref}`,
             image: { src: `https://creative.prf.hn/source/${ref}`, width, height, alt: altOf(c) },
             startsAt,
@@ -164,17 +176,37 @@ export function autoBannerFor(
     slot: BannerSlot, campaign: Pick<TravelokaCampaign, 'camref'>, banners: readonly AutoBanner[], now: number = Date.now(),
 ): PartnerBanner | null {
     const order: BannerShape[] = slot === 'landing' ? ['large', 'wide'] : ['wide', 'large'];
-    const running = banners.filter(b =>
-        b.camref === campaign.camref
-        && (b.startsAt === null || b.startsAt <= now)
-        && (b.endsAt === null || b.endsAt > now));
+    const running = runningBanners(campaign, banners, now);
     for (const shape of order) {
-        const [pick] = running
-            .filter(b => b.shape === shape)
-            .sort((a, b) => b.addedAt - a.addedAt || a.creativeId.localeCompare(b.creativeId));
+        const pick = running.find(b => b.shape === shape);
         if (pick) return { href: pick.href, image: pick.image };
     }
     return null;
+}
+
+/**
+ * Every banner of exactly `size` that `campaign` is running, newest first: what an ad slot of that
+ * size can show. The creative's id goes with each, for the app's ad analytics.
+ */
+export function autoBannersOfSize(
+    size: AdSize, campaign: Pick<TravelokaCampaign, 'camref'>, banners: readonly AutoBanner[], now: number = Date.now(),
+): SizedBanner[] {
+    const { width, height } = dimensionsOf(size);
+    return runningBanners(campaign, banners, now)
+        .filter(b => b.image.width === width && b.image.height === height)
+        .map(b => ({ href: b.href, image: b.image, creative: b.creativeId }));
+}
+
+/** The campaign's own banners that have started and not ended, newest first. */
+function runningBanners(
+    campaign: Pick<TravelokaCampaign, 'camref'>, banners: readonly AutoBanner[], now: number,
+): AutoBanner[] {
+    return banners
+        .filter(b =>
+            b.camref === campaign.camref
+            && (b.startsAt === null || b.startsAt <= now)
+            && (b.endsAt === null || b.endsAt > now))
+        .sort((a, b) => b.addedAt - a.addedAt || a.creativeId.localeCompare(b.creativeId));
 }
 
 // ── Partnerize's API ────────────────────────────────────────────────────────
