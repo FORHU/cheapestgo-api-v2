@@ -25,8 +25,20 @@ export function recentReviews(before?: bigint) {
     );
 }
 
-export function latestSupplierCalls(provider?: string) {
-    return boundedRead(
+function duffelOperation(endpoint: string, method: string | null) {
+    // Older logs can contain full URLs and customer-specific path segments. Return only a category.
+    const path = endpoint.split(/[?#]/, 1)[0].toLowerCase();
+    if (/\/air\/offer_requests(?:\/|$)/.test(path)) return method === 'POST' ? 'Flight search' : 'Search lookup';
+    if (/\/air\/offers(?:\/|$)/.test(path)) return 'Offer lookup';
+    if (/\/air\/order_cancellations(?:\/|$)/.test(path)) return 'Cancellation';
+    if (/\/air\/orders(?:\/|$)/.test(path)) return method === 'POST' && path.endsWith('/orders') ? 'Create order' : 'Order activity';
+    if (/\/payments\/balances(?:\/|$)/.test(path)) return 'Balance check';
+    if (/\/places\/suggestions(?:\/|$)/.test(path)) return 'Place search';
+    return null;
+}
+
+export async function latestSupplierCalls(provider?: string) {
+    const rows = await boundedRead(
         prisma.api_logs.findMany({
             where: {
                 created_at: { not: null },
@@ -36,9 +48,12 @@ export function latestSupplierCalls(provider?: string) {
             },
             orderBy: { created_at: 'desc' },
             take: 50,
-            select: { provider: true, response_status: true, duration_ms: true, created_at: true },
+            select: { provider: true, response_status: true, duration_ms: true, created_at: true, endpoint: true, method: true },
         }),
     );
+    return rows.map(({ endpoint, method, ...row }) => ({
+        ...row, operation: row.provider === 'duffel' ? duffelOperation(endpoint, method) : null,
+    }));
 }
 
 export function deviceVersions() {

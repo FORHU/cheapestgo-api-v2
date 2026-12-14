@@ -463,6 +463,7 @@ export function configureLocalTelemetry() {
         const e = value as SafeEvent;
         store.record(e.name, e.level, requestContext.getStore(), {
             http_response_status_code: String(e.status ?? ''),
+            ...(e.durationMs === undefined ? {} : { duration_ms: String(e.durationMs) }),
         });
     });
     supplierEvents.subscribe((value) => {
