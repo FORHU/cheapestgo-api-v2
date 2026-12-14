@@ -14,7 +14,7 @@ import type { SupportAttachmentView } from '@/lib/support/attachments';
  */
 export type SupportStatus = 'ai_active' | 'waiting_human' | 'human_active' | 'resolved';
 
-export type SupportSender = 'guest' | 'ai' | 'agent' | 'system';
+export type SupportSender = 'guest' | 'customer' | 'ai' | 'agent' | 'system';
 
 export interface SupportConversationRow {
     id:                 string;
@@ -275,20 +275,38 @@ export class SupportRepository {
      * reader show "translating…" rather than a message that changes under them, and what makes
      * the settles below idempotent — two runs of the same message cannot both land.
      */
-    async markTranslationPending(messageId: string, lang: string): Promise<void> {
-        await prisma.$executeRaw(Prisma.sql`
+    async markTranslationPending(messageId: string, lang: string): Promise<boolean> {
+        const changed = await prisma.$executeRaw(Prisma.sql`
             UPDATE support_messages
                SET translation_status = 'pending', translated_lang = ${lang}
              WHERE id = ${messageId}::uuid AND translation_status IS NULL
         `);
+        return changed > 0;
+    }
+
+    async incomingForTranslation(conversationId: string, messageId: string) {
+        return prisma.support_messages.findFirst({
+            where: { id: messageId, conversation_id: conversationId, sender_type: { in: ['guest', 'customer'] } },
+            select: { body: true, translation_status: true, translated_lang: true, translated_body: true },
+        });
+    }
+
+    // Publish the first usable answer, including when recovery starts during a staff retry.
+    async saveEnglishRetry(conversationId: string, messageId: string, rendered: string | null, invalidEnglish: string | null) {
+        return prisma.support_messages.updateMany({
+            where: { id: messageId, conversation_id: conversationId, sender_type: { in: ['guest', 'customer'] },
+                OR: [{ translation_status: null }, { translation_status: 'untranslated' },
+                    ...(rendered ? [{ translation_status: 'pending', translated_lang: 'en' }] : []),
+                    ...(invalidEnglish ? [{ translation_status: 'translated', translated_lang: 'en', translated_body: invalidEnglish }] : [])] },
+            data: { translated_body: rendered, translated_lang: 'en', translation_status: rendered ? 'translated' : 'untranslated' },
+        });
     }
 
     /**
      * Store a rendering beside the author's words, which are never touched.
      *
-     * Only onto a row still pending, and the caller is told whether it landed: a second run
-     * that finished first has already said what this one would, and a back-translation must
-     * not be made of a rendering that was not the one stored.
+     * Recovery may overlap another attempt. An empty failed result can be improved. The first
+     * successful rendering wins, and only its writer makes the back-translation.
      */
     async settleTranslated(messageId: string, translated: string, lang: string): Promise<boolean> {
         const rows = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
@@ -296,7 +314,8 @@ export class SupportRepository {
                SET translated_body    = ${translated},
                    translated_lang    = ${lang},
                    translation_status = 'translated'
-             WHERE id = ${messageId}::uuid AND translation_status = 'pending'
+             WHERE id = ${messageId}::uuid AND translation_status IN ('pending', 'untranslated')
+               AND translated_body IS NULL AND (translated_lang = ${lang} OR translated_lang IS NULL)
             RETURNING id
         `);
         return rows.length > 0;
@@ -330,7 +349,8 @@ export class SupportRepository {
     }
 
     /**
-     * Translations a stopped process left in flight.
+     * Recover pending translations first. Use up to five remaining slots for older customer
+     * messages in our supported scripts that never entered the translation queue.
      *
      * `pending` is written before the engine is called, so a deploy or a crash mid-call leaves
      * a row that nothing is coming back to settle — and a reply held for its translation is
@@ -341,15 +361,23 @@ export class SupportRepository {
      * minutes, so three is past anything still working.
      */
     async findStalledTranslations(olderThanMs: number, limit = 50): Promise<{
-        id: string; conversation_id: string; sender_type: string; body: string; locale: string;
+        id: string; conversation_id: string; sender_type: string; body: string; locale: string; translation_status: string | null;
     }[]> {
         return prisma.$queryRaw`
-            SELECT m.id, m.conversation_id, m.sender_type, m.body, c.locale
-              FROM support_messages m
+            WITH candidates AS (
+                (SELECT id FROM support_messages WHERE translation_status = 'pending'
+                    AND created_at < now() - (${olderThanMs} * interval '1 millisecond')
+                    ORDER BY created_at, id LIMIT ${limit})
+                UNION ALL
+                (SELECT id FROM support_messages WHERE translation_status IS NULL AND sender_type IN ('guest','customer')
+                    AND body COLLATE "C" ~ '[가-힯ᄀ-ᇿ㄰-㆏぀-ゟ゠-ヿ一-鿿]'
+                    AND created_at < now() - (${olderThanMs} * interval '1 millisecond')
+                    ORDER BY created_at, id LIMIT ${Math.min(limit, 5)})
+            )
+            SELECT m.id, m.conversation_id, m.sender_type, m.body, c.locale, m.translation_status
+              FROM candidates JOIN support_messages m ON m.id = candidates.id
               JOIN support_conversations c ON c.id = m.conversation_id
-             WHERE m.translation_status = 'pending'
-               AND m.created_at < now() - (${olderThanMs} * interval '1 millisecond')
-             ORDER BY m.created_at
+             ORDER BY m.translation_status NULLS LAST, m.created_at, m.id
              LIMIT ${limit}
         `;
     }
