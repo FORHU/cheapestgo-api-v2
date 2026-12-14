@@ -2,11 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import type { RequestHandler, Router } from 'express';
+import { emitEvent } from './events';
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export interface RequestContext { requestId: string; traceId: string; spanId: string; start: string; route: string; method: string; errorCategory?: string; errorKind?: string; errorSite?: string; deliveryKey?: string; scheduled?: boolean; workflowId?: string; paymentKey?: string }
 export const requestContext = new AsyncLocalStorage<RequestContext>();
 export const completedRequests = channel('cheapestgo.request.completed');
+export const supportStreamReady = Symbol('support stream ready');
 const children = new WeakMap<Router, { path: string; router: Router }[]>();
 
 // Remember the literal mount at registration. Express baseUrl contains client values
@@ -48,12 +50,21 @@ export function instrumentRequests(roots: [string, Router][]): RequestHandler {
         }
         const started = process.hrtime.bigint();
         res.setHeader('X-Request-ID', context.requestId);
-        const finish = () => {
+        const finish = (status?: number) => {
             res.off('finish', finish);
             res.off('close', finish);
-            completedRequests.publish({ context, status: res.writableFinished ? res.statusCode : 499,
+            res.off(supportStreamReady, ready);
+            completedRequests.publish({ context, status: status ?? (res.writableFinished ? res.statusCode : 499),
                 durationMs: Number(process.hrtime.bigint() - started) / 1e6 });
         };
+        const ready = () => {
+            // A subscribed inbox is already serving the request. Time the handshake once.
+            finish(res.statusCode);
+            res.once('close', () => requestContext.run(context, () => emitEvent('INFO', 'support.stream.closed')));
+        };
+        if (context.route === '/api/v2/admin/support/stream' || context.route === '/api/v2/support/stream') {
+            res.once(supportStreamReady, ready);
+        }
         res.once('finish', finish);
         res.once('close', finish);
         requestContext.run(context, next);

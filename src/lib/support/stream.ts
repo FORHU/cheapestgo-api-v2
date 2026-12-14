@@ -2,6 +2,8 @@ import { Response } from 'express';
 import { subscribe, onStaffSessionEnd, type SupportEvent } from '@/lib/support/events';
 import { sessionIsActive } from '@/lib/auth/staffSessions';
 import { isRevoked } from '@/lib/auth/sessionRevocation';
+import { supportStreamReady } from '@/lib/observability/request';
+import { emitEvent } from '@/lib/observability/events';
 
 /**
  * One Server-Sent Events stream, held open until the client goes away.
@@ -85,10 +87,14 @@ export async function openEventStream(res: Response, opts: StreamOptions): Promi
         // act — and anything it triggers before the subscription exists is delivered to nobody.
         // Sending it first made the whole stream look broken under a client that replied
         // immediately, while passing whenever anything at all happened in between.
-        whileActive(() => send('open', { at: new Date().toISOString() }));
+        whileActive(() => {
+            send('open', { at: new Date().toISOString() });
+            res.emit(supportStreamReady);
+        });
     } catch {
         // The bus is unreachable. Close rather than hold a stream that will never say anything:
         // the client reconnects and refetches, which is visibly slow instead of silently stale.
+        emitEvent('WARN', 'support.stream.unavailable');
         send('error', { message: 'stream unavailable' });
         close();
         return;

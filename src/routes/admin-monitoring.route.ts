@@ -117,12 +117,14 @@ const note = z.object({ note: z.string().trim().max(2000).optional() });
 
 router.get('/incidents/history', requirePermission('monitoring.incidents.manage'), async (req, res) => {
     const open = String(req.query.open ?? '') === 'true';
-    const rows = await prisma.monitoring_incidents.findMany({
+    const filter = {
         where:   open ? { status: { not: 'resolved' } } : {},
-        orderBy: { last_seen: 'desc' },
+        orderBy: { last_seen: 'desc' as const },
         take:    100,
-        include: { monitoring_incident_transitions: { orderBy: { at: 'desc' }, take: 20 } },
-    });
+    };
+    const rows = req.query.summary === 'true'
+        ? await prisma.monitoring_incidents.findMany({ ...filter, select: { id: true, alertname: true, service: true, severity: true, status: true, first_seen: true } })
+        : await prisma.monitoring_incidents.findMany({ ...filter, include: { monitoring_incident_transitions: { orderBy: { at: 'desc' }, take: 20 } } });
     return res.json({ total: rows.length, rows });
 });
 

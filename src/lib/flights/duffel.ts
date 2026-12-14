@@ -21,6 +21,19 @@ const DUFFEL_VERSION = 'v2';
 // derived from it rather than guessed alongside it. One retry, not two: a second only starts
 // after 26 seconds have already gone, and nothing it returns arrives while anyone is watching.
 const MAX_RETRIES = PROVIDER_RETRY_BACKOFF_MS.length;
+let searchLimitedUntil = 0;
+
+function searchRetryTime(headers: Headers, now: number) {
+    const retry = headers.get('retry-after')?.trim();
+    if (retry) {
+        const until = /^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry);
+        if (Number.isSafeInteger(until) && until >= now) return until;
+    }
+    const reset = headers.get('ratelimit-reset')?.trim();
+    if (!reset) return now;
+    const until = /^\d{10}$/.test(reset) ? Number(reset) * 1000 : Date.parse(reset);
+    return Number.isSafeInteger(until) && until > now ? until : now;
+}
 
 // ─── Header factory ───────────────────────────────────────────────────────────
 
@@ -106,6 +119,9 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
     let lastErrMsg = '';
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        if (Date.now() < searchLimitedUntil) {
+            throw new DuffelSearchError('Duffel searches are temporarily rate limited', 429);
+        }
         try {
             const res = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests`, {
                 method: 'POST',
@@ -116,6 +132,7 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
             lastStatus = res.status;
 
             if (!res.ok) {
+                if (res.status === 429) searchLimitedUntil = Math.max(searchLimitedUntil, searchRetryTime(res.headers, Date.now()));
                 const errData: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
                 const errMsg = `Duffel ${res.status}: ${JSON.stringify(errData)}`;
 
