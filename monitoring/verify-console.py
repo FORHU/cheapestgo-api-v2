@@ -75,6 +75,8 @@ def main():
     page=get('logs',service='cheapestgo-web',search='/acceptance',sort='slowest',page=2,end=page['end'])
     assert page['limited'] and page['total']==1000 and len(page['rows'])==25 and time.monotonic()-start<8
     summary = get('overview')
+    scoped = get('overview', brand='AirangGo')
+    assert scoped['local']['brand'] == 'AirangGo' and scoped['traffic']['data']['failed'] >= 2, scoped
     assert all(summary[s]['available'] for s in ('traffic','alerts','host','suppliers')), summary
     assert summary['traffic']['data']['p95'] is not None and summary['traffic']['data']['failed'] >= 2, summary['traffic']
     assert summary['host']['data']['Database availability'] == 1
