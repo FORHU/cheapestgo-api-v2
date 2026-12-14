@@ -20,6 +20,7 @@ export const reportQuery = z
         to: isoDay,
         brand: z.enum(['All', ...brands]).default('All'),
         target: z.coerce.number().int().min(1).max(2147483647).optional(),
+        charts: z.literal('1').optional(),
         asOf: z.string().datetime().optional(),
         group: z
             .string()
@@ -153,7 +154,8 @@ const refunds = Prisma.sql`
     WHERE NOT EXISTS (SELECT 1 FROM staff_refunds s WHERE s.provider_ref=r.external_ref)`;
 
 function facts(q: Query, cutoff: Date) {
-    if (q.report === 'refunds') return Prisma.sql`
+    if (q.report === 'refunds')
+        return Prisma.sql`
         SELECT id,source,reference,at,raw_brand,brand_ref,product,supplier,status,currency,base,
             CASE WHEN nullif(currency,'') IS NOT NULL THEN value END AS value,
             segment || CASE WHEN nullif(currency,'') IS NULL OR value IS NULL
@@ -198,6 +200,38 @@ function facts(q: Query, cutoff: Date) {
         WHERE ${recognized}`;
 }
 
+// Use the opening day for the same cohort as the reply report. An empty chat window
+// becomes a customer chat only when there is a guest message by the report cutoff.
+function supportActivityQuery(q: Query, from: Date, through: Date, asOf: Date, daysPerPoint: number) {
+    return prisma.$queryRaw<{ kind: 'volume' | 'topic'; key: string; count: number }[]>`
+        WITH chats AS (
+            SELECT c.id, (c.created_at AT TIME ZONE 'UTC')::date AS day, first_guest.body
+            FROM (SELECT id, created_at, source_brand AS raw_brand, NULL::text AS brand_ref
+                  FROM support_conversations WHERE created_at >= ${from}
+                  AND created_at < ${through} AND created_at <= ${asOf}) c
+            JOIN LATERAL (SELECT body FROM support_messages WHERE conversation_id=c.id
+                          AND sender_type='guest' AND created_at<=${asOf}
+                          ORDER BY created_at,id LIMIT 1) first_guest ON true
+            WHERE ${q.brand === 'All' ? Prisma.sql`true` : Prisma.sql`${canonicalBrand}=${q.brand}`}
+        ), topics(key, pattern) AS (VALUES
+            ('confirmation','confirmation|booking reference|확인서|예약 번호|予約番号|確認メール|确认邮件|预订编号'),
+            ('refunds','refund|reimbursement|환불|返金|払い戻し|退款'),
+            ('changes','cancel|reschedul|change (my |the )?(booking|date|flight)|예약 변경|취소|予約変更|キャンセル|取消|改期|更改预订'),
+            ('priceGap','price (changed|difference|went up)|different price|가격 차이|가격이 달라|価格差|料金が違|价格变了|价格不一样'),
+            ('payment','payment|charged twice|double charge|card declined|결제|청구|支払い|二重請求|決済|支付|扣款|付款')
+        ), chosen AS (
+            SELECT DISTINCT c.id, t.key FROM chats c JOIN support_suggestion_events e ON e.conversation_id=c.id
+            JOIN topics t ON t.key=e.article_id WHERE e.outcome='sent_anyway' AND e.created_at<=${asOf}
+        ), classified AS (
+            SELECT id,key FROM chosen UNION ALL
+            SELECT c.id,t.key FROM chats c LEFT JOIN topics t ON c.body ~* t.pattern
+            WHERE NOT EXISTS (SELECT 1 FROM chosen WHERE chosen.id=c.id)
+        )
+        SELECT 'volume' AS kind, ((day - ${q.from}::date) / ${daysPerPoint}::int)::text AS key, count(*)::int AS count
+        FROM chats GROUP BY 2
+        UNION ALL SELECT 'topic', coalesce(key,'unclassified'), count(*)::int FROM classified GROUP BY 2`;
+}
+
 export async function readReport(q: Query) {
     const from = new Date(q.from);
     const through = new Date(Date.parse(q.to) + 86400000);
@@ -215,10 +249,27 @@ export async function readReport(q: Query) {
         return { items: rows.slice(0, 25), hasMore: rows.length > 25, asOf };
     }
     const aggregate = q.report === 'support' ? Prisma.sql`avg(value)` : Prisma.sql`sum(value)`;
-    const groups = await prisma.$queryRaw<
-        Summary[]
-    >`SELECT brand,product,supplier,segment,currency,count(*)::int AS count,
+    const summary = prisma.$queryRaw<Summary[]>`SELECT brand,product,supplier,segment,currency,count(*)::int AS count,
         ${aggregate}::text AS value,sum(base)::text AS base FROM (${records}) filtered
         GROUP BY brand,product,supplier,segment,currency ORDER BY brand,product,supplier,segment,currency`;
-    return { groups, asOf };
+    if (q.report === 'support' && q.charts) {
+        const dayMs = 86400000;
+        const end = Math.min(through.getTime() - 1, asOf.getTime());
+        const days = Math.max(0, Math.floor((end - from.getTime()) / dayMs) + 1);
+        const daysPerPoint = days <= 62 ? 1 : 7 * Math.ceil(days / (62 * 7));
+        const [groups, rows] = await prisma.$transaction(
+            [summary, supportActivityQuery(q, from, through, asOf, daysPerPoint)],
+            { isolationLevel: 'RepeatableRead' },
+        );
+        const counts = new Map(rows.filter((r) => r.kind === 'volume').map((r) => [Number(r.key), r.count]));
+        const isoDayAt = (index: number) => new Date(from.getTime() + index * dayMs).toISOString().slice(0, 10);
+        const volume = Array.from({ length: Math.ceil(days / daysPerPoint) }, (_, i) => ({
+            from: isoDayAt(i * daysPerPoint),
+            to: isoDayAt(Math.min(days, (i + 1) * daysPerPoint) - 1),
+            count: counts.get(i) ?? 0,
+        }));
+        const topics = rows.filter((r) => r.kind === 'topic').map(({ key, count }) => ({ key, count }));
+        return { groups, asOf, activity: { daysPerPoint, volume, topics } };
+    }
+    return { groups: await summary, asOf };
 }

@@ -171,12 +171,25 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
             const message = { conversation_id: chat.id, body: 'private message', created_at: at };
             await prisma.support_messages.createMany({
                 data: [
-                    { ...message, sender_type: 'guest' },
+                    { ...message, sender_type: 'guest', body: reply ? 'Can I get a refund for my payment?' : 'Hello' },
                     { ...message, sender_type: 'ai' },
                     ...(reply ? [{ ...message, sender_type: 'agent', created_at: new Date(+at + reply * 60000) }] : []),
                 ],
             });
         }
+        const event = { conversation_id: conversations[0], locale: 'en', created_at: at };
+        await prisma.support_suggestion_events.createMany({
+            data: [
+                { ...event, article_id: 'changes', outcome: 'sent_anyway' },
+                { ...event, article_id: 'changes', outcome: 'sent_anyway' },
+                { ...event, article_id: 'confirmation', outcome: 'shown' },
+                { ...event, article_id: 'confirmation', outcome: 'sent_anyway', created_at: new Date(+at + 7200000) },
+            ],
+        });
+        const empty = await prisma.support_conversations.create({
+            data: { source_brand: 'CheapestGo', created_at: new Date(+at - 86400000) },
+        });
+        conversations.push(empty.id);
         const app = express();
         app.use(cookieParser());
         app.use('/admin', admin);
@@ -188,6 +201,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
     });
     afterAll(async () => {
         if (server) await new Promise<void>((done) => server.close(() => done()));
+        await prisma.support_suggestion_events.deleteMany({ where: { conversation_id: { in: conversations } } });
         await prisma.support_conversations.deleteMany({ where: { id: { in: conversations } } });
         if (userId) {
             await prisma.staff_refunds.deleteMany({ where: { requested_by: userId } });
@@ -366,5 +380,32 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
             'Answered',
             'Awaiting reply',
         ]);
+    });
+    it('counts customer chats once and groups issues using the selected brand, dates and cutoff', async () => {
+        async function chart(filters: Record<string, string>) {
+            return (await body('support', filters)) as {
+                activity: {
+                    topics: { key: string; count: number }[];
+                    volume: { from: string; to: string; count: number }[];
+                };
+            };
+        }
+        const query = { charts: '1', from: '2003-05-13', to: '2003-05-17' };
+        const { activity } = await chart(query);
+        expect(activity.volume).toEqual([
+            { from: '2003-05-13', to: '2003-05-13', count: 0 },
+            { from: day, to: day, count: 3 },
+        ]);
+        expect(activity.topics).toHaveLength(4);
+        for (const key of ['changes', 'refunds', 'payment', 'unclassified']) {
+            expect(activity.topics).toContainEqual({ key, count: 1 });
+        }
+        const empty = await chart({ ...query, brand: 'CheapestGo' });
+        expect(empty.activity.topics).toEqual([]);
+        expect(empty.activity.volume.map((v: { count: number }) => v.count)).toEqual([0, 0]);
+        const long = await chart({ ...query, from: '2000-01-01' });
+        expect(long.activity.volume.length).toBeLessThanOrEqual(62);
+        expect(long.activity.volume.at(-1)?.to).toBe(day);
+        expect((await get('support', query, denied)).status).toBe(403);
     });
 });
