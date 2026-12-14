@@ -112,7 +112,7 @@ router.get('/bookings', requirePermission('bookings.view'), async (req, res, nex
 router.get('/bookings/:source/:id/history', requirePermission('bookings.view'), async (req, res, next) => {
     try {
         const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
-        res.json({ events: await bookingHistory(source, id) });
+        res.json(await bookingHistory(source, id));
     } catch (err) { next(err); }
 });
 
