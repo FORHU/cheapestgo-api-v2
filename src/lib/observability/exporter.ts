@@ -197,7 +197,8 @@ export function configureMonitoring(): void {
             const e = value as SafeEvent;
             // A webhook we could not verify is a delivery that will be retried or lost.
             if (e.name === 'webhook.invalid') exporter?.failure('webhook');
-            exporter?.log(e, requestContext.getStore());
+            exporter?.log(e, requestContext.getStore(), e.durationMs === undefined ? [] :
+                [{ key: 'duration.ms', value: { doubleValue: e.durationMs } }]);
         });
         const workflows = startWorkflows(e => {
             if (e.outcome === 'failed') captureOperationalFailure(e.stage === 'payment' ? 'payment' : 'booking', e.stage, e.outcome, e.context);

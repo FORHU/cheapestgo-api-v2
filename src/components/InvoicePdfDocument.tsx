@@ -21,17 +21,22 @@ const SUPPORT_EMAIL = 'cheapestgo@forhu.ai';
 /**
  * The company the customer actually paid, as a financial record has to name it.
  *
- * A receipt carried the brand and one line of small print until 2026-12-10 - no registered
- * address, no tax identification - while the supplier's own invoice for the same booking
- * carried all three. `taxId` comes from the environment and is omitted when unset: a wrong
- * tax number on a receipt is worse than an absent one, and it is not ours to guess.
+ * **The registered address was removed on 2026-12-14, by decision.** It had been added on
+ * 2026-12-10 for the opposite reason - a receipt carried the brand and one line of small print
+ * and nothing else, while the supplier's invoice for the same booking carried a name, an
+ * address and a tax number. It came out again when the same New York address was removed from
+ * the storefront footer and the legal pages: the site now names the entity and no more, and a
+ * receipt saying more than the site did was the inconsistency being closed.
+ *
+ * Worth knowing if it is ever reinstated: an invoice is usually held to a stricter standard
+ * than a web page on naming the seller, and `COMPANY_ADDRESS` was the way in. That variable is
+ * no longer read anywhere.
+ *
+ * `taxId` stays. It comes from the environment and is omitted when unset: a wrong tax number
+ * on a receipt is worse than an absent one, and it is not ours to guess.
  */
 const SELLER = {
     legalName: 'FORHU Inc.',
-    // Confirmed by the business 2026-12-10. The Goshen Land address that appears on the
-    // supplier's invoice for CG-EK8YNF is out of date; do not copy it back from there.
-    address:   process.env.COMPANY_ADDRESS
-        ?? '4th Floor, E.S. Clemente Building, Shanum St. corner Oket St. corner Lake Drive, Burnham Park, Rizal Monument Area, Baguio City, Philippines',
     taxId:     process.env.COMPANY_TAX_ID ?? null,
 };
 
@@ -254,7 +259,7 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                         <Text style={s.footerEmail}>{SUPPORT_EMAIL}</Text>
                     </Text>
                     <Text style={[s.footerText, { marginTop: 6 }]}>
-                        {SELLER.legalName} · {SELLER.address}
+                        {SELLER.legalName}
                     </Text>
                     {SELLER.taxId ? (
                         <Text style={[s.footerText, { marginTop: 2 }]}>Tax identification number: {SELLER.taxId}</Text>

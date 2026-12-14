@@ -117,13 +117,23 @@ const note = z.object({ note: z.string().trim().max(2000).optional() });
 
 router.get('/incidents/history', requirePermission('monitoring.incidents.manage'), async (req, res) => {
     const open = String(req.query.open ?? '') === 'true';
-    const rows = await prisma.monitoring_incidents.findMany({
+    const page = z.coerce.number().int().min(1).max(1000000).default(1).safeParse(req.query.page);
+    if (!page.success) return res.status(400).json({ message: 'Invalid incident page.' });
+    const pageSize = 100;
+    const filter = {
         where:   open ? { status: { not: 'resolved' } } : {},
-        orderBy: { last_seen: 'desc' },
-        take:    100,
-        include: { monitoring_incident_transitions: { orderBy: { at: 'desc' }, take: 20 } },
-    });
-    return res.json({ total: rows.length, rows });
+        orderBy: [{ last_seen: 'desc' as const }, { id: 'asc' as const }],
+        skip: (page.data - 1) * pageSize,
+        take: pageSize,
+    };
+    const [total, rows] = await prisma.$transaction(async tx => {
+        const total = await tx.monitoring_incidents.count({ where: filter.where });
+        const rows = req.query.summary === 'true'
+            ? await tx.monitoring_incidents.findMany({ ...filter, select: { id: true, alertname: true, service: true, severity: true, status: true, first_seen: true } })
+            : await tx.monitoring_incidents.findMany({ ...filter, include: { monitoring_incident_transitions: { orderBy: { at: 'desc' }, take: 20 } } });
+        return [total, rows] as const;
+    }, { isolationLevel: 'RepeatableRead' });
+    return res.json({ total, rows, page: page.data, pageSize, hasMore: filter.skip + rows.length < total });
 });
 
 /** Acknowledged means a person has seen it. It does not clear, and it does not stop alerting. */

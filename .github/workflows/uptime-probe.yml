@@ -68,6 +68,14 @@ jobs:
       - name: Raise or clear the outage, and email on the transition
         env:
           GH_TOKEN:   ${{ github.token }}
+          # Without this the `gh issue` calls below die with
+          #   failed to run git: fatal: not a git repository
+          # There is no `actions/checkout` here on purpose — the probe tests the public URLs and
+          # needs none of the code — so gh has no remote to infer the repository from, and a token
+          # alone does not tell it which repository to act on. Every run failed on this from the
+          # moment the workflow was added until 2026-12-14, which meant the open-issue state it
+          # uses to email on transition only never worked at all.
+          GH_REPO:    ${{ github.repository }}
           SMTP_HOST:  ${{ vars.UPTIME_SMTP_HOST }}
           SMTP_USER:  ${{ secrets.UPTIME_SMTP_USER }}
           SMTP_PASS:  ${{ secrets.UPTIME_SMTP_PASS }}
