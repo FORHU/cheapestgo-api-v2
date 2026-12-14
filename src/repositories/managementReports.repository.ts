@@ -252,22 +252,41 @@ export async function readReport(q: Query) {
     const summary = prisma.$queryRaw<Summary[]>`SELECT brand,product,supplier,segment,currency,count(*)::int AS count,
         ${aggregate}::text AS value,sum(base)::text AS base FROM (${records}) filtered
         GROUP BY brand,product,supplier,segment,currency ORDER BY brand,product,supplier,segment,currency`;
-    if (q.report === 'support' && q.charts) {
+    if (q.charts && (q.report === 'support' || q.report === 'revenue')) {
         const dayMs = 86400000;
         const end = Math.min(through.getTime() - 1, asOf.getTime());
         const days = Math.max(0, Math.floor((end - from.getTime()) / dayMs) + 1);
         const daysPerPoint = days <= 62 ? 1 : 7 * Math.ceil(days / (62 * 7));
+        const isoDayAt = (index: number) => new Date(from.getTime() + index * dayMs).toISOString().slice(0, 10);
+        const periods = Array.from({ length: Math.ceil(days / daysPerPoint) }, (_, i) => ({
+            from: isoDayAt(i * daysPerPoint),
+            to: isoDayAt(Math.min(days, (i + 1) * daysPerPoint) - 1),
+        }));
+        if (q.report === 'revenue') {
+            const totals = prisma.$queryRaw<{ currency: string; bucket: number; amount: string | null }[]>`
+                SELECT currency, (((at AT TIME ZONE 'UTC')::date - ${q.from}::date) / ${daysPerPoint}::int) AS bucket,
+                    CASE WHEN count(value)=count(*) THEN sum(value)::text END AS amount
+                FROM (${records}) filtered WHERE currency<>'' GROUP BY currency, bucket ORDER BY currency,bucket`;
+            const [groups, rows] = await prisma.$transaction([summary, totals], { isolationLevel: 'RepeatableRead' });
+            const currencies = new Map<string, (string | null)[]>();
+            for (const row of rows) {
+                const amounts = currencies.get(row.currency) ?? Array<string | null>(periods.length).fill('0');
+                amounts[row.bucket] = row.amount;
+                currencies.set(row.currency, amounts);
+            }
+            const sales = Array.from(currencies, ([currency, amounts]) => ({
+                currency,
+                daysPerPoint,
+                periods: periods.map((p, i) => ({ ...p, amount: amounts[i] })),
+            }));
+            return { groups, asOf, sales };
+        }
         const [groups, rows] = await prisma.$transaction(
             [summary, supportActivityQuery(q, from, through, asOf, daysPerPoint)],
             { isolationLevel: 'RepeatableRead' },
         );
         const counts = new Map(rows.filter((r) => r.kind === 'volume').map((r) => [Number(r.key), r.count]));
-        const isoDayAt = (index: number) => new Date(from.getTime() + index * dayMs).toISOString().slice(0, 10);
-        const volume = Array.from({ length: Math.ceil(days / daysPerPoint) }, (_, i) => ({
-            from: isoDayAt(i * daysPerPoint),
-            to: isoDayAt(Math.min(days, (i + 1) * daysPerPoint) - 1),
-            count: counts.get(i) ?? 0,
-        }));
+        const volume = periods.map((p, i) => ({ ...p, count: counts.get(i) ?? 0 }));
         const topics = rows.filter((r) => r.kind === 'topic').map(({ key, count }) => ({ key, count }));
         return { groups, asOf, activity: { daysPerPoint, volume, topics } };
     }

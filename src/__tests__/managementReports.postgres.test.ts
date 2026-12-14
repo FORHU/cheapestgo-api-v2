@@ -234,6 +234,15 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
         const g = groups.find((row) => row.currency === 'KRW')!;
         expect(g).toMatchObject({ brand: 'AirangGo', product: 'Flight', count: 27 });
         expect(Number(g.value)).toBe(27000);
+        const { sales } = (await body('revenue', { brand: 'AirangGo', charts: '1', from: '2003-05-13' })) as {
+            sales: { currency: string; periods: { from: string; amount: string | null }[] }[];
+        };
+        expect(sales.map((s) => s.currency)).toEqual(groups.map((row) => row.currency).sort());
+        const krw = sales.find((s) => s.currency === 'KRW')!;
+        expect(krw.periods.map((p) => [p.from, Number(p.amount)])).toEqual([
+            ['2003-05-13', 0],
+            [day, 27000],
+        ]);
         const filter = { group: groupKey(g), brand: 'AirangGo' };
         const first = await details('revenue', filter),
             next = await details('revenue', { ...filter, page: '2' });
