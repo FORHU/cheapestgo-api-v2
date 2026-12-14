@@ -124,6 +124,27 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         } finally { await prisma.role_permissions.create({data:permission}); }
     });
 
+    it('pages the open incident summary and keeps the full count', async () => {
+        const { cookie } = await enroll((await account('admin')).email);
+        const marker = randomUUID();
+        try {
+            await prisma.monitoring_incidents.createMany({ data: Array.from({length:101}, (_,i) => ({
+                fingerprint: marker + '-' + i, alertname: marker, service: 'api', severity: 'warning',
+                last_seen: new Date('2100-01-01T00:00:00Z'),
+            })) });
+            const url = '/admin/monitoring/incidents/history?open=true&summary=true';
+            type Page = { rows: { id: string; alertname: string }[]; total: number; hasMore: boolean };
+            const first = await (await request('GET', url, cookie)).json() as Page;
+            const second = await (await request('GET', url + '&page=2', cookie)).json() as Page;
+            expect(first.total).toBeGreaterThanOrEqual(101);
+            expect(first.hasMore).toBe(true);
+            expect(first.rows).toHaveLength(100);
+            expect(first.rows[0]).not.toHaveProperty('monitoring_incident_transitions');
+            expect(new Set([...first.rows,...second.rows].filter(r => r.alertname === marker).map(r => r.id)).size).toBe(101);
+            expect((await request('GET', url + '&page=0', cookie)).status).toBe(400);
+        } finally { await prisma.monitoring_incidents.deleteMany({ where: {alertname:marker} }); }
+    });
+
     it('pages stored error groups at the requested size and cutoff', async () => {
         const { cookie } = await enroll((await account('monitoring_reader')).email);
         const marker = randomUUID(), end = Date.now() - 12 * 3600000;

@@ -2,7 +2,7 @@ import { Response } from 'express';
 import { subscribe, onStaffSessionEnd, type SupportEvent } from '@/lib/support/events';
 import { sessionIsActive } from '@/lib/auth/staffSessions';
 import { isRevoked } from '@/lib/auth/sessionRevocation';
-import { supportStreamReady } from '@/lib/observability/request';
+import { recordSupportStreamOpening } from '@/lib/observability/request';
 import { emitEvent } from '@/lib/observability/events';
 
 /**
@@ -89,7 +89,7 @@ export async function openEventStream(res: Response, opts: StreamOptions): Promi
         // immediately, while passing whenever anything at all happened in between.
         whileActive(() => {
             send('open', { at: new Date().toISOString() });
-            res.emit(supportStreamReady);
+            recordSupportStreamOpening(res);
         });
     } catch {
         // The bus is unreachable. Close rather than hold a stream that will never say anything:

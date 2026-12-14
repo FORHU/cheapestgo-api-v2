@@ -30,9 +30,17 @@ function searchRetryTime(headers: Headers, now: number) {
         if (Number.isSafeInteger(until) && until >= now) return until;
     }
     const reset = headers.get('ratelimit-reset')?.trim();
-    if (!reset) return now;
-    const until = /^\d{10}$/.test(reset) ? Number(reset) * 1000 : Date.parse(reset);
-    return Number.isSafeInteger(until) && until > now ? until : now;
+    if (reset) {
+        // Providers use both relative seconds and absolute reset timestamps.
+        let until: number;
+        if (/^\d{1,9}$/.test(reset)) until = now + Number(reset) * 1000;
+        else if (/^\d{10}$/.test(reset)) until = Number(reset) * 1000;
+        else if (/^\d{13}$/.test(reset)) until = Number(reset);
+        else until = Date.parse(reset);
+        if (Number.isSafeInteger(until) && until > now) return until;
+    }
+    // Give a missing or unusable hint one second of breathing room between search bursts.
+    return now + 1000;
 }
 
 // ─── Header factory ───────────────────────────────────────────────────────────
