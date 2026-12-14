@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { bookingHistory, listAdminBookings } from '@/repositories/adminBookings.repository';
+import { bookingHistory, findDuffelOrderId, listAdminBookings } from '@/repositories/adminBookings.repository';
 import { bookingsForIntents } from '@/repositories/payments.repository';
 
 const state = vi.hoisted(() => ({ tx: null as Prisma.TransactionClient | null }));
@@ -104,6 +104,19 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                     ticketingStatus: 'Ticket issued',
                 });
                 expect((await bookingHistory('flight_bookings', flight.id)).events.map((e) => e.label)).toContain('Ticket issued');
+                const legacyOrder = `ord_${tag}`;
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { duffel_order_id: legacyOrder } });
+                expect(await findDuffelOrderId(flight.id)).toBeNull();
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { provider: 'duffel', provider_order_id: null } });
+                expect(await findDuffelOrderId(flight.id)).toBe(legacyOrder);
+                expect((await listAdminBookings(1, legacyOrder)).bookings[0]).toMatchObject({
+                    canCheckDuffelOrder: true, supplierReference: legacyOrder,
+                });
+                const currentOrder = `ord_new_${tag}`;
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { provider_order_id: currentOrder } });
+                expect(await findDuffelOrderId(flight.id)).toBe(currentOrder);
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { provider_order_id: null, duffel_order_id: null } });
+                expect(await findDuffelOrderId(flight.id)).toBeNull(); // The flight still has an airline PNR.
                 const session = await tx.booking_sessions.create({
                     data: {
                         user_id: user.id,
@@ -167,6 +180,20 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
             }),
         ).rejects.toBe(rollback);
     });
+    it('reads a checkout with the production schema that lacks completed_at', async () => {
+        await db.$transaction(async tx => {
+            state.tx = tx;
+            await tx.$executeRaw`CREATE TEMP TABLE booking_sessions (LIKE public.booking_sessions INCLUDING DEFAULTS) ON COMMIT DROP`;
+            await tx.$executeRaw`ALTER TABLE pg_temp.booking_sessions DROP COLUMN completed_at`;
+            const id = randomUUID();
+            await tx.$executeRaw`INSERT INTO pg_temp.booking_sessions (id,user_id,provider,expires_at,status)
+                VALUES (${id}::uuid,${randomUUID()}::uuid,'duffel',now(),'failed')`;
+            const labels = (await bookingHistory('booking_sessions', id)).events.map(e => e.label);
+            expect(labels).toContain('Checkout started');
+            expect(labels).not.toContain('Checkout completed');
+        });
+    });
+
     it('keeps undated tickets separate and only joins evidence belonging to this flight', async () => {
         const rollback = new Error('discard flight fixtures');
         await expect(db.$transaction(async tx => {
@@ -179,7 +206,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                 payment_intent_id: intent, ticket_numbers: ['test-document'], status: 'refunded',
             } });
             const sessionData = { provider: 'test', user_id: user.id, payment_intent_id: intent, expires_at: new Date() };
-            const checkout = await tx.booking_sessions.create({ data: sessionData });
+            const checkout = await tx.booking_sessions.create({ data: { ...sessionData, completed_at: new Date() } });
             await tx.flight_booking_events.create({ data: { session_id: checkout.id, actor: 'system', to_status: 'CONFIRMED' } });
             await tx.booking_financial_events.create({ data: { booking_id: flight.id, provider: 'test', event_type: 'payment', currency: 'USD', amount: 125 } });
             await tx.email_logs.createMany({ data: [flight.id, randomUUID()].map(booking_id => ({
@@ -187,7 +214,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
             })) });
             const history = await bookingHistory('flight_bookings', flight.id);
             const labels = history.events.map(e => e.label);
-            expect(labels).toEqual(expect.arrayContaining(['Flight booking created', 'Payment recorded', 'Email sent', 'CONFIRMED', 'Checkout started']));
+            expect(labels).toEqual(expect.arrayContaining(['Flight booking created', 'Payment recorded', 'Email sent', 'CONFIRMED', 'Checkout started', 'Checkout completed']));
             expect(labels.filter(l => l === 'Email sent')).toHaveLength(1);
             expect(labels).not.toContain('Ticket issued');
             expect(history.undated.map(e => e.label)).toEqual(['Ticket issued']);

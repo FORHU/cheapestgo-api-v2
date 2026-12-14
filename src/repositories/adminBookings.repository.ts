@@ -29,6 +29,17 @@ interface BookingRow {
 // Some imported stays store the provider object as a JSON string instead of an object.
 const supplierRef = Prisma.sql`COALESCE(b.provider_metadata->>'supplierRef', CASE WHEN jsonb_typeof(b.provider_metadata)='string'
     THEN substring((b.provider_metadata #>> '{}') from '"supplierRef"[[:space:]]*:[[:space:]]*"?([[:alnum:]_.:/-]+)') END)`;
+// Older sales only have duffel_order_id. A PNR identifies an airline reservation, not a Duffel order.
+const duffelOrderId = Prisma.sql`CASE WHEN lower(trim(f.provider)) = 'duffel' THEN COALESCE(
+    substring(trim(f.provider_order_id) from '^ord_[A-Za-z0-9_-]+$'),
+    substring(trim(f.duffel_order_id) from '^ord_[A-Za-z0-9_-]+$')) END`;
+
+export async function findDuffelOrderId(id: string): Promise<string | null> {
+    const [row] = await prisma.$queryRaw<{ order_id: string | null }[]>`
+        SELECT ${duffelOrderId} AS order_id FROM flight_bookings f WHERE f.id = ${id}::uuid`;
+    return row?.order_id ?? null;
+}
+
 const indexSql = Prisma.sql`
     WITH stay_links AS (
         SELECT DISTINCT ON (sale) sale, attempt FROM (
@@ -57,12 +68,12 @@ const indexSql = Prisma.sql`
     FROM hotel_bookings h WHERE NOT EXISTS (SELECT 1 FROM stay_links l WHERE l.attempt = h.id)
     UNION ALL
     SELECT f.id, 'flight_bookings', 'flight', COALESCE(NULLIF(f.booking_reference,''),NULLIF(f.pnr,''),f.id::text),
-        COALESCE(f.provider_order_id, f.duffel_order_id, NULLIF(f.pnr,'')), f.user_id, f.created_at,
+        COALESCE(${duffelOrderId}, f.provider_order_id, f.duffel_order_id, NULLIF(f.pnr,'')), f.user_id, f.created_at,
         CASE WHEN f.ticketed_at IS NOT NULL OR f.status = 'ticketed' OR
             (jsonb_typeof(f.ticket_numbers) = 'array' AND f.ticket_numbers <> '[]'::jsonb) THEN 'Ticket issued'
             ELSE 'No ticket recorded' END, f.session_id, ARRAY[f.pnr, f.duffel_order_id, bs.id::text, bs.booking_reference],
         jsonb_build_object('status', f.status, 'currency', f.currency, 'charged_price', f.charged_price,
-            'total_price', f.total_price, 'pnr', f.pnr)
+            'total_price', f.total_price, 'pnr', f.pnr, 'can_check_duffel', (${duffelOrderId}) IS NOT NULL)
     FROM flight_bookings f LEFT JOIN booking_sessions bs ON bs.id = f.session_id
     UNION ALL
     SELECT bs.id, 'booking_sessions', 'flight', COALESCE(bs.booking_reference,bs.id::text),
@@ -103,6 +114,7 @@ export async function listAdminBookings(page: number, q: string) {
         amountKnown: r.context.charged_price != null || r.context.total_price != null,
         source: r.source,
         supplierReference: r.supplier_reference,
+        canCheckDuffelOrder: r.context.can_check_duffel === true,
         ticketingStatus: r.ticketing,
     }));
     return { bookings, total: result.total, page, totalPages: Math.ceil(result.total / SIZE) };
@@ -277,8 +289,10 @@ export async function bookingHistory(source: Source, id: string) {
     });
     events.push(...actions.map((a) => ({ at: a.created_at, label: a.action, detail: a.reason })));
     if ((source === 'flight_bookings' || source === 'booking_sessions') && lifecycle) {
-        const session = await prisma.booking_sessions.findUnique({ where: { id: lifecycle },
-            select: { created_at: true, completed_at: true } });
+        // Older databases never had the optional completion timestamp. Preserve all available history during rollout.
+        const [session] = await prisma.$queryRaw<{ created_at: Date; completed_at: Date | null }[]>`
+            SELECT s.created_at, (to_jsonb(s)->>'completed_at')::timestamptz AS completed_at
+            FROM booking_sessions s WHERE s.id = ${lifecycle}::uuid`;
         if (session) events.push({ at: session.created_at, label: 'Checkout started', detail: null });
         if (session?.completed_at) events.push({ at: session.completed_at, label: 'Checkout completed', detail: null });
         if (source === 'booking_sessions' && booking.ticketing === 'Ticket issued') {
