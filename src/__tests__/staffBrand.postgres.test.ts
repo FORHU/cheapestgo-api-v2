@@ -44,6 +44,11 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff brand scopes i
             for (const source_brand of ['CheapestGo', 'GeomeeGo']) {
                 const chat = await tx.support_conversations.create({ data: { source_brand, assigned_admin_id: user.id } });
                 await tx.support_messages.create({ data: { conversation_id: chat.id, sender_type: 'guest', body: 'Hello' } });
+                await tx.support_conversation_bookings.createMany({ data: ids.map((_, i) => ({
+                    conversation_id: chat.id, booking_reference: tag + '-' + i,
+                })) });
+                expect((await desk.listLinkedBookings(chat.id, 'AirangGo')).map(b => b.bookingReference)).toEqual(
+                    source_brand === 'GeomeeGo' ? [tag + '-1'] : []);
                 expect(Boolean(await desk.findForStaff(chat.id, 'AirangGo'))).toBe(source_brand === 'GeomeeGo');
             }
             expect(await desk.listInbox('mine', user.id, 'AirangGo')).toHaveLength(1);

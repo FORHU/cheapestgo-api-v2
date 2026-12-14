@@ -162,8 +162,7 @@ const RECORDED: Record<UnrecordedProduct, (intents: Stripe.PaymentIntent[]) => P
 /**
  * Every hotel, flight and golf PaymentIntent that succeeded in the window but has no row.
  *
- * Not narrowed by brand on purpose. The storefronts write to the same tables, so filtering to one
- * would make the other's orphans permanently invisible.
+ * Read both storefronts by default. An explicit staff scope uses the charge's own metadata.
  */
 export async function findUnrecordedReservations(windowDays = 30, brand: StaffBrand = 'All'): Promise<ReconciliationResult> {
     const guard = await assertStripeAccount();

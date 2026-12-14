@@ -263,7 +263,7 @@ router.patch('/conversations/:id/priority', async (req: Request, res: Response, 
 router.get('/conversations/:id/bookings', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        return res.json({ success: true, data: await svc.linkedBookings(actorOf(req), id) });
+        return res.json({ success: true, data: await svc.linkedBookings(actorOf(req), id, readBrand(req.query.brand)) });
     } catch (err) { next(err); }
 });
 

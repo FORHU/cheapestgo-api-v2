@@ -724,9 +724,9 @@ export class SupportService {
     }
 
     /** What an Agent sees attached to a chat they are reading. */
-    async linkedBookings(actor: SupportActor, conversationId: string) {
+    async linkedBookings(actor: SupportActor, conversationId: string, brand: StaffBrand = 'All') {
         await this.assertCanAnswer(actor);
-        return { linked: await this.repo.listLinkedBookings(conversationId) };
+        return { linked: await this.repo.listLinkedBookings(conversationId, brand) };
     }
 
     /**

@@ -777,7 +777,7 @@ export class SupportRepository {
      * that resolves to nothing — an Agent typing one from a phone call gets it wrong
      * sometimes, and a silent miss is worse than a visible one.
      */
-    async listLinkedBookings(conversationId: string): Promise<Array<{
+    async listLinkedBookings(conversationId: string, brand: StaffBrand = 'All'): Promise<Array<{
         bookingReference: string; linkedBy: string | null; linkedAt: Date; known: boolean;
     }>> {
         return prisma.$queryRaw(Prisma.sql`
@@ -791,6 +791,10 @@ export class SupportRepository {
                    ) AS known
               FROM support_conversation_bookings scb
              WHERE scb.conversation_id = ${conversationId}::uuid
+               ${brand === 'All' ? Prisma.empty : Prisma.sql`AND EXISTS (
+                   SELECT 1 FROM support_conversations c WHERE c.id=scb.conversation_id
+                       AND ${recordBrand(Prisma.sql`c.source_brand`)}=${brand})
+                   AND EXISTS (SELECT 1 FROM staff_booking_brands b WHERE b.reference=scb.booking_reference AND b.brand=${brand})`}
              ORDER BY scb.linked_at ASC
         `);
     }
