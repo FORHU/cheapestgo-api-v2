@@ -10,6 +10,8 @@ import support from '@/routes/admin-support.route';
 import customerSupport from '@/routes/support.route';
 import audit from '@/routes/admin-audit.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
+import { SupportService } from '@/services/support.service';
+import { SupportRepository } from '@/repositories/support.repository';
 import type { createEscalation, departmentQueue } from '@/services/supportEscalations.service';
 
 type Case = Awaited<ReturnType<typeof createEscalation>>['item'];
@@ -62,6 +64,78 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('department escalatio
             headers: { cookie, 'content-type': 'application/json', 'user-agent': 'escalation-integration' },
             body: body === undefined ? undefined : JSON.stringify(body) });
     }
+
+    it('shows historical customer questions in English, recovers missed work and retries only the selected message', async () => {
+        const [agent, customer] = await Promise.all(['support_agent', 'user'].map(account));
+        const chat = await prisma.support_conversations.create({ data: { user_id: customer.id, locale: 'zh' } });
+        chats.push(chat.id);
+        const thread = `/admin/support/conversations/${chat.id}`;
+        const seed = (body: string, status: string | null, sender = 'guest') => prisma.support_messages.create({
+            data: { conversation_id: chat.id, body, sender_type: sender, translation_status: status,
+                translated_lang: status ? 'en' : null, created_at: new Date('2026-01-01T10:00:00Z') },
+        });
+        const preset = await seed('支付出现问题', 'untranslated');
+        const missed = await seed('予約確認が届きません', null);
+        const english = await seed('Can I change my dates?', null);
+        const custom = await seed('可以更改我的日期吗？', 'untranslated');
+        const note = await seed('Support follow-up', null, 'agent');
+        const reader = () => data<{ messages: Record<string, unknown>[] }>(request(thread, agent.cookie));
+        const retry = (id: string) => thread + '/messages/' + id + '/translation';
+        vi.stubEnv('TRANSLATION_BASE_URL', '');
+        vi.stubEnv('CHAT_WONDER_API_URL', '');
+        try {
+            expect((await reader()).messages).toContainEqual(expect.objectContaining({
+                id: preset.id, body: '支付出现问题', translatedBody: 'A payment problem', translationStatus: 'translated',
+            }));
+            const posted = await data<{ id: string }>(request(`/support/conversation/${chat.id}/messages`, customer.cookie, { body: '결제 문제가 있어요' }));
+            await vi.waitFor(async () => expect((await prisma.support_messages.findUniqueOrThrow({ where: { id: posted.id } })).translated_body).toBe('A payment problem'));
+            await new SupportService().resumeStalledTranslations();
+            expect((await prisma.support_messages.findUniqueOrThrow({ where: { id: missed.id } })).translated_body).toBe("Where's my confirmation?");
+            expect((await prisma.support_messages.findUniqueOrThrow({ where: { id: english.id } })).translation_status).toBeNull();
+            expect((await request(retry(custom.id), customer.cookie, {})).status).toBe(403);
+            expect((await request(retry(note.id), agent.cookie, {})).status).toBe(404);
+            expect((await request(retry(custom.id).replace(chat.id, randomUUID()), agent.cookie, {})).status).toBe(404);
+            expect((await request(retry(custom.id), agent.cookie, {})).status).toBe(503);
+            expect((await reader()).messages).toContainEqual(expect.objectContaining({ id: custom.id, needsEnglishTranslation: true }));
+            await prisma.support_messages.update({ where: { id: custom.id }, data: {
+                translation_status: 'translated', translated_lang: 'en', translated_body: '能改我的日期吗？',
+            } });
+            expect((await reader()).messages).toContainEqual(expect.objectContaining({
+                id: custom.id, translatedBody: null, translationStatus: 'untranslated', needsEnglishTranslation: true,
+            }));
+
+            // Let local requests reach the API normally. Only the translator's two URLs are stubbed.
+            const network = globalThis.fetch;
+            let calls = 0;
+            vi.stubEnv('CHAT_WONDER_API_URL', 'https://translations.test');
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+                if (String(url) === 'https://translations.test/session-id') return Response.json({ session_id: 'test' });
+                if (String(url) === 'https://translations.test/chat') {
+                    calls++;
+                    return Response.json({ response: 'Can I change my dates?' });
+                }
+                return network(url, init);
+            });
+            expect((await request(retry(custom.id), agent.cookie, {})).status).toBe(200);
+            expect((await request(retry(custom.id), agent.cookie, {})).status).toBe(200);
+            expect(calls).toBe(1);
+            expect((await reader()).messages).toContainEqual(expect.objectContaining({
+                id: custom.id, body: custom.body, translatedBody: 'Can I change my dates?', translatedLang: 'en',
+            }));
+            const overlap = await seed('예약 확인서가 안 왔어요', 'pending');
+            const repository = new SupportRepository();
+            await repository.settleUntranslated(overlap.id);
+            expect(await repository.settleTranslated(overlap.id, 'My confirmation has not arrived.', 'en')).toBe(true);
+            await repository.settleUntranslated(overlap.id);
+            expect(await repository.settleTranslated(overlap.id, 'Another rendering', 'en')).toBe(false);
+            expect((await reader()).messages).toContainEqual(expect.objectContaining({
+                id: overlap.id, translatedBody: 'My confirmation has not arrived.',
+            }));
+        } finally {
+            vi.restoreAllMocks();
+            vi.unstubAllEnvs();
+        }
+    });
 
     it('routes private handoffs to each department, records transitions once and preserves the customer conversation', async () => {
         const [agent, manager, finance, ops, customer, admin] = await Promise.all(

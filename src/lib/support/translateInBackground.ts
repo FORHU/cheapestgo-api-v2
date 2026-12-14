@@ -4,7 +4,6 @@ import { SupportRepository } from '@/repositories/support.repository';
 import {
     planTranslation,
     translate,
-    translationConfigured,
     AGENT_LANG,
     type SupportLang,
 } from '@/lib/support/translation';
@@ -18,8 +17,8 @@ import {
  * is stored, delivered and announced first; the rendering catches up and is announced again.
  *
  * The row's `translation_status` is the state the reader watches: `pending` the moment a
- * rendering is asked for, then `translated` or `untranslated`. Both settles are conditional on
- * it still being `pending`, so a second run of the same message cannot overwrite the first.
+ * rendering is asked for, then `translated` or `untranslated`. A failed attempt cannot
+ * overwrite a successful rendering.
  *
  * Nothing here throws. A message that arrived untranslated is a message; a message lost because
  * its translation failed is not.
@@ -30,6 +29,7 @@ export async function translateInBackground(input: {
     senderType:     string;
     body:           string;
     customerLang:   SupportLang;
+    resumePending?: boolean;
     repo?:          SupportRepository;
 }): Promise<void> {
     const repo = input.repo ?? new SupportRepository();
@@ -39,17 +39,13 @@ export async function translateInBackground(input: {
     // "never needed one" looks like — distinct from a rendering that was tried and refused.
     if (!target) return;
 
+    let claimed = input.resumePending === true;
     try {
         // Before the call, so a reader holding the stream sees it is being worked on rather
         // than a message that silently changes under them a few seconds later.
-        await repo.markTranslationPending(input.messageId, target);
+        if (!claimed) claimed = await repo.markTranslationPending(input.messageId, target);
+        if (!claimed) return;
         await publish({ conversationId: input.conversationId, messageId: input.messageId });
-
-        if (!translationConfigured()) {
-            await repo.settleUntranslated(input.messageId);
-            await publish({ conversationId: input.conversationId, messageId: input.messageId });
-            return;
-        }
 
         const rendered = await translate(input.body, target);
 
@@ -72,7 +68,7 @@ export async function translateInBackground(input: {
     } catch (err) {
         logger.warn('[support/translate] failed', { err: (err as Error).message, messageId: input.messageId });
         // A row left pending is one the reader waits on forever, so it is settled even here.
-        await repo.settleUntranslated(input.messageId).catch(() => {});
+        if (claimed) await repo.settleUntranslated(input.messageId).catch(() => {});
         await publish({ conversationId: input.conversationId, messageId: input.messageId }).catch(() => {});
     }
 }
