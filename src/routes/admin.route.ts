@@ -1,6 +1,7 @@
 /** Staff booking and payment reads use their individual permissions. Remaining legacy
  * routes retain the additional administrator guard while their migration is in progress. */
 
+import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { adminContentService } from '@/services/adminContent.service';
@@ -15,7 +16,6 @@ import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
 import { bookingHistory, listAdminBookings, bookingSources } from '@/repositories/adminBookings.repository';
-import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
 import { Prisma, type users as UserRow } from '@prisma/client';
