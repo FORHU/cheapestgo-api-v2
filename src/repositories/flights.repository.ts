@@ -265,6 +265,7 @@ export class FlightsRepository {
                 provider_order_id: data.orderId,
                 duffel_order_id: data.orderId,
                 ticket_numbers: data.ticketNumbers,
+                ticketed_at: data.status === 'ticketed' ? new Date() : null,
                 fare_policy: data.farePolicy ?? undefined,
                 trip_type: data.tripType,
                 usd_amount:     data.fx.usd_amount,

@@ -77,7 +77,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         supplierReference: supplier,
                     });
                 }
-                expect((await bookingHistory('bookings', stay.id)).map((e) => e.label)).toEqual(
+                expect((await bookingHistory('bookings', stay.id)).events.map((e) => e.label)).toEqual(
                     expect.arrayContaining(['CANCELLED', 'Contact details amended']),
                 );
                 // Imports can contain the provider's metadata double-encoded.
@@ -103,6 +103,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                     id: flight.id,
                     ticketingStatus: 'Ticket issued',
                 });
+                expect((await bookingHistory('flight_bookings', flight.id)).events.map((e) => e.label)).toContain('Ticket issued');
                 const session = await tx.booking_sessions.create({
                     data: {
                         user_id: user.id,
@@ -165,5 +166,41 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                 throw rollback;
             }),
         ).rejects.toBe(rollback);
+    });
+    it('keeps undated tickets separate and only joins evidence belonging to this flight', async () => {
+        const rollback = new Error('discard flight fixtures');
+        await expect(db.$transaction(async tx => {
+            state.tx = tx;
+            const tag = randomUUID();
+            const user = await tx.users.create({ data: { email: `${tag}@example.test` } });
+            const intent = `pi_${tag}`;
+            const flight = await tx.flight_bookings.create({ data: {
+                user_id: user.id, pnr: 'HIST01', provider: 'test', total_price: 125,
+                payment_intent_id: intent, ticket_numbers: ['test-document'], status: 'refunded',
+            } });
+            const sessionData = { provider: 'test', user_id: user.id, payment_intent_id: intent, expires_at: new Date() };
+            const checkout = await tx.booking_sessions.create({ data: sessionData });
+            await tx.flight_booking_events.create({ data: { session_id: checkout.id, actor: 'system', to_status: 'CONFIRMED' } });
+            await tx.booking_financial_events.create({ data: { booking_id: flight.id, provider: 'test', event_type: 'payment', currency: 'USD', amount: 125 } });
+            await tx.email_logs.createMany({ data: [flight.id, randomUUID()].map(booking_id => ({
+                booking_id, recipient: 'private@example.test', subject: 'Private subject', email_type: 'ticketed', status: 'sent', sent_at: new Date(),
+            })) });
+            const history = await bookingHistory('flight_bookings', flight.id);
+            const labels = history.events.map(e => e.label);
+            expect(labels).toEqual(expect.arrayContaining(['Flight booking created', 'Payment recorded', 'Email sent', 'CONFIRMED', 'Checkout started']));
+            expect(labels.filter(l => l === 'Email sent')).toHaveLength(1);
+            expect(labels).not.toContain('Ticket issued');
+            expect(history.undated.map(e => e.label)).toEqual(['Ticket issued']);
+            expect(JSON.stringify(history)).not.toMatch(/private@example|Private subject|test-document/);
+            expect(history.events.map(e => +new Date(e.at))).toEqual(history.events.map(e => +new Date(e.at)).sort((a, b) => a - b));
+
+            await tx.booking_sessions.create({ data: sessionData });
+            expect((await bookingHistory('flight_bookings', flight.id)).events.map(e => e.label)).not.toContain('Checkout started');
+            await tx.flight_bookings.update({ where: { id: flight.id }, data: { session_id: checkout.id, ticket_numbers: [], status: 'awaiting_ticket' } });
+            const direct = await bookingHistory('flight_bookings', flight.id);
+            expect(direct.events.map(e => e.label)).toContain('CONFIRMED');
+            expect(direct.undated).toEqual([]);
+            throw rollback;
+        })).rejects.toBe(rollback);
     });
 });
