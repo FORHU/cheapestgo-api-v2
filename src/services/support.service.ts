@@ -535,7 +535,7 @@ export class SupportService {
             throw new AppError(403, 'Only whoever holds this chat can resolve it.', 'SUPPORT_NOT_YOURS');
         }
         await this.repo.setStatus(conversationId, 'resolved');
-        await publish({ conversationId, messageId: null });
+        await publish({ conversationId, messageId: null, status: 'resolved' });
     }
 
     // ── Assignment support: who, how many, how urgent (ADR-0041) ────────────────
