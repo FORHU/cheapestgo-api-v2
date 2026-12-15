@@ -92,9 +92,8 @@ router.get('/stream', async (req: Request, res: Response, next: NextFunction) =>
         }
         await openEventStream(res, {
             conversationId: found.conversation.id,
-            // A conversation-scoped stream already only hears its own, but the customer has no
-            // use for assignment events either — they name staff movements, not their chat.
-            relay: (e) => e.messageId !== null,
+            // The customer sees messages and resolution. Staff assignments and notes stay internal.
+            relay: (event) => event.messageId !== null || event.status === 'resolved',
         });
     } catch (err) { next(err); }
 });
