@@ -31,10 +31,11 @@ export interface SupportEvent {
     conversationId: string;
     /**
      * The message written, or null when the conversation itself changed — it was assigned,
-     * handed back, resolved. The customer's stream only relays messages and ignores a null;
-     * the inbox refetches either way.
+     * handed back, or resolved. The inbox refetches for all three.
      */
     messageId: string | null;
+    /** Only resolution changes how the customer can use the conversation. */
+    status?: 'resolved';
 }
 
 type Handler = (event: SupportEvent) => void;
@@ -77,14 +78,15 @@ function ensureListening(): Promise<void> {
             .listen(CHANNEL, (payload: string) => {
                 let event: SupportEvent;
                 try {
-                    const parsed = JSON.parse(payload) as { c?: unknown; m?: unknown; endedStaffSession?: unknown };
+                    const parsed = JSON.parse(payload) as { c?: unknown; m?: unknown; status?: unknown; endedStaffSession?: unknown };
                     if (typeof parsed.endedStaffSession === 'string') {
                         for (const close of sessionStreams.get(parsed.endedStaffSession) ?? []) close();
                         return;
                     }
                     if (typeof parsed.c !== 'string') return;
                     if (parsed.m !== null && typeof parsed.m !== 'string') return;
-                    event = { conversationId: parsed.c, messageId: parsed.m as string | null };
+                    event = { conversationId: parsed.c, messageId: parsed.m };
+                    if (parsed.status === 'resolved') event.status = 'resolved';
                 } catch {
                     return;   // Not ours, or truncated. Nothing sensible to do with it.
                 }
@@ -161,7 +163,7 @@ export async function onStaffSessionEnd(id: string, close: () => void) {
  * refresh; a save that fails because nobody could be told is a lost message.
  */
 export async function publish(event: SupportEvent): Promise<void> {
-    const payload = JSON.stringify({ c: event.conversationId, m: event.messageId });
+    const payload = JSON.stringify({ c: event.conversationId, m: event.messageId, status: event.status });
     try {
         // Through Prisma's pool, not the listening connection. A connection in LISTEN mode is
         // not a connection you can also run a query on, and using it here failed quietly: the
