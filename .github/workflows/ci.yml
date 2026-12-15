@@ -86,6 +86,7 @@ jobs:
           sed '/^-- migrate:down/,$d' db/migrations/20261214000002_monitoring_source_brand.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
           sed '/^-- migrate:down/,$d' db/migrations/20261214000003_staff_brand_views.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
           sed '/^-- migrate:down/,$d' db/migrations/20261215000002_ai_workspace.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
+          sed '/^-- migrate:down/,$d' db/migrations/20261215000003_discord_chat_wakeup.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
           npm test
 
       - name: Build

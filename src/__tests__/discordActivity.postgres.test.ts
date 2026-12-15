@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { deliverDiscordActivity } from '@/lib/discordActivity';
+import { deliverDiscordActivity, listenForDiscordChats } from '@/lib/discordActivity';
 
 const db = process.env.STAFF_AUTH_TEST_DATABASE_URL;
 const env = { DEPLOY_ENV: 'staging', BRAND_NAME: 'CheapestGo', DISCORD_ON_CALL_ROLE_ID: '123456789012345678',
@@ -15,6 +15,7 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
     let dbAdmin: postgres.Sql, sql: postgres.Sql;
     const migration = readFileSync('db/migrations/20261211000001_discord_deliveries.sql', 'utf8').split('-- migrate:down');
     const messageBrandMigration = readFileSync('db/migrations/20261211000002_support_message_brand.sql', 'utf8').split('-- migrate:down');
+    const wakeMigration = readFileSync('db/migrations/20261215000003_discord_chat_wakeup.sql', 'utf8').split('-- migrate:down');
     const booking = randomUUID(), chat = randomUUID(), other = randomUUID();
     const post = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 204 }));
     beforeAll(async () => {
@@ -30,10 +31,12 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
             CREATE TABLE support_messages(id uuid DEFAULT gen_random_uuid(), conversation_id uuid REFERENCES support_conversations, sender_type text, body text);`);
         await sql.unsafe(migration[0]);
         await sql.unsafe(messageBrandMigration[0]);
+        await sql.unsafe(wakeMigration[0]);
     });
     afterAll(async () => {
         if (sql) {
             try {
+                await sql.unsafe(wakeMigration[1]);
                 await sql.unsafe(messageBrandMigration[1]);
                 await sql.unsafe(migration[1]);
             } finally {
@@ -113,6 +116,71 @@ describe.skipIf(!db)('Discord activity on PostgreSQL', () => {
         await sql`UPDATE discord_deliveries SET available_at=now() WHERE delivered_at IS NULL`;
         expect((await deliverDiscordActivity(sql,air,post)).chats).toBe(1);
         expect((await deliverDiscordActivity(sql,env,post)).chats).toBe(1);
+    });
+
+    it('wakes AirangGo chat delivery on commit instead of waiting for the cron tick', async () => {
+        const id = randomUUID();
+        const reference = 'CS-000010';
+        await deliverDiscordActivity(sql, air, post);
+        await sql`INSERT INTO support_conversations(id, reference, source_brand) VALUES (${id},${reference},'CheapestGo')`;
+        post.mockClear();
+        const subscription = await listenForDiscordChats(sql, air, post);
+        if (!subscription) throw new Error('Expected an AirangGo chat listener');
+        try {
+            const say = (tx: postgres.TransactionSql, who: string) => tx`
+                INSERT INTO support_messages(conversation_id,sender_type,source_brand)
+                VALUES (${id},${who},'AirangGo')`;
+            await expect(sql.begin(async tx => { await say(tx, 'guest'); throw new Error('rollback'); })).rejects.toThrow('rollback');
+            await sql.begin(async tx => {
+                await say(tx, 'guest'); await say(tx, 'guest');
+                expect(post).not.toHaveBeenCalled();
+            });
+            await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1), { timeout: 2500 });
+            await sql.begin(async tx => { await say(tx, 'agent'); await say(tx, 'guest'); });
+            await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2), { timeout: 2500 });
+            expect((await deliverDiscordActivity(sql, air, post)).chats).toBe(0);
+            expect(post).toHaveBeenCalledTimes(2);
+            for (const [, opts] of post.mock.calls) {
+                expect(JSON.parse(String(opts?.body)).embeds[0].title).toContain('[AirangGo KR]');
+            }
+        } finally { await subscription.unlisten(); }
+    });
+
+    it('catches up at startup and sends after another brand releases the shared webhook', async () => {
+        // Both brands already have waiting customers when the workers come online.
+        await Promise.all([deliverDiscordActivity(sql, env, post), deliverDiscordActivity(sql, air, post)]);
+        for (const [ref, brand] of [['CS-000011', 'CheapestGo'], ['CS-000012', 'AirangGo']]) {
+            const id = randomUUID();
+            await sql`INSERT INTO support_conversations(id, reference, source_brand) VALUES (${id}, ${ref}, ${brand})`;
+            await sql`INSERT INTO support_messages(conversation_id, sender_type) VALUES (${id}, 'guest')`;
+        }
+        let release!: () => void;
+        const hold = new Promise<void>(resolve => { release = resolve; });
+        const sharedPost = vi.fn<typeof fetch>().mockImplementation(async () => {
+            await hold;
+            return new Response(null, { status: 204 });
+        });
+        const globalListener = await listenForDiscordChats(sql, env, sharedPost);
+        let airListener;
+        try {
+            await vi.waitFor(() => expect(sharedPost).toHaveBeenCalledTimes(1));
+            airListener = await listenForDiscordChats(sql, air, sharedPost);
+            await vi.waitFor(async () => {
+                const [waiter] = await sql`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                    AND query LIKE 'SELECT webhook_id FROM discord_destinations%') AS waiting`;
+                expect(waiter.waiting).toBe(true);
+            }, { timeout: 2500 });
+            release();
+            await vi.waitFor(() => expect(sharedPost).toHaveBeenCalledTimes(2), { timeout: 2500 });
+            expect((await deliverDiscordActivity(sql, air, sharedPost)).chats).toBe(0);
+            expect(sharedPost.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)).embeds[0].title))
+                .toEqual(['[Staging] [CheapestGo Global] Customer waiting for a reply', '[AirangGo KR] Customer waiting for a reply']);
+        } finally {
+            release();
+            await globalListener?.unlisten();
+            await airListener?.unlisten();
+        }
     });
 
     it('labels each guest turn with the sending storefront while keeping the shared chat reference', async () => {
