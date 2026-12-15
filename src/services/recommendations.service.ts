@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { config } from '@/config';
+import { logger } from '@/lib/logger';
 import { ownCandidates } from '@/lib/recommendations/candidates/own';
 import { aviasalesCandidates } from '@/lib/recommendations/candidates/aviasales';
 import { dealCandidates } from '@/lib/recommendations/candidates/deals';
 import { partnerCandidates } from '@/lib/recommendations/candidates/partners';
 import { toAffiliateLinks } from '@/lib/recommendations/affiliate';
+import { rankPicks } from '@/lib/recommendations/ranking';
 import { travelpayoutsConfigured } from '@/lib/recommendations/configured';
 import {
     anyTravelokaCampaign, travelokaCampaign, travelokaCampaignOf, type TravelokaCampaign, type TravelokaMarket,
@@ -16,17 +19,18 @@ import { autoBannerFor, autoBannersOfSize } from '@/lib/recommendations/partneri
 import { partnerizeBanners } from '@/services/partnerizeBanners.service';
 import {
     subIdFor,
-    type Candidate, type CandidateRequest, type RecommendationsMarket, type RecommendedPick,
+    type Candidate, type CandidateRequest, type RecommendationsMarket, type RecommendationsRequest, type RecommendationsResponse,
+    type RecommendedPick,
 } from '@/lib/recommendations/types';
 
 /**
- * What the price comparison (priceComparison.service.ts) gathers its offers with, and the
- * Traveloka banners. The "Picked for your trip" strip that used to share these is gone.
+ * The "Picked for your trip" strip (recommend), the Traveloka banners, and what the price
+ * comparison (priceComparison.service.ts) shares with the strip.
  */
 
 /**
- * On once at least one partner program or deal is configured: the price comparison exists to show
- * partner offers beside CheapestGo's own, and the page already lists its own results.
+ * On once at least one partner program or deal is configured: the strip and the price comparison
+ * exist to show partner offers beside CheapestGo's own, and the page already lists its own results.
  */
 export function recommenderEnabled(): boolean {
     return travelpayoutsConfigured()
@@ -51,6 +55,12 @@ export function visitorMarket(visitorCountry?: string): { traveloka: TravelokaCa
         traveloka,
         market: { country: visitorCountry?.trim().toUpperCase() || null, traveloka: traveloka?.market ?? null },
     };
+}
+
+function countBySource(items: Array<{ source: string }>): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const item of items) out[item.source] = (out[item.source] ?? 0) + 1;
+    return out;
 }
 
 /**
@@ -87,6 +97,30 @@ export async function gatherCandidates(
         return [{ ...c, target: { type: 'external', url } }];
     });
     return { candidates, partnerDropped };
+}
+
+/**
+ * POST /api/v2/recommendations: the "Picked for your trip" strip. CheapestGo's own cheapest hotel
+ * and flight, the cheapest partner fare, then one partner offer of each other kind, in the order
+ * rankPicks gives (ranking.ts).
+ *
+ * `visitorCountry` is Cloudflare's CF-IPCountry for the request, which picks the visitor's Traveloka
+ * campaign (travelokaMarkets.ts).
+ */
+export async function recommend(req: RecommendationsRequest, visitorCountry?: string): Promise<RecommendationsResponse> {
+    const requestId = randomUUID();
+    const started = Date.now();
+    const { traveloka, market } = visitorMarket(visitorCountry);
+    if (!recommenderEnabled()) return { requestId, picks: [], market };
+
+    const { candidates, partnerDropped } = await gatherCandidates(req, traveloka);
+    const picks = rankPicks(candidates, req.limit).map(toPick);
+
+    logger.info('[recommendations] served', {
+        requestId, surface: req.surface, country: market.country, traveloka: market.traveloka,
+        candidates: countBySource(candidates), picks: countBySource(picks), partnerDropped, ms: Date.now() - started,
+    });
+    return { requestId, picks, market };
 }
 
 /**

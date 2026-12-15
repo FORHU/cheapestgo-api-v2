@@ -46,10 +46,10 @@ const TripSchema = z.object({
         { message: 'returnDate must be on or after departDate', path: ['returnDate'] });
 
 /**
- * A trip and the page's own results, as the candidate builders read them; CompareRequest below is
- * this without `want` and `limit`. It was the body of POST /api/v2/recommendations, the "Picked for
- * your trip" strip, which is gone. `ownResults` comes from the browser and is untrusted: it is
- * capped here, and every own offer links back to a CheapestGo page that prices it again.
+ * The body of POST /api/v2/recommendations (the "Picked for your trip" strip), and the trip the
+ * candidate builders read. `ownResults` comes from the browser and is untrusted: it is capped here,
+ * and every own offer links back to a CheapestGo page that prices it again. `want` narrows the
+ * kinds the builders gather; `limit` caps the strip's picks.
  */
 export const RecommendationsRequest = z.object({
     surface: z.enum(SURFACES),
@@ -154,6 +154,8 @@ export type RecommendedPick = {
  * and the Traveloka campaign that country got (null when there is none).
  */
 export type RecommendationsMarket = { country: string | null; traveloka: TravelokaMarket | null };
+/** The strip's answer: its picks in order (rankPicks, ranking.ts). */
+export type RecommendationsResponse = { requestId: string; picks: RecommendedPick[]; market: RecommendationsMarket };
 
 /** The pages a price comparison is for. The page decides the kind: hotels, or flights. */
 export const COMPARE_SURFACES = ['hotel_search', 'flight_search'] as const;
