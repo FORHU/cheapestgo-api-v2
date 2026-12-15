@@ -114,6 +114,8 @@ it.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)(
                             ['102'],
                         ],
                     ];
+                    // Give each route a distinct stay so both exercise a cold Hotel-X lookup.
+                    let day = 10;
                     for (const [place, ids] of cases) {
                         for (const route of ['/stream', '/search']) {
                             asked = [];
@@ -123,8 +125,8 @@ it.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)(
                                 body: JSON.stringify({
                                     ...place,
                                     adults: 2,
-                                    checkIn: '2027-01-05',
-                                    checkOut: '2027-01-07',
+                                    checkIn: `2027-01-${day++}`,
+                                    checkOut: '2027-01-25',
                                 }),
                             });
                             expect(response.status).toBe(200);

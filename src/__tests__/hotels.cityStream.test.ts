@@ -7,7 +7,8 @@ import { setHotelProviderForTests } from '@/lib/hotels/providers/factory';
 import { TravelgateXProvider } from '@/lib/hotels/providers/travelgatex.provider';
 import { tgxGraphQL } from '@/lib/hotels/travelgatex';
 
-const { rows, cache } = vi.hoisted(() => ({
+const { rows, cache, catalogGate } = vi.hoisted(() => ({
+    catalogGate: { wait: Promise.resolve() },
     rows: Array.from({ length: 1002 }, (_, i) => ({
         hotel_id: String(1000 + i), name: 'Hotel ' + i, city: i === 1001 ? 'Incheon' : 'Seoul', country: 'KR',
         lat: 37.55, lng: 126.98, images: ['photo.jpg'], amenities: ['wifi'],
@@ -22,8 +23,10 @@ vi.mock('@/lib/hotels/destinationInventory', async importOriginal => ({
     destinationInventory: (p: { inventoryScope: string }) => rows.filter(r => p.inventoryScope === 'nearby' || r.city === 'Seoul').map(r => r.hotel_id),
 }));
 vi.mock('@/lib/prisma', () => ({ prisma: {
-    hotel_content: { findMany: ({ where }: { where: { hotel_id: { in: string[] } } }) =>
-        Promise.resolve(rows.filter(r => where.hotel_id.in.includes(r.hotel_id))) },
+    hotel_content: { findMany: async ({ where }: { where: { hotel_id: { in: string[] }; delisted_at?: null } }) => {
+        if (where.delisted_at === null) await catalogGate.wait;
+        return rows.filter(r => where.hotel_id.in.includes(r.hotel_id));
+    } },
     hotel_reviews: { findMany: async () => [] }, $queryRaw: async () => rows,
 } }));
 vi.mock('@/lib/maintenance', () => ({ staysUnderMaintenance: async () => false }));
@@ -73,7 +76,12 @@ describe('confirmed rates across the HTTP stream', () => {
         const post = (over = {}) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...request, ...over }), signal: AbortSignal.timeout(8000) });
         try {
+            let showCatalog!: () => void;
+            catalogGate.wait = new Promise(resolve => { showCatalog = resolve; });
             const first = await post();
+            try {
+                await vi.waitFor(() => expect(asked.length).toBeGreaterThan(0), { timeout: 500 });
+            } finally { showCatalog(); }
             const reader = first.body!.pipeThrough(new TextDecoderStream()).getReader();
             let received = '';
             while (!received.includes('"source":"availability"')) {
@@ -98,12 +106,19 @@ describe('confirmed rates across the HTTP stream', () => {
             expect(await joined.text()).toContain('"tgxCount":6');
             expect(await (await post()).text()).toContain('"tgxCount":6');
             expect(asked).toHaveLength(6);
+            // A narrower search can reuse every previously checked city hotel. The adjacent
+            // property was outside that city and must get its own live rate.
+            const nearby = await (await post({cityScope: 'nearby'})).text();
+            expect(asked.slice(6)).toEqual([['2001']]);
+            expect(nearby).toContain('"tgxCount":7');
+            // A different stay has no reusable availability. An unanswered batch is retried.
+            const otherStay = { cityScope: 'nearby', checkIn: '2027-02-10', checkOut: '2027-02-12' };
             fail = true;
-            expect(await (await post({ cityScope: 'nearby' })).text()).toContain('"incomplete":true');
+            expect(await (await post(otherStay)).text()).toContain('"incomplete":true');
             expect(asked.flat()).toContain('2001');
             fail = false;
-            expect(await (await post({ cityScope: 'nearby' })).text()).toContain('"incomplete":false');
-            expect(asked).toHaveLength(18);
+            expect(await (await post(otherStay)).text()).toContain('"incomplete":false');
+            expect(asked.slice(13)).toEqual([expect.arrayContaining(['1200'])]);
         } finally {
             release();
             setHotelProviderForTests(null);

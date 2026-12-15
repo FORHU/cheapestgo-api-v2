@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { recentAvailability, rememberAvailability } from './scopedAvailability';
 import { destinationInventory, inventoryScope } from './destinationInventory';
 import { attempt, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
@@ -1330,6 +1332,8 @@ export class UnansweredSearchError extends Error {
     }
 }
 
+type LiveHotelSearchResult = HotelSearchResult & { reusedUntil?: number };
+
 async function runCityFallback(
     cityName: string,
     countryCode: string | undefined,
@@ -1341,7 +1345,7 @@ async function runCityFallback(
     prefetchDestCode: Promise<string | undefined>,
     prefetchHotelCodes: Promise<string[]>,
     searchParams: HotelSearchParams,
-): Promise<HotelSearchResult> {
+): Promise<LiveHotelSearchResult> {
     if (!searchParams.candidateCodes) await loadFailedDestCodes();
 
     // Records every path that failed to complete rather than answering. If we reach the
@@ -1522,7 +1526,25 @@ async function runCityFallback(
         const CHUNK       = SEARCH_CHUNK_SIZE;
         const CONCURRENCY = SEARCH_CHUNK_CONCURRENCY;
         const chunks: string[][] = [];
-        for (let i = 0; i < otvCodes.length; i += CHUNK) chunks.push(otvCodes.slice(i, i + CHUNK));
+        const answerEarly = PARTIAL_FIRST_WAVE && searchParams.allowPartial === true;
+        const cfg = getTgxConfig();
+        const stay = searchParams.inventoryScope && !answerEarly
+            ? createHash('sha256').update(JSON.stringify([cfg.endpoint, cfg.supplier, baseCriteria, settings,
+                getTgxFilterSearch(), searchParams.currency?.toUpperCase()])).digest('hex')
+            : undefined;
+        const reused = stay ? recentAvailability(stay, otvCodes) : { missing: otvCodes, options: [], until: Infinity };
+        for (let i = 0; i < reused.missing.length; i += CHUNK) chunks.push(reused.missing.slice(i, i + CHUNK));
+
+        const publish = (options: TgxOption[]) => {
+            if (!searchParams.onRates || !options.length) return;
+            const nights = nightsBetween(searchParams.checkin, searchParams.checkout);
+            searchParams.onRates(options.map(o => ({
+                hotelId: o.hotelCode, price: (o.price.gross || o.price.net) / nights, currency: o.price.currency,
+                offerId: 'TGX:' + (o.token || o.id), refundableTag: toRefundableTag(o.cancelPolicy?.refundable),
+                boardCode: o.boardCode,
+            })));
+        };
+        publish(reused.options);
 
         // One chunk failing must not discard the chunks that answered — a partial answer
         // is still a real answer for the hotels it covers. `Promise.all` rejected the
@@ -1538,6 +1560,7 @@ async function runCityFallback(
                 while (nextChunk < chunkList.length) {
                     const index = nextChunk++;
                     const chunk = chunkList[index];
+                    const requestedAt = Date.now();
                     try {
                         const r = await tgxGraphQL(CITY_SEARCH_QUERY, {
                             criteria: { ...baseCriteria, hotels: chunk },
@@ -1551,20 +1574,21 @@ async function runCityFallback(
                         const eligible = searchParams.candidateCodes ? options.filter(o =>
                             asked.has(o.hotelCode) && !!(o.token || o.id) && !!o.price?.currency &&
                             Number.isFinite(o.price.gross || o.price.net) && (o.price.gross || o.price.net) > 0) : options;
-                        if (searchParams.onRates) {
-                            const rates = new Map<string, HotelBatchRate>();
-                            const nights = nightsBetween(searchParams.checkin, searchParams.checkout);
+                        if (stay || searchParams.onRates) {
+                            const cheapest = new Map<string, TgxOption>();
                             for (const o of eligible) {
                                 if (o.paymentType !== 'MERCHANT' || !['AVAILABLE', 'OK'].includes(o.status)) continue;
-                                const price = (o.price.gross || o.price.net) / nights;
-                                if (!Number.isFinite(price) || price <= 0 || !o.price.currency || !(o.token || o.id)) continue;
-                                const previous = rates.get(o.hotelCode);
-                                if (!previous || price < previous.price) rates.set(o.hotelCode, {
-                                    hotelId: o.hotelCode, price, currency: o.price.currency, offerId: 'TGX:' + (o.token || o.id),
-                                    refundableTag: toRefundableTag(o.cancelPolicy?.refundable), boardCode: o.boardCode,
-                                });
+                                const previous = cheapest.get(o.hotelCode);
+                                if (!previous || (o.price.gross || o.price.net) < (previous.price.gross || previous.price.net)) {
+                                    cheapest.set(o.hotelCode, o);
+                                }
                             }
-                            if (rates.size) searchParams.onRates([...rates.values()]);
+                            publish([...cheapest.values()]);
+                            const complete = !r.errors?.length && !response.errors?.length && !response.warnings?.length &&
+                                eligible.length === options.filter(o => asked.has(o.hotelCode)).length;
+                            if (stay && complete) {
+                                rememberAvailability(stay, chunk, cheapest, requestedAt, SEARCH_CACHE_TTL_SECONDS * 1000);
+                            }
                         }
                         results[index] = {
                             options: eligible,
@@ -1588,13 +1612,12 @@ async function runCityFallback(
         // Both have to agree: the feature is on, *and* this caller said it will come back.
         // The streaming search never does — it reads `truncated` to decide whether to keep
         // collecting, so a deliberately partial answer reads to it as a complete one.
-        const answerEarly = PARTIAL_FIRST_WAVE && searchParams.allowPartial === true;
         const firstWave   = answerEarly ? chunks.slice(0, CONCURRENCY) : chunks;
         const later       = answerEarly ? chunks.slice(CONCURRENCY)    : [];
 
         try {
             let chunkResults    = await runChunks(firstWave);
-            let fallbackOptions: TgxOption[] = chunkResults.flatMap(r => r.options);
+            let fallbackOptions: TgxOption[] = [...reused.options, ...chunkResults.flatMap(r => r.options)];
             const fallbackErrors: any[]      = chunkResults.flatMap(r => r.errors);
             const fallbackWarnings: any[]    = chunkResults.flatMap(r => r.warnings);
             const allProcessesFailed = fallbackErrors.some(e => e.code === 'ALL_PROCESSES_FAILED');
@@ -1663,7 +1686,7 @@ async function runCityFallback(
                     return { ...answer, partial: true, retryAfterMs: PARTIAL_RETRY_AFTER_MS };
                 }
 
-                return answer;
+                return Number.isFinite(reused.until) ? { ...answer, reusedUntil: reused.until } : answer;
             }
         } catch (tgxErr: any) {
             console.warn(`[tgx-search] Hotel-code search threw for "${cityName}" — falling through to ETG: ${tgxErr.message}`);
@@ -1765,7 +1788,6 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
         if (scope && (params.cityName || params.countryCode)) {
             params = { ...params, inventoryScope: scope, cityName: params.cityName || params.countryCode,
                 destinationCode: undefined };
-            params.candidateCodes = await destinationInventory(params);
         }
     }
     const key = buildSearchKey(params);
@@ -1780,14 +1802,18 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
                 attempt('travelgatex', 'search')('cache', 'none', 'cache_hit');
                 return cached;
             }
-            const answer = await timed('live-total', () => _runTgxSearch({
+            if (params.inventoryScope && !params.hotelCode && !params.candidateCodes) {
+                params = { ...params, candidateCodes: await destinationInventory(params) };
+            }
+            const { reusedUntil, ...answer } = await timed('live-total', () => _runTgxSearch({
                 ...params,
                 onRates: params.inventoryScope ? rates => {
                     batches.push(rates);
                     for (const listener of listeners) listener(rates);
                 } : undefined,
             }));
-            if (!answer.truncated) void writeCachedSearch(key, answer, cacheTtlSecondsFor(answer));
+            const ttl = Math.min(cacheTtlSecondsFor(answer), Math.floor(((reusedUntil ?? Infinity) - Date.now()) / 1000));
+            if (!answer.truncated && ttl > 0) void writeCachedSearch(key, answer, ttl);
             return answer;
         })().finally(() => _inflight.delete(key));
         running = { result, listeners, batches };
@@ -1909,7 +1935,7 @@ async function writeCachedSearch(
     }
 }
 
-async function _runTgxSearch(params: HotelSearchParams): Promise<HotelSearchResult> {
+async function _runTgxSearch(params: HotelSearchParams): Promise<LiveHotelSearchResult> {
     const {
         checkin, checkout,
         adults = 2, children = 0, childrenAges,

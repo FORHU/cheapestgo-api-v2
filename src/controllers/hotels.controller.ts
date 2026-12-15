@@ -711,38 +711,12 @@ export class HotelsController {
                     parentCity: body.canonicalCity, placeId: body.placeId, bbox: body.bbox });
                 catalogParams.candidateCodes = await destinationInventory(catalogParams);
             }
-            const inventory: any[] = scope ? await getInstantHotelCatalog(catalogParams) : useCatalog
-                ? await Promise.race([
+            const inventoryRequest: Promise<any[]> = scope ? getInstantHotelCatalog(catalogParams) : useCatalog
+                ? Promise.race([
                     getInstantHotelCatalog(catalogParams),
                     new Promise<any[]>(resolve => setTimeout(() => resolve([]), 8000)),
                 ])
-                : [];
-
-            const candidates = new Map((scope ? inventory : []).map(h => [String(h.id), h]));
-            const catalogHotels = scope ? inventory.slice(0, 300) : inventory;
-            if (!disconnected() && catalogHotels.length > 0) {
-                // `allMappable` used to ride along here as a filtered copy of `data` —
-                // the whole hotel array a second time in the same message. app-v2's
-                // stream reader takes `chunk.data` alone and maps it through
-                // `toMappable`, so nothing ever read the copy.
-                emit({ type: 'hotels', data: catalogHotels, totalCount: catalogHotels.length, source: 'catalog' });
-
-                // Infer countryCode from catalog when unknown
-                if (!body.countryCode) {
-                    const freq: Record<string, number> = {};
-                    for (const h of catalogHotels) {
-                        const c = (h.country as string | undefined)?.toUpperCase().slice(0, 2);
-                        if (c?.length === 2) freq[c] = (freq[c] || 0) + 1;
-                    }
-                    const dominant = Object.entries(freq).sort(([, a], [, b]) => b - a)[0]?.[0];
-                    if (dominant) body.countryCode = dominant;
-                }
-            }
-
-            if (disconnected()) return;
-
-            // ── Phase 2: live TGX search ──────────────────────────────────────────
-            const catalogIdSet = new Set(catalogHotels.map((h: any) => h.id as string));
+                : Promise.resolve([]);
 
             let tgxFailed = false;
             // An Unanswered Search is a failure the user should be told about honestly —
@@ -767,11 +741,16 @@ export class HotelsController {
                 childrenAges: Array.isArray(body.childrenAges) ? body.childrenAges : undefined,
                 inventoryScope: scope, areaName: pickedName, parentCity: body.canonicalCity,
                 placeId: typeof body.placeId === 'string' ? body.placeId : undefined,
-                candidateCodes: scope ? catalogParams.candidateCodes.filter((id: string) => candidates.has(id)) : undefined,
+                candidateCodes: catalogParams.candidateCodes,
             };
             const stayNights = nightsBetween(searchArgs.checkin, searchArgs.checkout);
+            const candidates = new Map<string, any>();
+            const catalogIdSet = new Set<string>();
+            const buffered: HotelBatchRate[][] = [];
+            let catalogReady = false;
             const onRates = (rates: HotelBatchRate[]) => {
                 if (disconnected()) return;
+                if (!catalogReady) { buffered.push(rates); return; }
                 const cards = rates.flatMap(rate => {
                     const hotel = candidates.get(rate.hotelId);
                     if (!hotel) return [];
@@ -780,13 +759,53 @@ export class HotelsController {
                 });
                 if (cards.length) emit({ type: 'hotels', data: attachStayTotals(cards, stayNights), source: 'availability' });
             };
-            const firstPassStarted = Date.now();
-            const tgxResult = await provider.searchHotels({ ...searchArgs, onRates: scope ? onRates : undefined }).catch((err: any) => {
-                tgxFailed = true;
-                tgxUnanswered = err?.name === 'UnansweredSearchError';
-                console.warn(`[stream] TGX failed for "${city}": ${err.message}`, err.stack?.split('\n').slice(0,3).join(' | '));
-                return { data: [] as any[], allMappable: [] as any[], totalCount: 0, truncated: false };
-            });
+            let firstPassStarted = 0;
+            const startSearch = () => {
+                firstPassStarted = Date.now();
+                return provider.searchHotels({ ...searchArgs, onRates: scope ? onRates : undefined }).catch((err: any) => {
+                    tgxFailed = true;
+                    tgxUnanswered = err?.name === 'UnansweredSearchError';
+                    console.warn(`[stream] TGX failed for "${city}": ${err.message}`, err.stack?.split('\n').slice(0,3).join(' | '));
+                    return { data: [] as any[], allMappable: [] as any[], totalCount: 0, truncated: false };
+                });
+            };
+
+            // Once membership and country are known, Hotel-X can price the IDs while the
+            // database supplies card content. A country inferred from the cards still waits.
+            const pricing = scope && body.countryCode && !disconnected() ? startSearch() : undefined;
+            const inventory = await inventoryRequest;
+            if (scope) for (const hotel of inventory) candidates.set(String(hotel.id), hotel);
+            const catalogHotels = scope ? inventory.slice(0, 300) : inventory;
+            if (!disconnected() && catalogHotels.length > 0) {
+                // `allMappable` used to ride along here as a filtered copy of `data` —
+                // the whole hotel array a second time in the same message. app-v2's
+                // stream reader takes `chunk.data` alone and maps it through
+                // `toMappable`, so nothing ever read the copy.
+                emit({ type: 'hotels', data: catalogHotels, totalCount: catalogHotels.length, source: 'catalog' });
+
+                // Infer countryCode from catalog when unknown
+                if (!body.countryCode) {
+                    const freq: Record<string, number> = {};
+                    for (const h of catalogHotels) {
+                        const c = (h.country as string | undefined)?.toUpperCase().slice(0, 2);
+                        if (c?.length === 2) freq[c] = (freq[c] || 0) + 1;
+                    }
+                    const dominant = Object.entries(freq).sort(([, a], [, b]) => b - a)[0]?.[0];
+                    if (dominant) body.countryCode = dominant;
+                }
+            }
+
+            if (disconnected()) return;
+
+            for (const hotel of catalogHotels) catalogIdSet.add(String(hotel.id));
+            catalogReady = true;
+            for (const batch of buffered) onRates(batch);
+            buffered.length = 0;
+            searchArgs.countryCode = body.countryCode;
+            if (scope && !pricing) {
+                searchArgs.candidateCodes = catalogParams.candidateCodes.filter((id: string) => candidates.has(id));
+            }
+            const tgxResult = await (pricing ?? startSearch());
 
             const firstPassMs = Date.now() - firstPassStarted;
 
@@ -864,9 +883,8 @@ export class HotelsController {
              * Pictures for the hotels that have none, in two phases (as v1 does).
              *
              * A thin `hotel_content` row renders a card with no image at all, which reads as a
-             * broken listing rather than a missing photo. Phase A covers what is already on
-             * screen and goes out before `done`, so the images appear with the results; phase
-             * B covers the supplier's own hotels and goes out after, so nothing waits on it.
+             * broken listing. Send the availability verdict first, then fill in photos for the
+             * initial listings and any hotels added by the collecting pass.
              *
              * Only hotels that actually lack an image are asked about — a search where the
              * catalog is complete makes no content call at all.
@@ -877,13 +895,7 @@ export class HotelsController {
                 .map((h: any) => String(h.hotelId || h.id))
                 .filter(Boolean);
 
-            if (!disconnected() && missingNow.length > 0) {
-                const patches = await fetchHotelContentPatches([...new Set(missingNow)], 8_000);
-                if (!disconnected() && patches.size > 0) {
-                    emit({ type: 'content', data: Object.fromEntries(patches) });
-                }
-            }
-
+            const contentPending = !wasTruncated && missingNow.length > 0;
             const firstCount = scope && !tgxFailed ? tgxHotels.length : tgxHotels.length || catalogHotels.length;
             if (!disconnected()) emit({
                 type: 'done',
@@ -891,9 +903,17 @@ export class HotelsController {
                 tgxCount:   tgxHotels.length,
                 tgxFailed,
                 tgxUnanswered,
-                collecting: wasTruncated,
+                collecting: wasTruncated || contentPending,
+                contentPending,
                 incomplete: Boolean(scope && tgxResult.truncated),
             });
+
+            if (!disconnected() && missingNow.length > 0) {
+                const patches = await fetchHotelContentPatches([...new Set(missingNow)], 8_000);
+                if (!disconnected() && patches.size > 0) {
+                    emit({ type: 'content', data: Object.fromEntries(patches) });
+                }
+            }
 
             // Phase B is emitted after the collecting pass below, once its hotels are known.
             let extraHotels: any[] = [];
