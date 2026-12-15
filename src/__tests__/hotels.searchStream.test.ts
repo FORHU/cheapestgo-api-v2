@@ -114,8 +114,12 @@ describe('HotelsController.searchStream', () => {
         });
         setHotelProviderForTests(provider);
 
-        await new HotelsController().searchStream(fakeReq(BODY), fakeRes().res);
-
+        const { res, events } = fakeRes();
+        vi.mocked(fetchHotelContentPatches).mockResolvedValue(new Map([['H2', { images: ['photo'] }]]));
+        await new HotelsController().searchStream(fakeReq(BODY), res);
+        expect(events().slice(-2)).toMatchObject([
+            { type: 'done', collecting: true, contentPending: true }, { type: 'content', data: { H2: { images: ['photo'] } } },
+        ]);
         expect(getInstantHotelCatalog).toHaveBeenCalledTimes(1);
         expect(fetchHotelContentPatches).toHaveBeenCalledWith(['H2'], 8_000);
     });

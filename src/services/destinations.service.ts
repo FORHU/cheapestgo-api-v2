@@ -1,3 +1,4 @@
+import { localAreaSuggestions } from '@/lib/geo/hotelAreas';
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { config } from '@/config';
 import { CITY_ALIASES, matchAliasQuery, resolveHotelDbCities } from '@/lib/cityAliases';
@@ -88,7 +89,7 @@ const _inflight = new Map<string, Promise<AutocompleteResult[]>>();
  * genuinely differ.
  */
 function cacheKey(query: string, locale?: string): string {
-    return `${config.HOTEL_PROVIDER ?? 'travelgatex'}|${locale ?? 'en'}|${query.toLowerCase().trim().replace(/\s+/g, ' ')}`;
+    return `areas2|${config.HOTEL_PROVIDER ?? 'travelgatex'}|${locale ?? 'en'}|${query.toLowerCase().trim().replace(/\s+/g, ' ')}`;
 }
 
 function l1Get(key: string): AutocompleteResult[] | undefined {
@@ -181,7 +182,8 @@ function mapboxLang(locale?: string): string {
 function matchCountries(query: string): AutocompleteResult[] {
     const q = query.toLowerCase().trim();
     return COUNTRY_SEARCH_LIST
-        .filter(c => c.name.toLowerCase().includes(q))
+        .filter(c => c.code.toLowerCase() === q || c.name.toLowerCase().includes(q))
+        .sort((a, b) => Number(b.code.toLowerCase() === q) - Number(a.code.toLowerCase() === q))
         .slice(0, 4)
         .map(c => ({
             type:        'country' as const,
@@ -304,27 +306,12 @@ export class DestinationsService {
 
                 const center: [number, number] | undefined =
                     Array.isArray(feature.center) ? feature.center as [number, number] : undefined;
-                let effectiveBbox: [number, number, number, number] | undefined =
+                const effectiveBbox: [number, number, number, number] | undefined =
                     Array.isArray(feature.bbox) && feature.bbox.length === 4
                         ? feature.bbox as [number, number, number, number]
                         : undefined;
 
                 const aliasedCity = resolveAliasedCity(cityName, placeName, countryCode);
-
-                // An alias fired but Mapbox gave no bbox (common for sub-districts):
-                // synthesise a ~5 km box from the centre so the search page can still
-                // filter hotels to the neighbourhood.
-                if (aliasedCity && !effectiveBbox && center) {
-                    const [lng, lat] = center;
-                    const latDelta = 0.045; // ~5 km
-                    const lngDelta = latDelta / Math.cos(lat * Math.PI / 180);
-                    effectiveBbox = [
-                        +(lng - lngDelta).toFixed(6),
-                        +(lat - latDelta).toFixed(6),
-                        +(lng + lngDelta).toFixed(6),
-                        +(lat + latDelta).toFixed(6),
-                    ];
-                }
 
                 return {
                     type: 'city' as const,
@@ -345,17 +332,15 @@ export class DestinationsService {
                     lat:           center ? center[1] : undefined,
                     lng:           center ? center[0] : undefined,
                     bbox:          effectiveBbox,
-                    districtName:  aliasedCity ? cityName : undefined,
-                    canonicalCity: aliasedCity,
+                    districtName:  rung === 'district' || aliasedCity ? cityName : undefined,
+                    canonicalCity: aliasedCity ?? (rung === 'district' ? (feature.context ?? []).find((c: any) => c.id?.startsWith('place.'))?.text : undefined),
                 };
             });
 
-            // Collapse multiple Mapbox features that alias to the same canonical city.
+            // Neighbourhoods can share a parent or even a name; keep the picked identity.
             const seen = new Set<string>();
             return mapped.filter(r => {
-                const key = r.canonicalCity
-                    ? `${r.canonicalCity.toLowerCase()}|${r.countryCode}`
-                    : `${r.title.toLowerCase()}|${r.countryCode}`;
+                const key = r.id || [r.countryCode,r.rung,r.title,r.canonicalCity,r.lat,r.lng].join('|');
                 if (seen.has(key)) return false;
                 seen.add(key);
                 return true;
@@ -432,18 +417,15 @@ export class DestinationsService {
                     type: 'city' as const,
                     // Alias hits search the canonical city's inventory, matching how
                     // Mapbox-side alias remapping is rung'd above.
-                    rung: 'city' as const,
+                    rung: isSubArea ? 'district' as const : 'city' as const,
                     title: displayName,
                     subtitle: isSubArea && !namesCanonical
                         ? `${m.canonicalCity} - ${geo.placeName}`
                         : geo.placeName,
                     countryCode: m.countryCode,
-                    lat: geo.lat,
-                    lng: geo.lng,
-                    // Deliberately the canonical city's own bounds, not a synthetic
-                    // circle around the alias: we do not know where the alias sits,
-                    // and guessing produces a bbox that filters out every hotel.
-                    bbox: geo.bbox,
+                    lat: isSubArea ? undefined : geo.lat,
+                    lng: isSubArea ? undefined : geo.lng,
+                    bbox: isSubArea ? undefined : geo.bbox,
                     districtName:  isSubArea ? displayName : undefined,
                     canonicalCity: m.canonicalCity,
                 };
@@ -648,7 +630,8 @@ export class DestinationsService {
             ...cityResults,
             ...aliasResults,
         ];
-        if (!allCities.length) return placeFirst(countryResults, hotelResults);
+        const local = localAreaSuggestions(query);
+        if (!allCities.length) return placeFirst([...countryResults, ...local], hotelResults);
 
         // Destinations we stock sort to the top; the rest still show, below.
         const withHotels = await this.filterCitiesWithHotels(allCities);
@@ -657,7 +640,17 @@ export class DestinationsService {
             ...allCities.filter(c => !withHotels.has((c.canonicalCity ?? c.title).toLowerCase())),
         ];
 
-        return placeFirst([...countryResults, ...sorted], hotelResults);
+        const exact = (s: string) => s.toLowerCase() === query.toLowerCase().trim();
+        const samePlace = (a: AutocompleteResult, b: AutocompleteResult) => a.rung === b.rung &&
+            a.countryCode === b.countryCode && a.title.toLowerCase() === b.title.toLowerCase() &&
+            a.lat != null && a.lng != null && b.bbox && a.lat >= b.bbox[1] && a.lat <= b.bbox[3] &&
+            a.lng >= b.bbox[0] && a.lng <= b.bbox[2];
+        const qualified = query.includes(',') || /^(barangay|brgy\.?|province of|city of)\s/i.test(query);
+        if (qualified && local.length) return placeFirst([...countryResults, ...local,
+            ...sorted.filter(a => !local.some(b => samePlace(a,b)))], hotelResults);
+        const other = sorted.filter(a => !local.some(b => samePlace(a,b)));
+        return placeFirst([...countryResults, ...other.filter(a => exact(a.title)), ...local.filter(a => exact(a.title)),
+            ...other.filter(a => !exact(a.title)), ...local.filter(a => !exact(a.title))], hotelResults);
     }
 
     /**

@@ -193,15 +193,12 @@ export async function tgxGraphQL<T = any>(
 
 // ─── Occupancy builder ────────────────────────────────────────────────────────
 
-export function buildOccupancies(adults: number, children = 0, childrenAges: number[] = []) {
-    const paxes: { age: number }[] = [];
-    for (let i = 0; i < adults; i++) paxes.push({ age: 30 });
-    if (childrenAges.length) {
-        for (const age of childrenAges) paxes.push({ age });
-    } else {
-        for (let i = 0; i < children; i++) paxes.push({ age: 10 });
-    }
-    return [{ paxes }];
+export function buildOccupancies(adults: number, children = 0, childrenAges: number[] = [], rooms = 1) {
+    const occupancies = Array.from({ length: rooms }, () => ({ paxes: [] as { age: number }[] }));
+    for (let i = 0; i < adults; i++) occupancies[i % rooms].paxes.push({ age: 30 });
+    const ages = childrenAges.length ? childrenAges : Array<number>(children).fill(10);
+    ages.forEach((age, i) => occupancies[i % rooms].paxes.push({ age }));
+    return occupancies;
 }
 
 // ─── TGX Option type ──────────────────────────────────────────────────────────
