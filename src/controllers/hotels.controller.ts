@@ -8,6 +8,8 @@ import { config } from '@/config';
 import { nightsBetween } from '@/lib/hotels/nights';
 import { attachStayTotals } from '@/lib/hotels/stayTotal';
 import { fetchHotelContentPatches } from '@/lib/hotels/contentPatches';
+import { cityInventory } from '@/lib/hotels/cityInventory';
+import type { HotelSearchParams, HotelBatchRate } from '@/types/hotels';
 import { getInstantHotelCatalog } from '@/lib/hotels/search';
 import { getHotelProvider } from '@/lib/hotels/providers/factory';
 import { resolveStayDates } from '@/lib/hotels/property';
@@ -589,7 +591,7 @@ export class HotelsController {
         }
 
         // ── City alias resolution (borough/neighbourhood → canonical city) ──────
-        if (body.cityName) {
+        if (body.cityName && !body.cityScope && body.rung !== 'city') {
             const nameLower = body.cityName.toLowerCase();
             if (body.countryCode) {
                 const alias = CITY_ALIASES[body.countryCode]?.[nameLower];
@@ -628,6 +630,23 @@ export class HotelsController {
             return;
         }
 
+        const requestedScope = body.cityScope ?? (body.rung === 'city' || /^(seoul|서울|서울특별시)$/i.test(normalizedCity) ? 'city' : undefined);
+        const scoped = (requestedScope === 'city' || requestedScope === 'nearby') && body.cityName &&
+            !body.hotelCode && !body.areaRung && (!body.rung || body.rung === 'city');
+        if (scoped && requestedScope === 'nearby' && (!Number.isFinite(body.lat) || !Number.isFinite(body.lng))) {
+            res.status(400).json({ error: 'A nearby search needs destination coordinates.' });
+            return;
+        }
+        if (scoped && !z.object({
+            adults: z.coerce.number().int().min(1).max(30).default(2),
+            rooms: z.coerce.number().int().min(1).max(30).default(1),
+            children: z.coerce.number().int().min(0).max(30).default(0),
+            childrenAges: z.array(z.number().int().min(0).max(17)).max(30).optional(),
+            lat: z.number().min(-90).max(90).optional(), lng: z.number().min(-180).max(180).optional(),
+        }).refine(q => q.rooms <= q.adults && (!q.childrenAges || q.childrenAges.length === q.children)).safeParse(body).success) {
+            res.status(400).json({ error: 'Invalid occupancy or destination coordinates.' });
+            return;
+        }
         const city = rawCity || '(unknown)';
 
         res.setHeader('Content-Type', 'text/event-stream');
@@ -640,8 +659,7 @@ export class HotelsController {
             if (!res.writableEnded) res.write(`data: ${JSON.stringify(data)}\n\n`);
         };
 
-        let closed = false;
-        req.on('close', () => { closed = true; });
+        const disconnected = () => res.destroyed || res.writableEnded;
 
         // The provider decides where hotels and their content come from. A supplier with no
         // content of its own (TravelgateX) is shown through the catalog first; one that is the
@@ -679,14 +697,21 @@ export class HotelsController {
                 // arrives somewhere in a list of four thousand.
                 hotelCode:   body.hotelCode,
             };
-            const catalogHotels: any[] = useCatalog
+            const scope = scoped && provider.id === 'travelgatex' ? requestedScope : undefined;
+            if (scope) {
+                catalogParams.cityScope = scope;
+                catalogParams.candidateCodes = await cityInventory(catalogParams);
+            }
+            const inventory: any[] = scope ? await getInstantHotelCatalog(catalogParams) : useCatalog
                 ? await Promise.race([
                     getInstantHotelCatalog(catalogParams),
                     new Promise<any[]>(resolve => setTimeout(() => resolve([]), 8000)),
                 ])
                 : [];
 
-            if (!closed && catalogHotels.length > 0) {
+            const candidates = new Map((scope ? inventory : []).map(h => [String(h.id), h]));
+            const catalogHotels = scope ? inventory.slice(0, 300) : inventory;
+            if (!disconnected() && catalogHotels.length > 0) {
                 // `allMappable` used to ride along here as a filtered copy of `data` —
                 // the whole hotel array a second time in the same message. app-v2's
                 // stream reader takes `chunk.data` alone and maps it through
@@ -705,7 +730,7 @@ export class HotelsController {
                 }
             }
 
-            if (closed) return;
+            if (disconnected()) return;
 
             // ── Phase 2: live TGX search ──────────────────────────────────────────
             const catalogIdSet = new Set(catalogHotels.map((h: any) => h.id as string));
@@ -716,7 +741,7 @@ export class HotelsController {
             // reads as the destination having no hotels.
             let tgxUnanswered = false;
             console.log('[stream] Starting TGX search for', body.cityName ?? body.destination);
-            const searchArgs = {
+            const searchArgs: HotelSearchParams = {
                 cityName:    body.cityName ?? body.destination,
                 checkin:     body.checkin  ?? body.checkIn,
                 checkout:    body.checkout ?? body.checkOut,
@@ -729,22 +754,25 @@ export class HotelsController {
                 lat:         body.lat,
                 lng:         body.lng,
                 bbox:        body.bbox,
+                rooms:       Number(body.rooms) || 1,
+                childrenAges: Array.isArray(body.childrenAges) ? body.childrenAges : undefined,
+                cityScope: scope,
+                placeId: typeof body.placeId === 'string' ? body.placeId : undefined,
+                candidateCodes: scope ? catalogParams.candidateCodes.filter((id: string) => candidates.has(id)) : undefined,
+            };
+            const stayNights = nightsBetween(searchArgs.checkin, searchArgs.checkout);
+            const onRates = (rates: HotelBatchRate[]) => {
+                if (disconnected()) return;
+                const cards = rates.flatMap(rate => {
+                    const hotel = candidates.get(rate.hotelId);
+                    if (!hotel) return [];
+                    catalogIdSet.add(rate.hotelId);
+                    return [{ ...hotel, ...rate, priceLoading: false }];
+                });
+                if (cards.length) emit({ type: 'hotels', data: attachStayTotals(cards, stayNights), source: 'availability' });
             };
             const firstPassStarted = Date.now();
-            const tgxResult = await provider.searchHotels({
-                cityName:    body.cityName ?? body.destination,
-                checkin:     body.checkin  ?? body.checkIn,
-                checkout:    body.checkout ?? body.checkOut,
-                adults:      Number(body.adults)   || 2,
-                children:    Number(body.children) || 0,
-                countryCode: body.countryCode,
-                currency:    body.currency,
-                rung:        body.rung,
-                areaRung:    body.areaRung,
-                lat:         body.lat,
-                lng:         body.lng,
-                bbox:        body.bbox,
-            }).catch((err: any) => {
+            const tgxResult = await provider.searchHotels({ ...searchArgs, onRates: scope ? onRates : undefined }).catch((err: any) => {
                 tgxFailed = true;
                 tgxUnanswered = err?.name === 'UnansweredSearchError';
                 console.warn(`[stream] TGX failed for "${city}": ${err.message}`, err.stack?.split('\n').slice(0,3).join(' | '));
@@ -758,13 +786,14 @@ export class HotelsController {
              * Rate (ADR-0020). Dividing here as well advertised `total / nights²` on every stay
              * of more than one night, once `buildCityResults` began dividing at the source.
              */
-            const stayNights = nightsBetween(body.checkin ?? body.checkIn, body.checkout ?? body.checkOut);
-            const tgxHotels: any[]   = attachDistance(
-                attachStayTotals(Array.isArray(tgxResult.data) ? tgxResult.data : [], stayNights), body);
+
+            const matched = (Array.isArray(tgxResult.data) ? tgxResult.data : []).filter(
+                (h: any) => !scope || candidates.has(h.hotelId || h.id));
+            const tgxHotels: any[] = attachDistance(attachStayTotals(matched, stayNights), body);
             const tgxHotelIdSet      = new Set(tgxHotels.map((h: any) => h.hotelId || h.id));
             const newTgxHotels       = tgxHotels.filter((h: any) => !catalogIdSet.has(h.hotelId || h.id));
 
-            if (!closed && catalogHotels.length > 0) {
+            if (!disconnected() && catalogHotels.length > 0) {
                 const prices = tgxHotels.map((h: any) => ({
                     hotelId:       h.hotelId || h.id,
                     price:         h.price,
@@ -775,16 +804,14 @@ export class HotelsController {
                     boardCode:     h.boardCode,
                     boardTypes:    h.boardCode ? [h.boardCode] : [],
                 }));
-                const unavailableIds = catalogHotels
-                    .filter((h: any) => !tgxHotelIdSet.has(h.id))
-                    .map((h: any) => h.id);
+                const unavailableIds = [...catalogIdSet].filter(id => !tgxHotelIdSet.has(id));
 
                 if (prices.length > 0) emit({ type: 'prices', data: prices });
                 if (!tgxFailed && unavailableIds.length > 0) emit({ type: 'remove', ids: unavailableIds });
-                if (!closed && newTgxHotels.length > 0) {
+                if (!disconnected() && newTgxHotels.length > 0) {
                     emit({ type: 'hotels', data: newTgxHotels, totalCount: newTgxHotels.length });
                 }
-            } else if (!closed && tgxHotels.length > 0) {
+            } else if (!disconnected() && tgxHotels.length > 0) {
                 emit({ type: 'hotels', data: tgxHotels, totalCount: tgxHotels.length });
             }
 
@@ -810,7 +837,7 @@ export class HotelsController {
             // nothing new, buying the traveller nothing and costing OTV a second full search.
             //
             // The threshold stays as a floor so a fast cut-off answer is not re-asked either.
-            const wasTruncated = !tgxFailed && tgxResult.truncated === true &&
+            const wasTruncated = !scope && !tgxFailed && tgxResult.truncated === true &&
                 firstPassMs >= SECOND_PASS_THRESHOLD_MS;
 
             // `done` goes out before the collecting pass, not after it.
@@ -836,31 +863,32 @@ export class HotelsController {
              * catalog is complete makes no content call at all.
              */
             const needsImages = (h: any) => !(h.images?.length) && !h.image;
-            const missingNow  = (useCatalog ? [...catalogHotels, ...tgxHotels] : [])
+            const missingNow  = (scope && !tgxFailed ? tgxHotels : useCatalog ? [...catalogHotels, ...tgxHotels] : [])
                 .filter(needsImages)
                 .map((h: any) => String(h.hotelId || h.id))
                 .filter(Boolean);
 
-            if (!closed && missingNow.length > 0) {
+            if (!disconnected() && missingNow.length > 0) {
                 const patches = await fetchHotelContentPatches([...new Set(missingNow)], 8_000);
-                if (!closed && patches.size > 0) {
+                if (!disconnected() && patches.size > 0) {
                     emit({ type: 'content', data: Object.fromEntries(patches) });
                 }
             }
 
-            const firstCount = tgxHotels.length > 0 ? tgxHotels.length : catalogHotels.length;
-            if (!closed) emit({
+            const firstCount = scope && !tgxFailed ? tgxHotels.length : tgxHotels.length || catalogHotels.length;
+            if (!disconnected()) emit({
                 type: 'done',
                 totalCount: firstCount,
                 tgxCount:   tgxHotels.length,
                 tgxFailed,
                 tgxUnanswered,
                 collecting: wasTruncated,
+                incomplete: Boolean(scope && tgxResult.truncated),
             });
 
             // Phase B is emitted after the collecting pass below, once its hotels are known.
             let extraHotels: any[] = [];
-            if (!closed && wasTruncated) {
+            if (!disconnected() && wasTruncated) {
                 console.log(`[stream] First pass took ${firstPassMs}ms and looks truncated — collecting the rest`);
                 const t0 = Date.now();
                 // A plain repeat: the in-flight dedup entry for the first pass is gone by now,
@@ -878,7 +906,7 @@ export class HotelsController {
                 extraHotels = secondHotels.filter((h: any) => !known.has(h.hotelId || h.id));
                 console.log(`[stream] Second pass: ${secondHotels.length} hotels in ${Date.now() - t0}ms, ${extraHotels.length} of them new`);
 
-                if (!closed && extraHotels.length > 0) {
+                if (!disconnected() && extraHotels.length > 0) {
                     // The prices ride along, so a hotel arriving now is immediately bookable
                     // rather than sitting as a pin with no rate.
                     emit({
@@ -903,9 +931,9 @@ export class HotelsController {
                         .filter((h: any) => !(h.images?.length) && !h.image)
                         .map((h: any) => String(h.hotelId || h.id))
                         .filter(Boolean);
-                    if (!closed && missingLate.length > 0) {
+                    if (!disconnected() && missingLate.length > 0) {
                         const late = await fetchHotelContentPatches([...new Set(missingLate)], 8_000);
-                        if (!closed && late.size > 0) {
+                        if (!disconnected() && late.size > 0) {
                             emit({ type: 'content', data: Object.fromEntries(late) });
                         }
                     }
@@ -917,7 +945,7 @@ export class HotelsController {
             }
 
         } catch (err: any) {
-            if (!closed) emit({ type: 'error', message: err.message ?? 'Search failed' });
+            if (!disconnected()) emit({ type: 'error', message: err.message ?? 'Search failed' });
         } finally {
             if (!res.writableEnded) res.end();
         }

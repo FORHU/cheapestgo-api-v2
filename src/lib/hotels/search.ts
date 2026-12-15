@@ -19,7 +19,7 @@ import { HotelsRepository } from '@/repositories/hotels.repository';
 import { isConfirmedOutOfCountry } from '@/lib/geo/countryBoxes';
 import { hotelLocationNames } from '@/lib/geo/hotelLocation';
 import { hotelCountry, isTerritory, storedCountryCodes } from '@/lib/geo/territories';
-import type { HotelSearchParams, HotelSearchResult } from '@/types/hotels';
+import type { HotelBatchRate, HotelSearchParams, HotelSearchResult } from '@/types/hotels';
 import { redis } from '@/lib/redis';
 import { staysUnderMaintenance } from '@/lib/maintenance';
 import { anchorRung, distanceToShow, haversineKm } from '@/lib/hotels/searchDistance';
@@ -171,7 +171,9 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
 
         const areaBbox = subAreaBbox(body);
 
-        if (body.hotelCode) {
+        if (body.candidateCodes) {
+            where = { hotel_id: { in: body.candidateCodes }, ...NOT_DELISTED };
+        } else if (body.hotelCode) {
             // One property, named outright. No geography is consulted: a traveller who typed
             // "Hilton Tokyo" has already said which hotel, and widening that to its city would
             // bury the answer among four thousand others.
@@ -240,7 +242,7 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
             orderBy: { review_count: { sort: 'desc', nulls: 'last' } },
             // One property is one row; everything else takes the usual cap, and a country
             // browse is explicitly capped rather than attempting a complete list it cannot have.
-            take: body.hotelCode ? 1 : hasCoords ? 1000 : COUNTRY_BROWSE_LIMIT,
+            take: body.candidateCodes?.length ?? (body.hotelCode ? 1 : hasCoords ? 1000 : COUNTRY_BROWSE_LIMIT),
             // `description` and `amenities` are not read from a catalog card. app-v2's
             // consumed shape is `MappableProperty` (features/search/utils/search.utils.ts),
             // and neither field is on it — they were selected, normalised and streamed for
@@ -256,7 +258,7 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
 
         // A typed spelling the catalog does not use finds nothing by name. Ask again for the
         // spellings it does use, which is a second query only on a search that already failed.
-        if (rows.length === 0 && !areaBbox && !(body.lat && body.lng) && cityName) {
+        if (rows.length === 0 && !body.candidateCodes && !areaBbox && !(body.lat && body.lng) && cityName) {
             const normalized = cityName.split(',')[0].trim().replace(/-(si|do|gu|gun|eup)$/i, '').trim();
             const isoCode    = resolveIsoCode(countryCode);
             const { countryCodes } = hotelLocationNames(normalized, isoCode || countryCode);
@@ -292,7 +294,7 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
             r,
             km: anchored ? haversineKm(body.lat!, body.lng!, Number(r.lat), Number(r.lng)) : null,
         }));
-        let filtered = (anchored ? measured.filter(m => m.km! <= 50) : measured);
+        let filtered = (anchored && !body.candidateCodes ? measured.filter(m => m.km! <= 50) : measured);
 
         // A row with no name is not a card. `hotel_content` holds rows that exist and say
         // nothing — `four_chain_view_hotel` on 2026-12-04 had a null name, no images, no
@@ -355,6 +357,7 @@ export async function getInstantHotelCatalog(body: HotelSearchParams): Promise<a
             distanceKm:   distanceToShow(km, rung),
         }));
     } catch (e: any) {
+        if (body.candidateCodes) throw e;
         console.error('[instant-catalog] query failed:', e.message);
         return [];
     }
@@ -404,8 +407,10 @@ function buildSearchKey(p: HotelSearchParams): string {
         : p.destinationCode
         ? `dest:${p.destinationCode}`
         : `city:${(p.cityName ?? '').toLowerCase().trim()}`;
+    const { client, context, accessCode, supplier } = getTgxConfig();
     return [
-        location,
+        JSON.stringify([client, context, accessCode, supplier, location, p.placeId, p.countryCode?.toUpperCase(),
+            p.cityScope, p.rung, p.areaRung, p.lat, p.lng, p.bbox, p.allowPartial ?? false]),
         p.checkin,
         p.checkout,
         String(p.adults ?? 2),
@@ -413,7 +418,7 @@ function buildSearchKey(p: HotelSearchParams): string {
         // Ages change the occupancy sent to the supplier, and a 2-year-old and a 15-year-old
         // are not priced alike. Sorted, because the same party typed in a different order is
         // the same party.
-        (p.childrenAges ?? []).slice().sort((a, b) => a - b).join(','),
+        ((p.rooms ?? 1) > 1 ? p.childrenAges ?? [] : (p.childrenAges ?? []).slice().sort((a, b) => a - b)).join(','),
         // Rooms changes the occupancy too: two rooms for four adults is not one room for four.
         String(p.rooms ?? 1),
         // Currency is sent to OTV as the target, so it changes the prices that come back. It
@@ -1282,7 +1287,12 @@ async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
 // When two identical searches arrive while the first is still running, the second waits
 // for that promise instead of firing a second TGX call that OTV will throttle. Both still
 // get a live answer — this shares a call, it stores nothing.
-const _inflight = new Map<string, Promise<any>>();
+interface RunningSearch {
+    result: Promise<HotelSearchResult>;
+    listeners: Set<NonNullable<HotelSearchParams['onRates']>>;
+    batches: HotelBatchRate[][];
+}
+const _inflight = new Map<string, RunningSearch>();
 
 // ─── Hotel name deduplication ─────────────────────────────────────────────────
 
@@ -1331,7 +1341,7 @@ async function runCityFallback(
     prefetchHotelCodes: Promise<string[]>,
     searchParams: HotelSearchParams,
 ): Promise<HotelSearchResult> {
-    await loadFailedDestCodes();
+    if (!searchParams.candidateCodes) await loadFailedDestCodes();
 
     // Records every path that failed to complete rather than answering. If we reach the
     // end with no results AND something in here, the search is Unanswered, not empty.
@@ -1349,7 +1359,7 @@ async function runCityFallback(
     let otvCodes: string[]              = [];
     let otvContentMap = new Map<string, any>();
 
-    console.warn(`[tgx-search] OTV destination search empty for "${cityName}" — resolving TGX dest code`);
+    if (!searchParams.candidateCodes) console.warn(`[tgx-search] OTV destination search empty for "${cityName}" — resolving TGX dest code`);
     const resolvedCode = await prefetchDestCode;
     if (resolvedCode) {
         console.log(`[tgx-search] Got TGX dest code "${resolvedCode}" for "${cityName}"`);
@@ -1485,15 +1495,15 @@ async function runCityFallback(
         }
     }
 
-    console.warn(`[tgx-search] Dest-code empty for "${cityName}" — trying hotel-code search`);
+    if (!searchParams.candidateCodes) console.warn(`[tgx-search] Dest-code empty for "${cityName}" — trying hotel-code search`);
     if (otvCodes.length === 0) otvCodes = await prefetchHotelCodes;
 
-    if (otvCodes.length === 0) {
+    if (otvCodes.length === 0 && !searchParams.candidateCodes) {
         console.log(`[tgx-search] DB empty for "${cityName}" — querying OTV portfolio`);
         const otv   = await fetchOtvHotelCodesByCity(cityName, resolvedCode ?? undefined, countryCode);
         otvCodes    = otv.codes;
         otvContentMap = otv.contentMap;
-    } else {
+    } else if (!searchParams.candidateCodes) {
         const sample        = otvCodes.slice(0, 20);
         const sampleContent = await fetchHotelContent(sample).catch(() => new Map<string, any>());
         const missingNames  = sample.filter(c => !sampleContent.get(c)?.name).length;
@@ -1521,54 +1531,55 @@ async function runCityFallback(
         const runChunks = async (chunkList: string[][]): Promise<{ options: TgxOption[]; errors: any[]; warnings: any[] }[]> => {
             unansweredChunks = 0;
             const results: { options: TgxOption[]; errors: any[]; warnings: any[] }[] = [];
-            // Four chunks go out together, but the *waves* are sequential, so this path costs
-            // ceil(chunks / CONCURRENCY) × however long a wave takes — not one supplier budget.
-            // 600 codes is six chunks, two waves, and up to 12s of OTV in each. That is the
-            // shape to check against the live numbers before anyone raises a timeout: a bigger
-            // budget makes each wave longer without making them fewer.
-            const waves = Math.ceil(chunkList.length / CONCURRENCY);
-            const wavesT0 = Date.now();
-            for (let i = 0; i < chunkList.length; i += CONCURRENCY) {
-                const wave = Math.floor(i / CONCURRENCY) + 1;
-                const waveT0 = Date.now();
-                const batch = chunkList.slice(i, i + CONCURRENCY);
-                const settled = await Promise.allSettled(batch.map(async chunk => {
-                    const r = await tgxGraphQL(CITY_SEARCH_QUERY, {
-                        criteria: { ...baseCriteria, hotels: chunk },
-                        settings,
-                        filterSearch: getTgxFilterSearch(),
-                    }, ABORT_CITY_MS);
-                    return {
-                        options:  (r?.data?.hotelX?.search?.options  || []) as TgxOption[],
-                        errors:   (r?.data?.hotelX?.search?.errors   || []) as any[],
-                        warnings: (r?.data?.hotelX?.search?.warnings || []) as any[],
-                    };
-                }));
-                for (const s of settled) {
-                    if (s.status === 'fulfilled') {
-                        results.push(s.value);
-                        continue;
+            const started = Date.now();
+            let nextChunk = 0;
+            async function drain() {
+                while (nextChunk < chunkList.length) {
+                    const index = nextChunk++;
+                    const chunk = chunkList[index];
+                    try {
+                        const r = await tgxGraphQL(CITY_SEARCH_QUERY, {
+                            criteria: { ...baseCriteria, hotels: chunk },
+                            settings,
+                            filterSearch: getTgxFilterSearch(),
+                        }, ABORT_CITY_MS);
+                        const response = r?.data?.hotelX?.search;
+                        if (searchParams.cityScope && !response) throw new Error('Missing supplier search response');
+                        const options: TgxOption[] = response?.options ?? [];
+                        const asked = new Set(chunk);
+                        const eligible = searchParams.candidateCodes ? options.filter(o =>
+                            asked.has(o.hotelCode) && !!(o.token || o.id) && !!o.price?.currency &&
+                            Number.isFinite(o.price.gross || o.price.net) && (o.price.gross || o.price.net) > 0) : options;
+                        if (searchParams.onRates) {
+                            const rates = new Map<string, HotelBatchRate>();
+                            const nights = nightsBetween(searchParams.checkin, searchParams.checkout);
+                            for (const o of eligible) {
+                                if (o.paymentType !== 'MERCHANT' || !['AVAILABLE', 'OK'].includes(o.status)) continue;
+                                const price = (o.price.gross || o.price.net) / nights;
+                                if (!Number.isFinite(price) || price <= 0 || !o.price.currency || !(o.token || o.id)) continue;
+                                const previous = rates.get(o.hotelCode);
+                                if (!previous || price < previous.price) rates.set(o.hotelCode, {
+                                    hotelId: o.hotelCode, price, currency: o.price.currency, offerId: 'TGX:' + (o.token || o.id),
+                                    refundableTag: toRefundableTag(o.cancelPolicy?.refundable), boardCode: o.boardCode,
+                                });
+                            }
+                            if (rates.size) searchParams.onRates([...rates.values()]);
+                        }
+                        results[index] = {
+                            options: eligible,
+                            errors:   (r?.data?.hotelX?.search?.errors   || []) as any[],
+                            warnings: (r?.data?.hotelX?.search?.warnings || []) as any[],
+                        };
+                    } catch (error) {
+                        unansweredChunks++;
+                        console.warn('[tgx-search] hotel batch %d/%d failed: %s', index + 1, chunkList.length,
+                            String(error instanceof Error ? error.message : error).slice(0, 200));
                     }
-                    unansweredChunks++;
-                    // Why it failed, not just that it did. A refused request and an abandoned
-                    // one both land here, and counting them together is what would make a rate
-                    // limit read as "the supplier is slow" — the opposite diagnosis. The HTTP
-                    // status is in the message `tgxGraphQL` throws, so a 429 says so outright.
-                    console.warn(
-                        `[tgx-search] wave ${wave}/${waves} chunk failed:`,
-                        String(s.reason?.message ?? s.reason).slice(0, 200),
-                    );
                 }
-                console.log(
-                    `[tgx-search][TIMING] wave ${wave}/${waves} chunks=${batch.length} ${Date.now() - waveT0}ms`,
-                );
             }
-            console.log(
-                `[tgx-search][TIMING] waves-total codes=${otvCodes.length} chunk=${CHUNK}` +
-                ` chunks=${chunkList.length} concurrency=${CONCURRENCY}` +
-                ` waves=${waves} unanswered=${unansweredChunks} ${Date.now() - wavesT0}ms`,
-            );
-            return results;
+            await Promise.all(Array.from({ length: Math.min(CONCURRENCY, chunkList.length) }, drain));
+            console.log(`[tgx-search][TIMING] batches-total chunks=${chunkList.length} concurrency=${CONCURRENCY} unanswered=${unansweredChunks} ${Date.now() - started}ms`);
+            return results.filter(Boolean);
         };
 
         // The first round, and everything after it. With the flag off `later` is empty and
@@ -1595,7 +1606,7 @@ async function runCityFallback(
             const retryable = hasEmptyHotelsError(fallbackErrors) ||
                 (allProcessesFailed && isSupplierTimeout(fallbackWarnings));
 
-            if (retryable && fallbackOptions.length === 0) {
+            if (!searchParams.cityScope && retryable && fallbackOptions.length === 0) {
                 const waitMs = allProcessesFailed ? 3000 : 1000;
                 console.log(`[tgx-search] Hotel-code search timed out — retrying in ${waitMs}ms`);
                 await new Promise(r => setTimeout(r, waitMs));
@@ -1603,6 +1614,11 @@ async function runCityFallback(
                 fallbackOptions = chunkResults.flatMap(r => r.options);
             }
 
+            if (searchParams.cityScope && chunkResults.some(r => isSupplierTimeout(r.warnings) ||
+                (r.errors.length > 0 && !r.warnings.some(w => String(w.type) === '204' || /204|no results found/i.test(String(w.description ?? w.message ?? '')))))) {
+                supplierCutShort = true;
+                unansweredReasons.push('supplier did not complete all hotel searches');
+            }
             if (unansweredChunks > 0) {
                 unansweredReasons.push(`${unansweredChunks}/${chunks.length} hotel-code batches did not answer`);
                 supplierCutShort = true;
@@ -1656,6 +1672,11 @@ async function runCityFallback(
         // Nothing to ask about. The catalog is empty for this city and the OTV portfolio
         // query returned nothing either, so no hotel was ever put to the supplier.
         unansweredReasons.push('no catalog hotel codes to fall back on');
+    }
+
+    if (searchParams.candidateCodes) {
+        if (otvCodes.length && unansweredReasons.length) throw new UnansweredSearchError(cityName, unansweredReasons.join('; '));
+        return { data: [], allMappable: [], totalCount: 0 };
     }
 
     // ETG B2B direct fallback
@@ -1738,45 +1759,38 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
 
     const key = buildSearchKey(params);
 
-    const existing = _inflight.get(key);
-    if (existing) {
-        console.log(`[tgx-search] JOIN ${key} — sharing the live search already in flight`);
-        return boundToSubArea(await existing, params);
+    let running = _inflight.get(key);
+    if (!running) {
+        const listeners: RunningSearch['listeners'] = new Set();
+        const batches: HotelBatchRate[][] = [];
+        const result = (async () => {
+            const cached = await timed('cache-read', () => readCachedSearch(key));
+            if (cached) {
+                attempt('travelgatex', 'search')('cache', 'none', 'cache_hit');
+                return cached;
+            }
+            const answer = await timed('live-total', () => _runTgxSearch({
+                ...params,
+                onRates: params.cityScope ? rates => {
+                    batches.push(rates);
+                    for (const listener of listeners) listener(rates);
+                } : undefined,
+            }));
+            if (!answer.truncated) void writeCachedSearch(key, answer, cacheTtlSecondsFor(answer));
+            return answer;
+        })().finally(() => _inflight.delete(key));
+        running = { result, listeners, batches };
+        _inflight.set(key, running);
     }
-
-    // Asked before the supplier is. OTV requires us to allow 12s for a search and uses it, so
-    // the same question asked twice in a few minutes costs a traveller twenty seconds for an
-    // answer we already had. See ADR-0005.
-    const cached = await timed('cache-read', () => readCachedSearch(key));
-    if (cached) {
-        attempt('travelgatex', 'search')('cache', 'none', 'cache_hit');
-        console.log(`[tgx-search] HIT ${key}`);
-        return boundToSubArea(cached, params);
+    if (params.onRates) {
+        for (const rates of running.batches) params.onRates(rates);
+        running.listeners.add(params.onRates);
     }
-
-    // One line per supplier search, so volume is visible now that every search is one.
-    console.log(`[tgx-search] LIVE ${key}`);
-
-    // The number the traveller actually waits for, against which every stage below it is a
-    // fraction. Without it the stage timings have no denominator.
-    const promise = timed('live-total', () => _runTgxSearch(params)).finally(() => {
-        // Only if it is still ours: a later search for the same key must not be dropped.
-        if (_inflight.get(key) === promise) _inflight.delete(key);
-    });
-
-    _inflight.set(key, promise);
-    const result = await promise;
-
-    // Written after it resolved, so a search that threw or was abandoned part-way is never
-    // stored. A partial answer kept as a complete one would be served to everybody until it
-    // expired, and nothing would look wrong.
-    // A first-wave answer is kept only long enough to cover the gap before its own completion
-    // overwrites it. Stored under the full window it would stand in for the whole city for a
-    // quarter of an hour whenever the completion failed — the one way this feature could make
-    // things worse than not having it.
-    void writeCachedSearch(key, result, cacheTtlSecondsFor(result));
-
-    return boundToSubArea(result, params);
+    try {
+        return boundToSubArea(await running.result, params);
+    } finally {
+        if (params.onRates) running.listeners.delete(params.onRates);
+    }
 }
 
 /**
@@ -1905,7 +1919,7 @@ async function _runTgxSearch(params: HotelSearchParams): Promise<HotelSearchResu
     const tgxCfg      = getTgxConfig();
     const destSettings  = getTgxSettings(tgxCfg, SUPPLIER_SEARCH_TIMEOUT_MS, true,  currency);
     const hotelSettings = getTgxSettings(tgxCfg, SUPPLIER_SEARCH_TIMEOUT_MS, false, currency);
-    const occupancies = buildOccupancies(Number(adults), Number(children), childrenAges);
+    const occupancies = buildOccupancies(Number(adults), Number(children), childrenAges, params.cityScope ? params.rooms : 1);
 
     // Province/country rungs: ETG region search handles these better than TGX city lookup.
     if ((rung === 'province' || rung === 'country') && cityName) {
@@ -1923,8 +1937,8 @@ async function _runTgxSearch(params: HotelSearchParams): Promise<HotelSearchResu
         const baseCriteria = { checkIn: checkin, checkOut: checkout, occupancies, nationality: guest_nationality, currency };
         return runCityFallback(
             cityName, countryCode, baseCriteria, destSettings, hotelSettings,
-            resolveTgxDestinationCode(cityName, prisma, countryCode).catch(() => undefined),
-            fetchHotelCodesByLocation(cityName, countryCode, params.lat, params.lng).catch(() => []),
+            params.candidateCodes ? Promise.resolve(undefined) : resolveTgxDestinationCode(cityName, prisma, countryCode).catch(() => undefined),
+            params.candidateCodes ? Promise.resolve(params.candidateCodes) : fetchHotelCodesByLocation(cityName, countryCode, params.lat, params.lng).catch(() => []),
             params,
         );
     } else {
