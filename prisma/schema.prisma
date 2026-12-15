@@ -15,6 +15,36 @@ datasource db {
   extensions = [pg_trgm]
 }
 
+model persona_routing_override {
+  persona          String   @id
+  routing_mode     String
+  pinned_model     String?
+  tool_overrides   Json     @default("{}")
+  updated_by       String   @db.Uuid
+  updated_by_email String
+  updated_at       DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model llm_usage {
+  turn_id           String   @id
+  created_at        DateTime @default(now()) @db.Timestamptz(6)
+  brand             String?
+  persona           String
+  provider          String
+  model_used        String
+  routing_mode      String
+  decision_source   String
+  conversation_id   String
+  booking_id        String?
+  input_tokens      Int
+  output_tokens     Int
+  cached_input_tokens Int    @default(0)
+  estimated_cost_usd Decimal? @db.Decimal(18, 8)
+  success           Boolean
+  @@index([created_at(sort: Desc), turn_id], map: "llm_usage_recent")
+  @@index([brand, created_at(sort: Desc)], map: "llm_usage_brand_recent")
+}
+
 model admin_audit_log {
   subject_brand   staff_audit_brand?
   id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
