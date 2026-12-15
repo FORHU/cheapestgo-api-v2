@@ -352,6 +352,9 @@ export class HotelsService {
         bbox?:        [number, number, number, number];
         rung?:        string;
         areaRung?:    string;
+        placeId?:     string;
+        districtName?: string;
+        canonicalCity?: string;
     }) {
         const results = await this.provider.searchHotels({
             cityName:    params.destination,
@@ -373,6 +376,7 @@ export class HotelsService {
             bbox:        params.bbox,
             rung:        params.rung as any,
             areaRung:    params.areaRung as any,
+            placeId: params.placeId, areaName: params.districtName || params.destination, parentCity: params.canonicalCity,
         });
         await this.repo.recordSearchDemand(
             params.destination.toLowerCase().replace(/\s+/g, '-'),
