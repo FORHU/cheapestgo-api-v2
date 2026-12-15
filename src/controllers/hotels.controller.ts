@@ -8,7 +8,7 @@ import { config } from '@/config';
 import { nightsBetween } from '@/lib/hotels/nights';
 import { attachStayTotals } from '@/lib/hotels/stayTotal';
 import { fetchHotelContentPatches } from '@/lib/hotels/contentPatches';
-import { cityInventory } from '@/lib/hotels/cityInventory';
+import { destinationInventory, inventoryScope } from '@/lib/hotels/destinationInventory';
 import type { HotelSearchParams, HotelBatchRate } from '@/types/hotels';
 import { getInstantHotelCatalog } from '@/lib/hotels/search';
 import { getHotelProvider } from '@/lib/hotels/providers/factory';
@@ -162,6 +162,7 @@ export class HotelsController {
                 /** A map viewport, or the boundaries of a picked area. */
                 bbox:         z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
                 rung:         z.string().optional(),
+                placeId: z.string().optional(), districtName: z.string().optional(), canonicalCity: z.string().optional(),
                 areaRung:     z.string().optional(),
             }).parse(req.body);
 
@@ -534,6 +535,9 @@ export class HotelsController {
         // "Camden Town" and "London" both read "London" and the sub-area cannot be seen.
         const pickedDestination: string = typeof body.destination === 'string' ? body.destination : '';
 
+        // Capture the actual pick before a provider-specific parent-city normalization.
+        const pickedRung = body.rung ?? body.destinationType ?? (!pickedDestination && !body.cityName && body.countryCode && body.lat == null ? 'country' : undefined);
+        const pickedName = String(body.districtName || pickedDestination || body.cityName || '').trim();
         const rawCity: string = body.cityName ?? body.destination ?? '';
         const normalizedCity  = rawCity.split(',')[0].trim();
         if (normalizedCity) {
@@ -630,9 +634,8 @@ export class HotelsController {
             return;
         }
 
-        const requestedScope = body.cityScope ?? (body.rung === 'city' || /^(seoul|서울|서울특별시)$/i.test(normalizedCity) ? 'city' : undefined);
-        const scoped = (requestedScope === 'city' || requestedScope === 'nearby') && body.cityName &&
-            !body.hotelCode && !body.areaRung && (!body.rung || body.rung === 'city');
+        const requestedScope = inventoryScope(pickedRung, body.cityScope, body.districtName, normalizedCity);
+        const scoped = requestedScope && !body.hotelCode && (pickedName || body.countryCode);
         if (scoped && requestedScope === 'nearby' && (!Number.isFinite(body.lat) || !Number.isFinite(body.lng))) {
             res.status(400).json({ error: 'A nearby search needs destination coordinates.' });
             return;
@@ -642,12 +645,17 @@ export class HotelsController {
             rooms: z.coerce.number().int().min(1).max(30).default(1),
             children: z.coerce.number().int().min(0).max(30).default(0),
             childrenAges: z.array(z.number().int().min(0).max(17)).max(30).optional(),
+            placeId: z.string().max(256).optional(), canonicalCity: z.string().max(256).optional(),
+            districtName: z.string().max(256).optional(), countryCode: z.string().regex(/^[a-z]{2}$/i).optional(),
+            bbox: z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90),
+                z.number().min(-180).max(180), z.number().min(-90).max(90)]).refine(b => b[1] <= b[3]).optional(),
             lat: z.number().min(-90).max(90).optional(), lng: z.number().min(-180).max(180).optional(),
         }).refine(q => q.rooms <= q.adults && (!q.childrenAges || q.childrenAges.length === q.children)).safeParse(body).success) {
             res.status(400).json({ error: 'Invalid occupancy or destination coordinates.' });
             return;
         }
-        const city = rawCity || '(unknown)';
+        if (requestedScope === 'country' && !body.cityName) body.cityName = body.countryCode;
+        const city = rawCity || body.cityName || '(unknown)';
 
         res.setHeader('Content-Type', 'text/event-stream');
         res.setHeader('Cache-Control', 'no-cache');
@@ -699,8 +707,9 @@ export class HotelsController {
             };
             const scope = scoped && provider.id === 'travelgatex' ? requestedScope : undefined;
             if (scope) {
-                catalogParams.cityScope = scope;
-                catalogParams.candidateCodes = await cityInventory(catalogParams);
+                Object.assign(catalogParams, { inventoryScope: scope, areaName: pickedName,
+                    parentCity: body.canonicalCity, placeId: body.placeId, bbox: body.bbox });
+                catalogParams.candidateCodes = await destinationInventory(catalogParams);
             }
             const inventory: any[] = scope ? await getInstantHotelCatalog(catalogParams) : useCatalog
                 ? await Promise.race([
@@ -756,7 +765,7 @@ export class HotelsController {
                 bbox:        body.bbox,
                 rooms:       Number(body.rooms) || 1,
                 childrenAges: Array.isArray(body.childrenAges) ? body.childrenAges : undefined,
-                cityScope: scope,
+                inventoryScope: scope, areaName: pickedName, parentCity: body.canonicalCity,
                 placeId: typeof body.placeId === 'string' ? body.placeId : undefined,
                 candidateCodes: scope ? catalogParams.candidateCodes.filter((id: string) => candidates.has(id)) : undefined,
             };

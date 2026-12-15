@@ -17,8 +17,9 @@ const { rows, cache } = vi.hoisted(() => ({
 vi.mock('@/lib/hotels/travelgatex', async importOriginal => ({
     ...await importOriginal<typeof import('@/lib/hotels/travelgatex')>(), tgxGraphQL: vi.fn(),
 }));
-vi.mock('@/lib/hotels/cityInventory', () => ({
-    cityInventory: (p: { cityScope: string }) => rows.filter(r => p.cityScope === 'nearby' || r.city === 'Seoul').map(r => r.hotel_id),
+vi.mock('@/lib/hotels/destinationInventory', async importOriginal => ({
+    ...await importOriginal<typeof import('@/lib/hotels/destinationInventory')>(),
+    destinationInventory: (p: { inventoryScope: string }) => rows.filter(r => p.inventoryScope === 'nearby' || r.city === 'Seoul').map(r => r.hotel_id),
 }));
 vi.mock('@/lib/prisma', () => ({ prisma: {
     hotel_content: { findMany: ({ where }: { where: { hotel_id: { in: string[] } } }) =>

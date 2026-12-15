@@ -1,3 +1,4 @@
+import { destinationInventory, inventoryScope } from './destinationInventory';
 import { attempt, supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * TravelgateX hotel search — core logic ported from the Next.js monolith.
@@ -410,7 +411,7 @@ function buildSearchKey(p: HotelSearchParams): string {
     const { client, context, accessCode, supplier } = getTgxConfig();
     return [
         JSON.stringify([client, context, accessCode, supplier, location, p.placeId, p.countryCode?.toUpperCase(),
-            p.cityScope, p.rung, p.areaRung, p.lat, p.lng, p.bbox, p.allowPartial ?? false]),
+            p.inventoryScope, p.areaName, p.parentCity, p.rung, p.areaRung, p.lat, p.lng, p.bbox, p.allowPartial ?? false]),
         p.checkin,
         p.checkout,
         String(p.adults ?? 2),
@@ -1544,7 +1545,7 @@ async function runCityFallback(
                             filterSearch: getTgxFilterSearch(),
                         }, ABORT_CITY_MS);
                         const response = r?.data?.hotelX?.search;
-                        if (searchParams.cityScope && !response) throw new Error('Missing supplier search response');
+                        if (searchParams.inventoryScope && !response) throw new Error('Missing supplier search response');
                         const options: TgxOption[] = response?.options ?? [];
                         const asked = new Set(chunk);
                         const eligible = searchParams.candidateCodes ? options.filter(o =>
@@ -1606,7 +1607,7 @@ async function runCityFallback(
             const retryable = hasEmptyHotelsError(fallbackErrors) ||
                 (allProcessesFailed && isSupplierTimeout(fallbackWarnings));
 
-            if (!searchParams.cityScope && retryable && fallbackOptions.length === 0) {
+            if (!searchParams.inventoryScope && retryable && fallbackOptions.length === 0) {
                 const waitMs = allProcessesFailed ? 3000 : 1000;
                 console.log(`[tgx-search] Hotel-code search timed out — retrying in ${waitMs}ms`);
                 await new Promise(r => setTimeout(r, waitMs));
@@ -1614,7 +1615,7 @@ async function runCityFallback(
                 fallbackOptions = chunkResults.flatMap(r => r.options);
             }
 
-            if (searchParams.cityScope && chunkResults.some(r => isSupplierTimeout(r.warnings) ||
+            if (searchParams.inventoryScope && chunkResults.some(r => isSupplierTimeout(r.warnings) ||
                 (r.errors.length > 0 && !r.warnings.some(w => String(w.type) === '204' || /204|no results found/i.test(String(w.description ?? w.message ?? '')))))) {
                 supplierCutShort = true;
                 unansweredReasons.push('supplier did not complete all hotel searches');
@@ -1723,6 +1724,7 @@ async function runCityFallback(
  * two callers may be asking about different extents of the same city.
  */
 function boundToSubArea(result: HotelSearchResult, params: HotelSearchParams): HotelSearchResult {
+    if (params.inventoryScope) return result;
     const box = subAreaBbox(params);
     if (!box) return result;
 
@@ -1757,6 +1759,15 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
         return { data: [], allMappable: [], totalCount: 0 };
     }
 
+    if (!params.hotelCode && !params.candidateCodes) {
+        const rung = params.areaRung ?? params.rung ?? (!params.cityName && params.countryCode && params.lat == null && !params.bbox ? 'country' : undefined);
+        const scope = params.inventoryScope ?? inventoryScope(rung, undefined, undefined, params.cityName);
+        if (scope && (params.cityName || params.countryCode)) {
+            params = { ...params, inventoryScope: scope, cityName: params.cityName || params.countryCode,
+                destinationCode: undefined };
+            params.candidateCodes = await destinationInventory(params);
+        }
+    }
     const key = buildSearchKey(params);
 
     let running = _inflight.get(key);
@@ -1771,7 +1782,7 @@ export async function runTgxSearch(params: HotelSearchParams): Promise<HotelSear
             }
             const answer = await timed('live-total', () => _runTgxSearch({
                 ...params,
-                onRates: params.cityScope ? rates => {
+                onRates: params.inventoryScope ? rates => {
                     batches.push(rates);
                     for (const listener of listeners) listener(rates);
                 } : undefined,
@@ -1919,10 +1930,10 @@ async function _runTgxSearch(params: HotelSearchParams): Promise<HotelSearchResu
     const tgxCfg      = getTgxConfig();
     const destSettings  = getTgxSettings(tgxCfg, SUPPLIER_SEARCH_TIMEOUT_MS, true,  currency);
     const hotelSettings = getTgxSettings(tgxCfg, SUPPLIER_SEARCH_TIMEOUT_MS, false, currency);
-    const occupancies = buildOccupancies(Number(adults), Number(children), childrenAges, params.cityScope ? params.rooms : 1);
+    const occupancies = buildOccupancies(Number(adults), Number(children), childrenAges, params.inventoryScope ? params.rooms : 1);
 
     // Province/country rungs: ETG region search handles these better than TGX city lookup.
-    if ((rung === 'province' || rung === 'country') && cityName) {
+    if (!params.candidateCodes && (rung === 'province' || rung === 'country') && cityName) {
         return searchEtgCity(cityName, params);
     }
 

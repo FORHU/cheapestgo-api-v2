@@ -27,8 +27,8 @@ describe('what counts as the same search', () => {
     });
 
     it('separates city membership, geographic identity and the nearby center', () => {
-        const city = { ...base, countryCode: 'KR', cityScope: 'city' as const, placeId: 'KR-11' };
-        const nearby = { ...city, cityScope: 'nearby' as const, lat: 37.56, lng: 126.98 };
+        const city = { ...base, countryCode: 'KR', inventoryScope: 'city' as const, placeId: 'KR-11' };
+        const nearby = { ...city, inventoryScope: 'nearby' as const, lat: 37.56, lng: 126.98 };
         expect(new Set([city, nearby, { ...nearby, lng: 127 }, { ...city, countryCode: 'US' },
             { ...city, placeId: 'different' }, base].map(buildSearchKey)).size).toBe(6);
     });

@@ -168,6 +168,13 @@ export function hotelCountry(
     return stored;
 }
 
+export function needsCountryCorrection(code: string): boolean {
+    return isTerritory(code) || TERRITORIES.some(t => t.parents.includes(code.toUpperCase()));
+}
+
+/** Coarse catalog index filter; hotelCountry still checks each candidate at the border. */
+export function territoryExtent(country: string) { return BY_CODE.get(country.toUpperCase()); }
+
 /** A code on the territory list — its hotels may be stored under a parent's code. */
 export function isTerritory(countryCode: string | null | undefined): boolean {
     return BY_CODE.has(norm(countryCode).toUpperCase());
