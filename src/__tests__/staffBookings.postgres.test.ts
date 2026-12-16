@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { bookingHistory, findDuffelOrderId, listAdminBookings } from '@/repositories/adminBookings.repository';
+import { bookingHistory, findDuffelOrderId, listAdminBookings, type BookingProduct } from '@/repositories/adminBookings.repository';
 import { bookingsForIntents } from '@/repositories/payments.repository';
 
 const state = vi.hoisted(() => ({ tx: null as Prisma.TransactionClient | null }));
@@ -174,6 +174,20 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                     customerName: 'Golf guest',
                     totalAmount: 25,
                 });
+                // One customer now holds a stay, a flight, a failed flight checkout and a tee
+                // time, so filtering by product is answerable from this fixture alone. The id
+                // is searched rather than a reference because it is the only term every row
+                // shares — which is also what makes the two filters meet rather than replace
+                // each other: a product filter that dropped the search would answer with every
+                // flight in the database.
+                const mine = async (product: BookingProduct) =>
+                    (await listAdminBookings(1, user.id, 'All', product)).bookings.map(b => b.type);
+                expect((await mine('all')).sort()).toEqual(['flight', 'flight', 'golf', 'hotel']);
+                expect(await mine('hotel')).toEqual(['hotel']);
+                expect(await mine('flight')).toEqual(['flight', 'flight']);
+                expect(await mine('golf')).toEqual(['golf']);
+                expect((await listAdminBookings(1, `GOLF-${tag}`, 'All', 'flight')).total).toBe(0);
+
                 const links = await bookingsForIntents([pi, `pi_golf${tag}`, `pi_attempt${tag}`, `pi_absent${tag}`]);
                 expect(links.map((l) => l.id).sort()).toEqual([golf.id, stay.id].sort());
                 throw rollback;

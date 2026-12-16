@@ -15,7 +15,7 @@ import { brandSalesTotals, readReport, reportQuery } from '@/repositories/manage
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
-import { bookingHistory, listAdminBookings, bookingSources } from '@/repositories/adminBookings.repository';
+import { bookingHistory, listAdminBookings, bookingSources, bookingProducts } from '@/repositories/adminBookings.repository';
 import { readStaffDuffelOrder } from '@/services/staffDuffelOrder.service';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
@@ -108,11 +108,13 @@ router.post('/refunds/:id/execute', executePermission, async (req, res, next) =>
 
 router.get('/bookings', requirePermission('bookings.view'), async (req, res, next) => {
     try {
-        const { page, q } = z.object({
+        const { page, q, brand, product } = z.object({
             page: z.coerce.number().int().min(1).max(10000000).default(1),
             q: z.string().trim().max(200).default(''),
+            brand: staffBrand.default('All'),
+            product: z.enum(bookingProducts).default('all'),
         }).parse(req.query);
-        res.json(await listAdminBookings(page, q, readBrand(req.query.brand)));
+        res.json(await listAdminBookings(page, q, brand, product));
     } catch (err) { next(err); }
 });
 
