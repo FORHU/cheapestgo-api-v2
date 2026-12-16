@@ -92,14 +92,22 @@ const indexSql = Prisma.sql`
             'lead_passenger_name',g.lead_name,'course_name',c.name)
     FROM golf_bookings g JOIN golf_courses c ON c.id = g.course_id`;
 
+/** 'all' rather than an optional, so a caller that omits the filter reads as asking for everything. */
+export const bookingProducts = ['all', 'hotel', 'flight', 'golf'] as const;
+export type BookingProduct = (typeof bookingProducts)[number];
+
 const SIZE = 20;
-export async function listAdminBookings(page: number, q: string, brand: StaffBrand = 'All') {
+export async function listAdminBookings(page: number, q: string, brand: StaffBrand = 'All',
+    product: BookingProduct = 'all') {
     const search = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
-    const where = q
-        ? Prisma.sql`WHERE r.id::text ILIKE ${search} OR r.user_id::text ILIKE ${search}
+    // Both narrow the same row set, so they are combined rather than chosen between — searching
+    // inside flights has to mean both conditions, not whichever clause was written last.
+    const filters: Prisma.Sql[] = [];
+    if (q) filters.push(Prisma.sql`(r.id::text ILIKE ${search} OR r.user_id::text ILIKE ${search}
         OR r.reference ILIKE ${search} OR r.supplier_reference ILIKE ${search}
-        OR EXISTS (SELECT 1 FROM unnest(r.aliases) a WHERE a ILIKE ${search})`
-        : Prisma.empty;
+        OR EXISTS (SELECT 1 FROM unnest(r.aliases) a WHERE a ILIKE ${search}))`);
+    if (product !== 'all') filters.push(Prisma.sql`r.type = ${product}`);
+    const where = filters.length ? Prisma.sql`WHERE ${Prisma.join(filters, ' AND ')}` : Prisma.empty;
     const [result] = await prisma.$queryRaw<{ total: number; rows: BookingRow[] }[]>`
         WITH matches AS NOT MATERIALIZED (SELECT r.* FROM (${indexSql}) r
             ${brand === 'All' ? Prisma.empty : Prisma.sql`JOIN staff_booking_brands owned ON owned.source=r.source AND owned.id=r.id AND owned.brand=${brand}`}
