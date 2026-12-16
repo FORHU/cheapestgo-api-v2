@@ -1,58 +1,52 @@
-# The outage that takes the monitoring down with the application (#216).
-#
-# Grafana, Prometheus and Alertmanager all run on the production box. When that box dies they die
-# with it, and the alert about the outage is never sent by the thing the outage just killed. This
-# runs on GitHub's infrastructure instead and shares nothing with it: not the host, not the
-# network, not the database.
-#
-# It emails on transition only — a failure, then a recovery — using an open GitHub issue as the
-# state between runs. A cron workflow has no memory of its last run, and emailing every five
-# minutes for the length of an outage is how people start filtering the alerts out.
-#
-# Delivery is AWS SES SMTP, as of #266 — the same provider the booking API uses, with its own
-# credential. Stated rather than hidden: that is still a shared dependency, so an SES outage
-# silences this probe as well as the mail it is watching over. It is a weaker coupling than it
-# sounds, because the thing this probe reports on is the *host* being unreachable, and SES does
-# not run on that host. Closing it properly means a second provider, which is a cost decision
-# rather than a code one.
-#
-# Its credentials are deliberately separate SES SMTP credentials from the API's, so revoking
-# one does not silence the other.
-
+# Off-host availability check. An open GitHub issue tracks each outage across runs.
 name: Uptime probe
 on:
   schedule:
     - cron: '*/5 * * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      exercise:
+        description: 'Staging drill (emails operations and uses a dedicated issue)'
+        type: choice
+        default: 'none'
+        options:
+          - none
+          - disconnect
+          - recover
 
 permissions:
   issues: write
 
 concurrency:
-  group: uptime-probe
+  group: uptime-probe-${{ inputs.exercise && inputs.exercise != 'none' && 'drill' || 'production' }}
   cancel-in-progress: false
 
 jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      EXERCISE: ${{ inputs.exercise || 'none' }}
     steps:
       - name: Probe the public API and the staff sign-in
         id: probe
         run: |
-          set +e
+          set -euo pipefail
           failures=""
-          # Both storefronts' API, and the staff sign-in — the path a person needs to be able to
-          # reach to do anything about an incident.
-          for url in \
-            "https://cheapestgo.com/api/v2/health" \
-            "https://airanggo.com/api/v2/health" \
-            "https://staff.cheapestgo.com/login"
-          do
+          urls=(https://cheapestgo.com/api/v2/health https://airanggo.com/api/v2/health https://staff.cheapestgo.com/login)
+          connection=()
+          if [[ "$EXERCISE" != none ]]; then
+            urls=(https://dev.cheapestgo.com/api/v2/health)
+            if [[ "$EXERCISE" == disconnect ]]; then
+              # Refuse the staging connection on this runner for two attempts.
+              connection=(--connect-to dev.cheapestgo.com:443:127.0.0.1:1)
+            fi
+          fi
+          for url in "${urls[@]}"; do
             # Two attempts before calling it down: one timeout is the internet, not an outage.
             ok=""
             for attempt in 1 2; do
-              code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' -A 'cheapestgo-uptime-probe' "$url" || echo 000)
+              code=$(curl "${connection[@]}" -sS -m 15 -o /dev/null -w '%{http_code}' -A 'cheapestgo-uptime-probe' "$url") || code=000
               if [ "$code" = "200" ]; then ok=yes; break; fi
               sleep 5
             done
@@ -86,11 +80,16 @@ jobs:
         run: |
           set -euo pipefail
           TITLE="Uptime probe: production is unreachable"
+          target="CheapestGo production"
+          if [[ "$EXERCISE" != none ]]; then
+            TITLE="Staging acceptance drill: API unreachable"
+            target="CheapestGo staging drill"
+          fi
 
           send() {   # send <subject> <body>
             if [ -z "${SMTP_USER:-}" ] || [ -z "${SMTP_PASS:-}" ] || [ -z "${ALERT_TO:-}" ]; then
               echo "::warning::UPTIME_SMTP_USER, UPTIME_SMTP_PASS or UPTIME_ALERT_EMAIL is unset — no email sent"
-              return 0
+              return 1
             fi
             host="${SMTP_HOST:-email-smtp.ap-southeast-1.amazonaws.com}"
             from="${ALERT_FROM:-alerts@mail.cheapestgo.com}"
@@ -124,14 +123,16 @@ jobs:
 
           # The open issue is the state. No issue and a failure means the outage just started;
           # an issue and a success means it just ended. Anything else is a repeat and stays quiet.
-          existing=$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          # Filter exact titles so a drill can never open or clear production's issue.
+          export TITLE
+          existing=$(gh issue list --state open --search "$TITLE in:title" --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
 
           if [ "$DOWN" = "true" ]; then
             if [ -z "$existing" ]; then
               body=$(printf 'The uptime probe could not reach:\n\n%s\n\nRun: %s/%s/actions/runs/%s' \
                      "$(printf '%b' "${DETAIL//%0A/\\n}")" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
               gh issue create --title "$TITLE" --body "$body" --label bug >/dev/null
-              send "[DOWN] CheapestGo production is unreachable" "$body"
+              send "[DOWN] $target is unreachable" "$body"
               echo "outage opened"
             else
               echo "outage #$existing already open — staying quiet"
@@ -139,7 +140,7 @@ jobs:
           else
             if [ -n "$existing" ]; then
               gh issue close "$existing" --comment "The probe reached every endpoint again." >/dev/null
-              send "[RECOVERED] CheapestGo production is reachable" "Every probed endpoint answered 200 again."
+              send "[RECOVERED] $target is reachable" "Every probed endpoint answered 200 again."
               echo "outage #$existing closed"
             else
               echo "all endpoints healthy"

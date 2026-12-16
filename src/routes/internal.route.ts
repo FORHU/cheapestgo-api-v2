@@ -493,7 +493,7 @@ const alertBatch = z.object({
     alerts: z.array(z.object({
         fingerprint: z.string().min(1).max(128),
         status:      z.enum(['firing', 'resolved']),
-        startsAt:    z.string().max(64).optional(),
+        startsAt:    z.string().max(64).datetime({ offset: true }).optional(),
         labels:      z.object({
             alertname:   z.string().min(1).max(120),
             service:     z.string().max(60).optional(),

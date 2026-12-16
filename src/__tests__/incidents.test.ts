@@ -121,6 +121,29 @@ describe('recording an incident', () => {
         expect(bufferedCount()).toBe(0);
     });
 
+    it('records the backlog before concurrent recovery notifications, once each', async () => {
+        down();
+        await recordAlert({ ...ALERT, fingerprint: 'held' });
+        working();
+        await Promise.all(['first', 'second'].map(fingerprint => recordAlert({ ...ALERT, fingerprint })));
+        expect(tx.create.mock.calls.map(([call]) => call.data.fingerprint)).toEqual(['held', 'first', 'second']);
+        expect(bufferedCount()).toBe(0);
+    });
+
+    it('resumes after recovery when no more notifications arrive', async () => {
+        vi.useFakeTimers();
+        try {
+            down();
+            await recordAlert(ALERT);
+            working();
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(tx.create).toHaveBeenCalledOnce();
+            expect(bufferedCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('drops the oldest rather than growing without bound', async () => {
         // An unbounded buffer turns a database outage into a memory outage.
         down();
