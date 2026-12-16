@@ -30,16 +30,18 @@ router.post('/flights', referralsRateLimit, async (req: Request, res: Response, 
 });
 
 /**
- * POST /api/v2/referrals/link — the link a "Book on Aviasales" click goes to, asked by the "Taking
- * you to Aviasales…" page as it opens. The body is `{ url }`, the offer's Aviasales link (anything
- * else is a 422); the answer is `{ url, tracked }`: Travelpayouts' own link, which counts the click
- * on its dashboard, or the Aviasales link with our Partner ID when that cannot be had.
+ * POST /api/v2/referrals/link — the link a referral click goes to, asked by the "Taking you to
+ * {partner}…" page as it opens. The body is `{ partner, url, placement? }`: the partner
+ * (`aviasales`, the default, or `klook`), a link to one of its own pages (anything else is a 422),
+ * and where on our pages it was clicked (`map_menu` or `list_section`). The answer is
+ * `{ url, tracked }`: Travelpayouts' own link, which counts the click on its dashboard, or the
+ * partner's link when that cannot be had.
  */
 router.post('/link', referralsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const { url } = ReferralLinkRequest.parse(req.body);
+        const { partner, url, placement } = ReferralLinkRequest.parse(req.body);
         res.set('Cache-Control', 'no-store');
-        res.json(await referralLink(url));
+        res.json(await referralLink(url, { partner, placement }));
     } catch (err) {
         next(err);
     }

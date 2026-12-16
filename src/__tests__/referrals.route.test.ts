@@ -84,7 +84,24 @@ describe('POST /referrals/link', () => {
         expect(res.status).toBe(200);
         expect(res.headers.get('cache-control')).toBe('no-store');
         expect(await res.json()).toEqual({ url: 'https://aviasales.tpo.li/kYdrdOoe', tracked: true });
-        expect(referralLink).toHaveBeenCalledWith(FARE);
+        expect(referralLink).toHaveBeenCalledWith(FARE, { partner: 'aviasales' });
+    });
+
+    it('passes a Klook link on with where it was clicked', async () => {
+        const KLOOK = 'https://www.klook.com/destination/c13-seoul/4-transport/';
+        referralLink.mockResolvedValue({ url: 'https://klook.tpo.li/AbCdEf12', tracked: true });
+
+        const res = await postLink({ partner: 'klook', url: KLOOK, placement: 'map_menu' });
+
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ url: 'https://klook.tpo.li/AbCdEf12', tracked: true });
+        expect(referralLink).toHaveBeenCalledWith(KLOOK, { partner: 'klook', placement: 'map_menu' });
+    });
+
+    it('refuses a placement it does not know with a 422', async () => {
+        const res = await postLink({ partner: 'klook', url: 'https://www.klook.com/hotels/', placement: 'footer' });
+        expect(res.status).toBe(422);
+        expect(referralLink).not.toHaveBeenCalled();
     });
 
     it('refuses any other link with a 422, and asks nothing', async () => {
