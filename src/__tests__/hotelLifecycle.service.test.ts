@@ -253,10 +253,12 @@ describe('recording outcomes', () => {
 
     it('flags a failed capture and a moved price for a person', async () => {
         await svc.flagCaptureFailure(REF, 'declined', 'browser');
-        await svc.flagPriceMoved(REF, 100, 130, 'browser');
+        await svc.flagPriceMoved(REF, 100, 130, 'USD', 'browser');
         expect(transitions()).toEqual(['SUPPLIER_BOOKING→NEEDS_REVIEW', 'SUPPLIER_BOOKING→NEEDS_REVIEW']);
         expect(repo.transition.mock.calls[0][3].patch.failureCode).toBe('CAPTURE_FAILED');
         expect(repo.transition.mock.calls[1][3].patch.failureCode).toBe('PRICE_CHANGED_AFTER_BOOKING');
+        // Named, because a bare pair of numbers is what made CG-EK8YNF unreadable.
+        expect(repo.transition.mock.calls[1][3].patch.failureMessage).toBe('quoted 100 USD, booked 130 USD');
     });
 
     /**
@@ -267,7 +269,7 @@ describe('recording outcomes', () => {
      */
     it('tells someone about every road to NEEDS_REVIEW', async () => {
         await svc.flagCaptureFailure(REF, 'declined', 'browser');
-        await svc.flagPriceMoved(REF, 100, 130, 'browser');
+        await svc.flagPriceMoved(REF, 100, 130, 'USD', 'browser');
         await svc.cancelUnconfirmed(REF, 'no answer', 'browser');
 
         expect(createNotification).toHaveBeenCalledTimes(3);

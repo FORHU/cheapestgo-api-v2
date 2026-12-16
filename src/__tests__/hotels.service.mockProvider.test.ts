@@ -194,37 +194,79 @@ describe('HotelsService with the mock provider — confirm', () => {
     });
 
     /**
-     * CG-EK8YNF, 2026-12-03. A ₱20,014 room on a card charged $313.19: the supplier's figure
-     * is the larger number by the exchange rate alone, which is not a price change. Comparing
-     * the two stranded a confirmed reservation at NEEDS_REVIEW and left the money uncaptured
-     * until the authorisation was hours from expiring.
+     * The price guard, which compares the supplier with itself.
+     *
+     * It used to compare the browser's total, in the Charge Currency, with the supplier's own
+     * figure. On 2026-12-03 that read a ₱20,014 room on a $313.19 card as a 53x price rise
+     * (CG-EK8YNF): the supplier had not moved, the units had. The reservation was confirmed
+     * with the supplier and parked at NEEDS_REVIEW unpaid, hours from the authorisation
+     * expiring. Declining to compare across currencies stopped that, and switched the guard
+     * off for every cross-currency booking — which is the whole of the Korean storefront.
+     *
+     * `quotedPrice` is deliberately absent from these: the browser's number is no longer part
+     * of the decision, and passing it would hide a regression that started reading it again.
      */
-    it('does not read a currency difference as a price change', async () => {
-        authorised();
-        const q: any = await preBook();
+    const supplierQuoted = (gross: number, currency: string) =>
+        vi.mocked((service as any).repo.findPrebookQuote).mockResolvedValue({ gross, currency, expires_at: new Date(NOW + 9e5) });
+
+    const supplierBooked = (gross: number, currency: string) => {
         const realBook = mock.book.bind(mock);
         vi.spyOn(mock, 'book').mockImplementation(async (input: any) => ({
-            ...(await realBook(input)), price: { net: 20014, gross: 20014, currency: 'PHP' },
+            ...(await realBook(input)), price: { net: gross, gross, currency },
         }));
+    };
 
-        const out: any = await service.confirmBooking({ ...confirmParams(q.data.prebookId), quotedPrice: 375.07 });
+    it('captures when the supplier held its price, whatever the card is charged in', async () => {
+        authorised();                       // the card is authorised in USD
+        const q: any = await preBook();
+        supplierQuoted(20014, 'PHP');
+        supplierBooked(20014, 'PHP');
+
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
 
         expect(out.success).toBe(true);
         expect(stripe.paymentIntents.capture).toHaveBeenCalled();
     });
 
-    it('still refuses a price move priced in the currency the card is charged in', async () => {
+    /** The one the old guard could not see: a real move, priced in neither of our currencies. */
+    it('refuses a real price move even when the card is charged in another currency', async () => {
         authorised();
         const q: any = await preBook();
-        const realBook = mock.book.bind(mock);
-        vi.spyOn(mock, 'book').mockImplementation(async (input: any) => ({
-            ...(await realBook(input)), price: { net: 500, gross: 500, currency: 'USD' },
-        }));
+        supplierQuoted(20014, 'PHP');
+        supplierBooked(25000, 'PHP');       // +25%, well past the 5% threshold
 
-        const out: any = await service.confirmBooking({ ...confirmParams(q.data.prebookId), quotedPrice: 264 });
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
+
+        expect(out).toMatchObject({ errorCode: 'price_changed', oldPrice: 20014, newPrice: 25000 });
+        expect(stripe.paymentIntents.capture).not.toHaveBeenCalled();
+    });
+
+    it('still refuses a price move when everything is in one currency', async () => {
+        authorised();
+        const q: any = await preBook();
+        supplierQuoted(264, 'USD');
+        supplierBooked(500, 'USD');
+
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
 
         expect(out).toMatchObject({ errorCode: 'price_changed', oldPrice: 264, newPrice: 500 });
         expect(stripe.paymentIntents.capture).not.toHaveBeenCalled();
+    });
+
+    /**
+     * A supplier that answers in a currency it did not quote in leaves nothing to compare.
+     * Guessing would either wave through a real move or refuse a good booking; the hotel sweep
+     * already watches for the reservation this would otherwise park.
+     */
+    it('lets a booking through when the supplier changed units between quote and book', async () => {
+        authorised();
+        const q: any = await preBook();
+        supplierQuoted(264, 'USD');
+        supplierBooked(20014, 'PHP');
+
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
+
+        expect(out.success).toBe(true);
     });
 
     it('passes both guests to the supplier with the ages it always used', async () => {
