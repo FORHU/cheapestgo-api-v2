@@ -12,45 +12,9 @@
  */
 
 import { escapeHtml } from '@/lib/html';
-import { canonicalBrandName } from '@/lib/brand';
+import { airlineLogoUrl, hotelPhotoUrl, receiptBrand, receiptLogoHtml, receiptSite } from '@/lib/receipts/artwork';
 import { boardLabel } from '@/lib/hotels/property';
 import { documentText } from '@/lib/i18n/t';
-
-const BRAND = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
-
-/**
- * Where the links in an email point.
- *
- * A localhost URL in a real email is a dead link, so a development SITE_URL falls back to the
- * public site: the mail is worth nothing to the recipient if "Manage my booking" does not open.
- */
-function siteUrl(): string {
-    const configured = process.env.SITE_URL ?? 'http://localhost:3000';
-    return /localhost|127\.0\.0\.1/.test(configured) ? 'https://cheapestgo.com' : configured;
-}
-
-/**
- * Deliberately a hosted URL rather than an inlined `data:` URI: Gmail does not render base64
- * images in HTML mail at all, and a large inlined image pushes the message past Gmail's ~102KB
- * clipping threshold. (v1 learned both of these the hard way.)
- */
-/**
- * Named per brand, because the file is per brand.
- *
- * This returned `/cheapestgo-favico.png` unconditionally, and app-v2's `public/` has never
- * held that file - it lives in v1's. It therefore worked only while the apex served v1, and
- * 404'd on both storefronts from the cutover on 2026-11-19. Nothing noticed, because nothing
- * fetches what an email points at. `emailAssets.test.ts` in app-v2 now asserts each of these
- * exists on disk.
- */
-const BRAND_ICONS: Record<string, string> = {
-    CheapestGo: 'cheapestgo-favico.png',
-    AirangGo:   'Airang_Fav.png',
-};
-
-function brandIconUrl(): string {
-    return `${siteUrl()}/${BRAND_ICONS[BRAND] ?? BRAND_ICONS.CheapestGo}`;
-}
 
 /** Intl tags for the locales the document catalogue covers. */
 const INTL: Record<string, string> = { en: 'en-US', ko: 'ko-KR', ja: 'ja-JP', zh: 'zh-CN' };
@@ -113,16 +77,17 @@ function dateTime(value: string | Date): string {
 // ─── Shared chrome ────────────────────────────────────────────────────────────
 
 /** The masthead, wordmark and outer table every email shares. */
-function shell(p: { preheader: string; greetingName: string; panels: string; footerNote: string; locale?: string | null }): string {
+function shell(p: { preheader: string; greetingName: string; panels: string; footerNote: string; brand?: string | null; locale?: string | null }): string {
     const t = documentText(p.locale);
+    const brand = receiptBrand(p.brand);
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${p.locale && INTL[p.locale] ? escapeHtml(p.locale) : 'en'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta name="supported-color-schemes" content="light">
-<title>${escapeHtml(BRAND)}</title>
+<title>${brand}</title>
 <style>
   @media only screen and (max-width: 620px) {
     .container { width: 100% !important; }
@@ -143,10 +108,7 @@ function shell(p: { preheader: string; greetingName: string; panels: string; foo
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
       <tr>
         <td align="left">
-          <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-            <td style="padding-right:9px;line-height:0;"><img src="${brandIconUrl()}" width="26" height="26" alt="${escapeHtml(BRAND)}" style="display:block;width:26px;height:26px;border:0;border-radius:13px;"></td>
-            <td style="font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;color:#0f172a;letter-spacing:-0.4px;">${escapeHtml(BRAND)}</td>
-          </tr></table>
+          ${receiptLogoHtml(brand)}
         </td>
         <td align="right" style="font-size:15px;font-weight:bold;color:#0f172a;letter-spacing:-0.2px;">${escapeHtml(t('common.greeting', { name: p.greetingName }))}</td>
       </tr>
@@ -157,8 +119,8 @@ ${p.panels}
 
   <tr><td class="px" style="padding:16px 8px 8px 8px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:19px;color:#94a3b8;">
     ${escapeHtml(p.footerNote)}<br>
-    ${escapeHtml(t('footer.rights', { year: new Date().getFullYear(), brand: BRAND }))}<br>
-    <a href="${siteUrl()}/account" style="color:#64748b;text-decoration:underline;">${escapeHtml(t('footer.emailPrefs'))}</a>
+    ${escapeHtml(t('footer.rights', { year: new Date().getFullYear(), brand }))}<br>
+    <a href="${receiptSite(brand)}/account" style="color:#64748b;text-decoration:underline;">${escapeHtml(t('footer.emailPrefs'))}</a>
   </td></tr>
 
 </table>
@@ -195,6 +157,7 @@ function firstNameOf(fullName: string): string {
 // ─── Hotel confirmation ───────────────────────────────────────────────────────
 
 export interface HotelConfirmationParams {
+    brand?: string | null;
     /** The customer-facing reference, e.g. `FORHU-…`. */
     bookingRef:   string;
     /** The row's UUID — what the self-service links address (ADR-0027). */
@@ -254,7 +217,8 @@ function localisedBoard(t: ReturnType<typeof documentText>, board: string): stri
 
 export function buildHotelConfirmationHtml(p: HotelConfirmationParams): string {
     const t         = documentText(p.locale);
-    const site      = siteUrl();
+    const site      = receiptSite(p.brand);
+    const image = hotelPhotoUrl(p.propertyImage);
     const manageUrl = p.bookingDbId ? `${site}/trips/${p.bookingDbId}` : null;
     const receiptUrl = p.bookingDbId ? `${site}/trips/invoice/${p.bookingDbId}?type=hotel` : null;
     const hasCredit = !!p.discountAmount && p.discountAmount > 0;
@@ -276,21 +240,13 @@ export function buildHotelConfirmationHtml(p: HotelConfirmationParams): string {
         </table>` : ''}
       </td></tr>`);
 
-    const propertyPanel = panel(`      <tr><td class="px" style="padding:20px 28px;">
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
-          <tr>
-            ${p.propertyImage ? `<td width="150" class="stack stack-pad" style="width:150px;padding-right:20px;vertical-align:top;">
-              <img src="${escapeHtml(p.propertyImage)}" width="150" height="104" alt="${escapeHtml(p.propertyName)}" style="display:block;width:150px;height:104px;border:0;border-radius:10px;object-fit:cover;background-color:#e2e8f0;">
-            </td>` : ''}
-            <td class="stack" style="font-family:Arial,Helvetica,sans-serif;vertical-align:top;">
-              <div style="font-size:16px;font-weight:bold;color:#0f172a;line-height:21px;">${escapeHtml(p.propertyName)}</div>
+    const propertyPanel = panel(`      ${image ? `<tr><td><img src="${escapeHtml(image)}" width="598" alt="${escapeHtml(p.propertyName)}" style="display:block;width:100%;max-width:598px;max-height:240px;object-fit:cover;border:0;border-radius:18px 18px 0 0;"></td></tr>` : ''}
+      <tr><td class="px" style="padding:20px 28px 22px;font-family:Arial,Helvetica,sans-serif;">
+              <div style="font-size:22px;font-weight:bold;color:#0f172a;line-height:28px;">${escapeHtml(p.propertyName)}</div>
               ${p.propertyAddress ? `<div style="height:6px;line-height:6px;">&nbsp;</div><div style="font-size:12px;line-height:18px;color:#94a3b8;">${escapeHtml(p.propertyAddress)}</div>` : ''}
               ${p.propertyPhone ? `<div style="height:4px;line-height:4px;">&nbsp;</div><div style="font-size:12px;line-height:18px;color:#94a3b8;"><a href="tel:${escapeHtml(p.propertyPhone.replace(/[^0-9+]/g, ''))}" style="color:#94a3b8;text-decoration:none;">${escapeHtml(p.propertyPhone)}</a></div>` : ''}
               <div style="height:8px;line-height:8px;">&nbsp;</div>
               <a href="https://www.google.com/maps/search/?api=1&amp;query=${mapQuery}" style="font-size:13px;font-weight:bold;color:#2563eb;text-decoration:none;">${escapeHtml(t('common.directions'))}</a>
-            </td>
-          </tr>
-        </table>
       </td></tr>`);
 
     const reservationPanel = panel(`      <tr><td class="px" style="padding:8px 28px 10px 28px;">
@@ -320,7 +276,7 @@ ${rows([
             <td align="right" style="padding:12px 0;font-family:'Courier New',Courier,monospace;color:#0f172a;">${escapeHtml(money(p.totalPrice + p.discountAmount!, p.currency, p.locale))}</td>
           </tr>
           <tr>
-            <td style="padding:12px 0;border-top:1px solid #eef2f7;color:#64748b;">${escapeHtml(t('confirm.credit', { brand: BRAND }))}</td>
+            <td style="padding:12px 0;border-top:1px solid #eef2f7;color:#64748b;">${escapeHtml(t('confirm.credit', { brand: receiptBrand(p.brand) }))}</td>
             <td align="right" style="padding:12px 0;border-top:1px solid #eef2f7;font-family:'Courier New',Courier,monospace;color:#16a34a;">&minus; ${escapeHtml(money(p.discountAmount!, p.currency, p.locale))}</td>
           </tr>` : ''}
           <tr>
@@ -356,6 +312,7 @@ ${rows([
       </td></tr>`) : '';
 
     return shell({
+        brand:        p.brand,
         preheader:    p.nights === 1
             ? t('confirm.preheader', { ref: p.bookingRef, hotel: p.propertyName, nights: 1 })
             : t('confirm.preheader', { ref: p.bookingRef, hotel: p.propertyName, nights: p.nights }),
@@ -369,6 +326,7 @@ ${rows([
 // ─── Hotel cancellation / refund ──────────────────────────────────────────────
 
 export interface HotelCancellationParams {
+    brand?: string | null;
     bookingRef:    string;
     bookingDbId?:  string | null;
     guestName:     string;
@@ -402,7 +360,7 @@ export interface HotelCancellationParams {
  */
 export function buildHotelCancellationHtml(p: HotelCancellationParams): string {
     const t         = documentText(p.locale);
-    const site      = siteUrl();
+    const site      = receiptSite(p.brand);
     const manageUrl = p.bookingDbId ? `${site}/trips/${p.bookingDbId}` : null;
 
     const headline = t(p.outcome === 'refunded' ? 'cancel.headingRefunded'
@@ -441,6 +399,7 @@ ${rows([
       </td></tr>`);
 
     return shell({
+        brand:        p.brand,
         preheader:    t('cancel.preheader', { ref: p.bookingRef, hotel: p.propertyName }),
         locale:       p.locale,
         greetingName: firstNameOf(p.guestName),
@@ -461,6 +420,7 @@ export interface FlightSegmentForEmail {
 }
 
 export interface FlightConfirmationParams {
+    brand?: string | null;
     bookingId:  string;
     pnr:        string;
     passengerName: string;
@@ -477,7 +437,7 @@ export interface FlightConfirmationParams {
 }
 
 export function buildFlightConfirmationHtml(p: FlightConfirmationParams): string {
-    const site      = siteUrl();
+    const site      = receiptSite(p.brand);
     const manageUrl = `${site}/trips/${p.bookingId}`;
     const awaiting  = !!p.awaitingTicket;
 
@@ -501,14 +461,18 @@ export function buildFlightConfirmationHtml(p: FlightConfirmationParams): string
     const segmentRows = p.segments.map((s, i) => {
         const border = i === 0 ? '' : 'border-top:1px solid #eef2f7;';
         const flight = [s.airline, s.flightNumber].filter(Boolean).join(' ');
-        // A segment whose departure never made it into the booking row prints no time at all
-        // rather than today's date — a wrong departure time in a confirmation is worse than a
-        // missing one.
-        const when   = s.departure ? dateTime(s.departure) : '';
-        return `          <tr>
-            <td style="padding:14px 0;${border}color:#64748b;">${escapeHtml(flight || 'Flight')}</td>
-            <td align="right" style="padding:14px 0;${border}color:#0f172a;font-weight:bold;">${escapeHtml(`${s.origin} → ${s.destination}`)}${when ? `<div style="font-weight:normal;color:#64748b;font-size:13px;">${escapeHtml(when)}</div>` : ''}</td>
-          </tr>`;
+        const logo = airlineLogoUrl(s.airline, s.flightNumber);
+        const when = [s.departure && `Departs ${dateTime(s.departure)}`, s.arrival && `Arrives ${dateTime(s.arrival)}`].filter(Boolean);
+        return `<tr><td style="padding:16px 0;${border}">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+            ${logo ? `<td width="56" style="vertical-align:middle;"><img src="${logo}" width="44" height="44" alt="" style="display:block;border:0;"></td>` : ''}
+            <td style="font-family:Arial,Helvetica,sans-serif;">
+              <div style="font-size:13px;font-weight:bold;color:#475569;">${escapeHtml(flight || 'Flight')}</div>
+              <div style="font-size:23px;font-weight:bold;line-height:34px;color:#102b50;">${escapeHtml(`${s.origin} → ${s.destination}`)}</div>
+              ${when.length ? `<div style="font-size:13px;color:#475569;">${escapeHtml(when.join(' · '))} (local time)</div>` : ''}
+            </td>
+          </tr></table>
+        </td></tr>`;
     }).join('\n');
 
     const itineraryPanel = panel(`      <tr><td class="px" style="padding:8px 28px 10px 28px;">
@@ -530,6 +494,7 @@ ${rows([
       </td></tr>`);
 
     return shell({
+        brand:        p.brand,
         preheader:    awaiting
             ? `Booking ${p.pnr} is confirmed with the airline — ticket to follow.`
             : `Booking ${p.pnr} is ticketed.`,

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const db = vi.hoisted(() => ({
     bookings: { findUnique: vi.fn() },
     flight_bookings: { findUnique: vi.fn() },
+    hotel_content: { findUnique: vi.fn() },
 }));
 const pdf = vi.hoisted(() => ({
     renderToBuffer: vi.fn(),
@@ -12,13 +13,14 @@ const pdf = vi.hoisted(() => ({
 vi.mock('@/lib/prisma', () => ({ prisma: db }));
 vi.mock('@react-pdf/renderer', () => ({ renderToBuffer: pdf.renderToBuffer }));
 vi.mock('@/components/InvoicePdfDocument', () => ({ InvoicePdfDocument: pdf.document }));
-vi.mock('@/lib/brand', () => ({ canonicalBrandName: () => 'CheapestGo' }));
 
 import { createBookingInvoicePdf } from '@/services/invoicePdf.service';
 import type { InvoicePdfProps } from '@/components/InvoicePdfDocument';
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+    vi.stubEnv('BRAND_NAME', 'CheapestGo');
     pdf.renderToBuffer.mockResolvedValue(Buffer.from('%PDF'));
 });
 
@@ -36,20 +38,26 @@ describe('createBookingInvoicePdf', () => {
             property_name: 'Hotel Naru',
             room_name: 'Deluxe Twin',
             booking_id: 'FORHU-123-ABC',
+            source_brand: 'AirangGo',
+            provider_metadata: { hotelCode: 'hotel-naru' },
             check_in: new Date('2026-12-01T00:00:00Z'),
             check_out: new Date('2026-12-04T00:00:00Z'),
             guests_adults: 2,
             guests_children: 0,
         });
 
+        db.hotel_content.findUnique.mockResolvedValue({ images: ['https://cdn.worldota.net/t/{size}/naru.jpg'] });
         const result = await createBookingInvoicePdf('11111111-2222-3333-4444-555555555555', 'hotel');
         const props = pdf.document.mock.calls[0][0] as InvoicePdfProps;
 
         expect(result).toMatchObject({
-            filename: 'CheapestGo-Receipt-INV-11111111.pdf',
+            filename: 'AirangGo-Receipt-INV-11111111.pdf',
             buffer: Buffer.from('%PDF'),
         });
+        expect(db.hotel_content.findUnique).toHaveBeenCalledWith({ where: { hotel_id: 'hotel-naru' }, select: { images: true } });
+        expect(fetch).toHaveBeenCalledWith(new URL('https://cdn.worldota.net/t/640x400/naru.jpg'), expect.anything());
         expect(props).toMatchObject({
+            brand: 'AirangGo',
             billedTo: { name: 'Ana Cruz', email: 'ana@example.test' },
             bookingRef: 'FORHU-123-ABC',
             hotelDetails: { propertyName: 'Hotel Naru', nights: 3 },
