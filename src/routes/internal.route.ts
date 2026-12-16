@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { databaseUnavailable } from '@/lib/databaseUnavailable';
 import { recordAlert } from '@/lib/monitoring/incidents';
 import { scheduledRequest, queueRetry } from '@/lib/monitoring/schedule';
 import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
@@ -121,6 +122,9 @@ internalRouter.post('/create-booking', requireInternalAuth, async (req: Request,
 
     } catch (err: any) {
         console.error('[create-booking] Unhandled error:', err);
+        if (databaseUnavailable(err)) {
+            return res.status(503).json({ error: 'Booking storage is temporarily unavailable', code: 'DATABASE_UNAVAILABLE' });
+        }
         try {
             await prisma.$executeRaw`UPDATE booking_sessions SET status = 'failed' WHERE id = ${sessionId}::uuid`;
         } catch { /* best-effort */ }

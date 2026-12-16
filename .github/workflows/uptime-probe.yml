@@ -75,6 +75,7 @@ jobs:
           SMTP_PASS:  ${{ secrets.UPTIME_SMTP_PASS }}
           ALERT_TO:   ${{ vars.UPTIME_ALERT_EMAIL }}
           ALERT_FROM: ${{ vars.UPTIME_ALERT_FROM }}
+          EMAIL_OWNER: ${{ vars.UPTIME_EMAIL_OWNER }}
           DOWN:       ${{ steps.probe.outputs.down }}
           DETAIL:     ${{ steps.probe.outputs.detail }}
         run: |
@@ -87,6 +88,10 @@ jobs:
           fi
 
           send() {   # send <subject> <body>
+            if [[ "$EXERCISE" == none && "$EMAIL_OWNER" == aws ]]; then
+              echo "The AWS availability alarm owns production email"
+              return 0
+            fi
             if [ -z "${SMTP_USER:-}" ] || [ -z "${SMTP_PASS:-}" ] || [ -z "${ALERT_TO:-}" ]; then
               echo "::warning::UPTIME_SMTP_USER, UPTIME_SMTP_PASS or UPTIME_ALERT_EMAIL is unset — no email sent"
               return 1
