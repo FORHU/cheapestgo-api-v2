@@ -113,6 +113,29 @@ beforeEach(() => {
 });
 
 describe('create-booking, Duffel', () => {
+    it('returns a retryable outage if the database goes offline while waiting for another booking request', async () => {
+        db.$queryRaw.mockResolvedValue([]);
+        db.flight_bookings.findFirst.mockResolvedValueOnce(null).mockRejectedValue({ code: 'P1017' });
+        vi.useFakeTimers();
+        try {
+            const response = createBooking();
+            await vi.runAllTimersAsync();
+            expect(await response).toMatchObject({ statusCode: 503, body: { code: 'DATABASE_UNAVAILABLE' } });
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(db.$executeRaw).not.toHaveBeenCalled();
+        expect(db.flight_bookings.create).not.toHaveBeenCalled();
+    });
+
+    it('leaves the session intact for retry when the database cannot grant a booking claim', async () => {
+        db.$queryRaw.mockRejectedValueOnce({ errorCode: 'P1001' });
+        expect(await createBooking()).toMatchObject({ statusCode: 503, body: { code: 'DATABASE_UNAVAILABLE' } });
+        expect(db.$executeRaw).not.toHaveBeenCalled();
+        expect(getDuffelOrder).not.toHaveBeenCalled();
+        expect(await createBooking()).toMatchObject({ statusCode: 200, body: { bookingId: 'bk-1' } });
+    });
+
     it('answers with the booking, at the price the payment was taken for', async () => {
         const res = await createBooking();
         expect(res.statusCode).toBe(200);

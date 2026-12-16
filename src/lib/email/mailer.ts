@@ -156,7 +156,6 @@ export async function sendBulk(
     message: Omit<MailMessage, 'to'>,
     { concurrency = config.SMTP_MAX_CONNECTIONS ?? 5 }: { concurrency?: number } = {},
 ): Promise<BulkResult> {
-    const transport = mailTransport();
     const result: BulkResult = { sent: 0, failed: [] };
 
     let next = 0;

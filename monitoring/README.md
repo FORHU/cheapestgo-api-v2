@@ -1,5 +1,7 @@
 # API monitoring
 
+**Deployment status.** The Compose collection and storage stack in this directory is retained for isolated tests and reference. The deployed alert paths are the SQL evaluator and the off-host GitHub probe. The standalone API console works independently. [Operating alerts](../docs/runbooks/alerts-and-incidents.md)
+
 Only records projected by `src/lib/observability/events.ts` are eligible for central collection. Static event names and bounded numbers are the schema. The exporter must never attach Express requests, logger messages, exceptions, stdout, Docker logs or database audit rows. Add a projection and marker regression before adding a field. Privileged actions stay in `admin_audit_log` under its existing access and retention policy.
 
 ## Monitoring on a standalone API instance

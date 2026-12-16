@@ -5,7 +5,7 @@
  * by asking Alertmanager directly, but that view is live: restart either process and there is no
  * way to ask whether this failure has happened before, who looked at it, or what they did.
  *
- * **This is the record, never the delivery.** The email leaves Alertmanager over SMTP and does
+ * **This module writes the incident history.** The email leaves Alertmanager over SMTP and does
  * not touch this code or this database (#214). Nothing here can stop a person being told.
  *
  * **Transitions are buffered across a database outage**, because a database outage is exactly
@@ -43,42 +43,62 @@ export interface AlertNotification {
  * with a count, because an unbounded buffer turns a database outage into a memory outage.
  */
 const BUFFER_LIMIT = 500;
-const buffered: AlertNotification[] = [];
+interface PendingAlert {
+    alert: AlertNotification;
+    written: boolean;
+}
+
+const buffered: PendingAlert[] = [];
+let active: PendingAlert | undefined;
+let draining: Promise<number> | undefined;
+let retry: NodeJS.Timeout | undefined;
 let dropped = 0;
 
-/** Visible to the readiness probe and the tests; not a public API. */
 export function bufferedCount(): number { return buffered.length; }
 export function droppedCount(): number { return dropped; }
 
 export async function recordAlert(alert: AlertNotification): Promise<'written' | 'buffered'> {
-    try {
-        await write(alert);
-        // The database is back. Drain in arrival order so the history reads in the order it
-        // happened rather than the order it was retried.
-        if (buffered.length) await drain();
-        return 'written';
-    } catch (err: any) {
-        if (buffered.length >= BUFFER_LIMIT) { buffered.shift(); dropped++; }
-        buffered.push(alert);
-        console.error(`[incidents] buffering ${alert.alertname} (${buffered.length} held, ${dropped} dropped):`, err?.message);
-        return 'buffered';
+    if (buffered.length >= BUFFER_LIMIT) {
+        // The write in progress owns the head until its transaction settles.
+        buffered.splice(active === buffered[0] ? 1 : 0, 1);
+        dropped++;
     }
+    const entry = { alert, written: false };
+    buffered.push(entry);
+    await drain();
+    return entry.written ? 'written' : 'buffered';
 }
 
-/** Retried by the readiness path and by the next successful write. Never throws. */
-export async function drain(): Promise<number> {
+export function drain(): Promise<number> {
+    if (!draining && buffered.length) {
+        draining = flush().finally(() => {
+            draining = undefined;
+            if (retry) clearTimeout(retry);
+            retry = undefined;
+            // Recovery must also work when the last notification was a resolution
+            // and there will be no further webhook or evaluator writes.
+            if (buffered.length) retry = setTimeout(() => { void drain(); }, 30_000).unref();
+        });
+    }
+    return draining ?? Promise.resolve(0);
+}
+
+async function flush(): Promise<number> {
     let written = 0;
     while (buffered.length) {
-        const next = buffered[0];
+        active = buffered[0];
         try {
-            await write(next);
+            await write(active.alert);
+            active.written = true;
             buffered.shift();
             written++;
         } catch {
-            break;      // still down; keep the rest in order
+            console.warn(`[incidents] database write deferred (${buffered.length} held, ${dropped} dropped)`);
+            break;
+        } finally {
+            active = undefined;
         }
     }
-    if (written) console.info(`[incidents] drained ${written} buffered transitions`);
     return written;
 }
 

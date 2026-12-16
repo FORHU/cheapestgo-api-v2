@@ -30,15 +30,6 @@ const row = (over: Partial<Record<string, unknown>> = {}) => ({
     records: [record()], ...over,
 });
 
-/** A record as the per-record query returns it, for `sources`. */
-const sourceRow = (over: Partial<Record<string, unknown>> = {}) => ({
-    paymentIntentId: 'pi_1', source: 'bookings', internalId: 'b-1', product: 'hotel',
-    bookingReference: 'CG-ABC123', bookingStatus: 'confirmed', supplierReference: '31489968',
-    provider: 'travelgatex', customerEmail: 'juan@example.com', customerName: 'Juan dela Cruz',
-    userId: 'user-1', amount: new Prisma.Decimal('8557.36'), currency: 'PHP',
-    createdAt: new Date('2026-10-26T09:14:00Z'), ...over,
-});
-
 beforeEach(() => {
     vi.clearAllMocks();
     repo.listPayments.mockResolvedValue({ rows: [row()], total: 1 });

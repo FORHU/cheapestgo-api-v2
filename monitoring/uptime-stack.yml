@@ -1,0 +1,133 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Off-host CheapestGo availability sampling and transition emails
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [staging, production]
+  MailFrom:
+    Type: String
+    Default: alerts@mail.cheapestgo.com
+  MailTo:
+    Type: String
+    Default: ops@forhu.ai
+  SendAlerts:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+
+Globals:
+  Function:
+    Runtime: python3.13
+    MemorySize: 128
+    Environment:
+      Variables:
+        DEPLOY_ENV: !Ref Environment
+
+Resources:
+  Probe:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: uptime/
+      Handler: probe.observe
+      Timeout: 25
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 60
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: cloudwatch:PutMetricData
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: CheapestGo/Uptime
+      Events:
+        Minute:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+              MaximumEventAgeInSeconds: 60
+
+  Delivery:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: uptime/
+      Handler: probe.notify
+      Timeout: 25
+      Environment:
+        Variables:
+          MAIL_FROM: !Ref MailFrom
+          MAIL_TO: !Ref MailTo
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref MailFrom
+                ForAllValues:StringEquals:
+                  ses:Recipients: [!Ref MailTo]
+
+  AlarmPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt Delivery.Arn
+      Action: lambda:InvokeFunction
+      Principal: lambda.alarms.cloudwatch.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-availability
+
+  Availability:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AlarmPermission
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-availability
+      ActionsEnabled: !Ref SendAlerts
+      AlarmDescription: Three failed or missing public availability samples in four minutes.
+      ComparisonOperator: LessThanThreshold
+      EvaluationPeriods: 4
+      DatapointsToAlarm: 3
+      Threshold: 1
+      TreatMissingData: breaching
+      Metrics:
+        - Id: observed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: CheapestGo/Uptime
+              MetricName: Healthy
+              Dimensions:
+                - Name: Environment
+                  Value: !Ref Environment
+            Period: 60
+            Stat: Minimum
+        - Id: availability
+          Expression: FILL(observed, 0)
+          ReturnData: true
+      AlarmActions: [!GetAtt Delivery.Arn]
+      OKActions: [!GetAtt Delivery.Arn]
+
+  ProbeLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${Probe}
+      RetentionInDays: 14
+
+  DeliveryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${Delivery}
+      RetentionInDays: 14
+
+Outputs:
+  AlarmName:
+    Value: !Ref Availability
+  ProbeName:
+    Value: !Ref Probe
+  ScheduleName:
+    Value: !Ref ProbeMinute
