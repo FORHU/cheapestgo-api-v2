@@ -205,6 +205,16 @@ jobs:
           # where defaulting to `disable` would quietly send credentials in clear to a server
           # that would have accepted TLS. Dev sets DBMATE_SSLMODE=disable on its environment.
           out dbmate_sslmode "${V_DBMATE_SSLMODE:-require}"
+          # Both production brands deploy in parallel against one database, so only one of
+          # the two jobs may run dbmate. Running both raced a CREATE INDEX CONCURRENTLY on
+          # 2026-12-15: one job applied it, the other hit "relation already exists", and the
+          # interrupted build left an index with indisvalid = f that blocked every production
+          # deploy until it was dropped and rebuilt by hand. `production` owns the schema.
+          if [ "$TARGET" = production-airanggo ]; then
+            out run_migrations false
+          else
+            out run_migrations true
+          fi
           out env_param      "${V_ENV_PARAM:-/forhu-dev/cheapestgo-v2-api/env}"
           out shared_env     "${V_SHARED_ENV:-/opt/forhu-dev/credentials/cheapestgo.env}"
           out merged_env     "${V_MERGED_ENV:-/opt/forhu-dev/cheapestgo-v2-api.env}"
@@ -553,7 +563,7 @@ jobs:
             # dbmate records each version in schema_migrations and skips what is already there,
             # so a deploy that changes no migrations is a no-op. --no-dump-schema: the schema
             # file is a development artefact and this container is thrown away.
-            "docker run --rm --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} ${IMAGE} sh -c 'DB=\$(printf %s \"\$DATABASE_URL\" | cut -d\"?\" -f1); dbmate --no-dump-schema -u \"\$DB?sslmode=${{ steps.cfg.outputs.dbmate_sslmode }}\" up'"
+            "if [ ${{ steps.cfg.outputs.run_migrations }} = true ]; then docker run --rm --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} ${IMAGE} sh -c 'DB=\$(printf %s \"\$DATABASE_URL\" | cut -d\"?\" -f1); dbmate --no-dump-schema -u \"\$DB?sslmode=${{ steps.cfg.outputs.dbmate_sslmode }}\" up'; else echo \"migrations: skipped, the production job owns the shared schema\"; fi"
             # The cache, put right before the code that uses it.
             #
             # Idempotent: it touches Redis only when the container is missing or its cap is
