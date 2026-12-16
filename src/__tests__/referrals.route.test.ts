@@ -1,0 +1,95 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import express from 'express';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
+
+const referralFlights = vi.hoisted(() => vi.fn());
+vi.mock('@/services/referralFlights.service', () => ({ referralFlights }));
+vi.mock('@/middleware/rate-limit.middleware', () => ({
+    referralsRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+const referralLink = vi.hoisted(() => vi.fn());
+vi.mock('@/config', () => ({ config: {} }));
+vi.mock('@/lib/redis', () => ({ redis: {} }));
+vi.mock('@/lib/referrals/links', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/referrals/links')>()),
+    referralLink,
+}));
+
+import router from '@/routes/referrals.route';
+import { errorMiddleware } from '@/middleware/error.middleware';
+
+let server: Server;
+let base: string;
+
+beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/referrals', router);
+    app.use(errorMiddleware);
+    server = app.listen(0);
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
+beforeEach(() => { referralFlights.mockReset(); referralLink.mockReset(); });
+
+const post = (body: unknown) => fetch(`${base}/referrals/flights`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+
+// The body the flight search page sends to POST /flights/search, and its currency.
+const PAGE_SEARCH = {
+    origin: 'mnl', destination: 'ICN', departureDate: '2027-01-12', returnDate: null,
+    adults: 2, children: 0, infants: 0, cabinClass: 'economy', tripType: 'one-way', currency: 'krw',
+};
+
+describe('POST /referrals/flights', () => {
+    it("takes the page's own search, and answers the service's offers", async () => {
+        referralFlights.mockResolvedValue({ offers: [], partner: 'aviasales', mode: 'data' });
+        const res = await post(PAGE_SEARCH);
+        expect(res.status).toBe(200);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(await res.json()).toEqual({ offers: [], partner: 'aviasales', mode: 'data' });
+        expect(referralFlights).toHaveBeenCalledWith({
+            origin: 'MNL', destination: 'ICN', departureDate: '2027-01-12', returnDate: null,
+            adults: 2, children: 0, infants: 0, cabinClass: 'economy', currency: 'KRW',
+        });
+    });
+
+    it.each([
+        ['a city name', { origin: 'Manila' }],
+        ['a date in another format', { departureDate: '12/01/2027' }],
+        ['no adults', { adults: 0 }],
+        ['the same airport twice', { destination: 'MNL' }],
+        ['a return before the departure', { returnDate: '2027-01-10' }],
+        ['an unknown cabin', { cabinClass: 'deluxe' }],
+    ])('refuses %s with 422 and asks no partner', async (_label, change) => {
+        const res = await post({ ...PAGE_SEARCH, ...change });
+        expect(res.status).toBe(422);
+        expect(referralFlights).not.toHaveBeenCalled();
+    });
+});
+
+describe('POST /referrals/link', () => {
+    const postLink = (body: unknown) => fetch(`${base}/referrals/link`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const FARE = 'https://www.aviasales.com/search/MNL1201ICN1?t=abc&marker=123456';
+
+    it("answers Travelpayouts' link for an offer's Aviasales link, never to be cached", async () => {
+        referralLink.mockResolvedValue({ url: 'https://aviasales.tpo.li/kYdrdOoe', tracked: true });
+        const res = await postLink({ partner: 'aviasales', url: FARE });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(await res.json()).toEqual({ url: 'https://aviasales.tpo.li/kYdrdOoe', tracked: true });
+        expect(referralLink).toHaveBeenCalledWith(FARE);
+    });
+
+    it('refuses any other link with a 422, and asks nothing', async () => {
+        const res = await postLink({ url: 'https://evil.example/search/MNL1201ICN1' });
+        expect(res.status).toBe(422);
+        expect(referralLink).not.toHaveBeenCalled();
+    });
+});

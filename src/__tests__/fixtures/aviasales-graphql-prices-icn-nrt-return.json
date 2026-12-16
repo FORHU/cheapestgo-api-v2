@@ -1,0 +1,134 @@
+{
+  "data": {
+    "fares": [
+      {
+        "value": 353.1,
+        "currency": "usd",
+        "main_airline": "MM",
+        "departure_at": "2027-01-12T21:00:00+09:00",
+        "return_at": "2027-01-16T11:50:00+09:00",
+        "found_at": 1797319154,
+        "duration": 910,
+        "ticket_link": "/ICN1201NRT16011?t=MM17997876001799830200000710ICNKIXNRT18000882001800100200000200NRTICN_0ca64cea36d16a174f161241a19bc920_29380&search_date=15122026&expected_price_uuid=01a27891-d964-8031-66af-f23c241c12c5&static_fare_key=TY%7CP1_JW%7CH1%7CL0%7CCH0%7CR0%7CTBC0&itinerary_key=Z_lXHQF24KO2n8nRlLdi1w&origin_airports=0,1&destination_airports=0,1&expected_price_source=share&expected_price_currency=usd&expected_price=353",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T21:00:00+09:00",
+            "arrival_at": "2027-01-13T08:50:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "ICN",
+                "destination": "KIX",
+                "departure_at": "2027-01-12T21:00:00+09:00",
+                "arrival_at": "2027-01-12T22:45:00+09:00",
+                "flight_number": "739",
+                "operating_carrier": "KE"
+              },
+              {
+                "origin": "KIX",
+                "destination": "NRT",
+                "departure_at": "2027-01-13T07:25:00+09:00",
+                "arrival_at": "2027-01-13T08:50:00+09:00",
+                "flight_number": "230",
+                "operating_carrier": "GK"
+              }
+            ]
+          },
+          {
+            "departure_at": "2027-01-16T08:30:00+09:00",
+            "arrival_at": "2027-01-16T11:50:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "NRT",
+                "destination": "ICN",
+                "departure_at": "2027-01-16T08:30:00+09:00",
+                "arrival_at": "2027-01-16T11:50:00+09:00",
+                "flight_number": "641",
+                "operating_carrier": "MM"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 359.24,
+        "currency": "usd",
+        "main_airline": "ZG",
+        "departure_at": "2027-01-12T17:15:00+09:00",
+        "return_at": "2027-01-16T13:35:00+09:00",
+        "found_at": 1797319154,
+        "duration": 305,
+        "ticket_link": "/ICN1201NRT16011?t=ZG17997741001799782800000145ICNNRT18000969001800106500000160NRTICN_a052be985c5957133b6ce583cf173ac7_29891&search_date=15122026&expected_price_uuid=01a27891-d964-8031-66af-f23c241c12c5&static_fare_key=TY%7CP1%7CH1%7CL0%7CCH0%7CR0%7CTBC0&itinerary_key=L08zJsYOQIQrzZnZXqwbuA&origin_airports=0,1&destination_airports=0,1&expected_price_source=share&expected_price_currency=usd&expected_price=359",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T17:15:00+09:00",
+            "arrival_at": "2027-01-12T19:40:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "ICN",
+                "destination": "NRT",
+                "departure_at": "2027-01-12T17:15:00+09:00",
+                "arrival_at": "2027-01-12T19:40:00+09:00",
+                "flight_number": "44",
+                "operating_carrier": "ZG"
+              }
+            ]
+          },
+          {
+            "departure_at": "2027-01-16T10:55:00+09:00",
+            "arrival_at": "2027-01-16T13:35:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "NRT",
+                "destination": "ICN",
+                "departure_at": "2027-01-16T10:55:00+09:00",
+                "arrival_at": "2027-01-16T13:35:00+09:00",
+                "flight_number": "43",
+                "operating_carrier": "ZG"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 365.34,
+        "currency": "usd",
+        "main_airline": "ZE",
+        "departure_at": "2027-01-12T08:40:00+09:00",
+        "return_at": "2027-01-16T14:15:00+09:00",
+        "found_at": 1797319154,
+        "duration": 310,
+        "ticket_link": "/ICN1201NRT16011?t=ZE17997432001799751300000135ICNNRT18000984001800108900000175NRTICN_3df4145dda07a367311f8bedf5d55c89_30398&search_date=15122026&expected_price_uuid=01a27891-d964-8031-66af-f23c241c12c5&static_fare_key=TY%7CP1%7CH1%7CL1_1_15%7CCH0%7CR0%7CTBC1&itinerary_key=5BccI8ng80A6wBdJKAZp1g&origin_airports=0,1&destination_airports=0,1&expected_price_source=share&expected_price_currency=usd&expected_price=365",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T08:40:00+09:00",
+            "arrival_at": "2027-01-12T10:55:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "ICN",
+                "destination": "NRT",
+                "departure_at": "2027-01-12T08:40:00+09:00",
+                "arrival_at": "2027-01-12T10:55:00+09:00",
+                "flight_number": "601",
+                "operating_carrier": "ZE"
+              }
+            ]
+          },
+          {
+            "departure_at": "2027-01-16T11:20:00+09:00",
+            "arrival_at": "2027-01-16T14:15:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "NRT",
+                "destination": "ICN",
+                "departure_at": "2027-01-16T11:20:00+09:00",
+                "arrival_at": "2027-01-16T14:15:00+09:00",
+                "flight_number": "606",
+                "operating_carrier": "ZE"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

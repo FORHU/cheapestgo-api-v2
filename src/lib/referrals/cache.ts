@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { redis } from '@/lib/redis';
 
 /**
- * A missing key, a value that is not JSON and a Redis that is down all read as a miss. The
- * recommender then does the work again: slower, never wrong, and never an error to the caller.
- * The same rule as the hotel search cache in lib/hotels/search.ts.
+ * A missing key, a value that is not JSON and a Redis that is down all read as a miss: the offers
+ * are then asked for again — slower, never wrong, and never an error to the caller. The same rule
+ * as the hotel search cache in lib/hotels/search.ts.
  */
 export async function cacheGetJson<T>(key: string): Promise<T | null> {
     try {

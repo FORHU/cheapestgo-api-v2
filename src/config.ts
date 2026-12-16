@@ -1,11 +1,5 @@
 import { z } from 'zod';
 import { MOCK_SCENARIOS } from '@/lib/hotels/providers/mock/scenarios';
-import { parseDeals } from '@/lib/recommendations/deals';
-import { parseBanners } from '@/lib/recommendations/banners';
-import { parseHotelGeos } from '@/lib/recommendations/hotelGeos';
-
-/** A Partnerize campaign's camref, the `camref:` part of its tracking link. Empty counts as unset. */
-const camref = z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the camref only, e.g. 1100lAbc').optional();
 
 const schema = z.object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -42,42 +36,25 @@ const schema = z.object({
     CHAT_WONDER_API_URL: z.string().default('https://chat-dev.forhu.ai'),
     CHAT_WONDER_API_KEY: z.string().optional(),
     CHAT_WONDER_MODEL: z.string().default('gpt-4o-mini'),
-    // Partner offers for the price comparison (/api/v2/recommendations/compare). It is on once at
-    // least one partner program below is set or one RECOMMENDATION_DEAL_* variable parses (read
-    // below the schema: their names vary); with none, it answers empty lists.
+    // Travelpayouts, for the "Recommended Referrals" flight offers (/api/v2/referrals/flights,
+    // lib/referrals). With either unset, REFERRAL_PROVIDER=aviasales answers no offers.
+    // TODO: the API token from Travelpayouts → Profile → API token. A credential: keep it a secret.
     TRAVELPAYOUTS_API_TOKEN: z.string().optional(),
-    // Partner ID (formerly "marker"), bottom-left of the Travelpayouts dashboard.
+    // TODO: the Partner ID (formerly "marker"), bottom-left of the Travelpayouts dashboard. Every
+    // "Book on Aviasales" link carries it, which is how a booking is credited to CheapestGo.
     TRAVELPAYOUTS_MARKER: z.string().regex(/^\d+$/).optional(),
-    // Project id the Links API files conversions under.
+    // TODO: the project ID ("trs") the Links API files clicks under: Travelpayouts → Tools → Links,
+    // or the `trs=` of any link it made. A "Book on Aviasales" click is counted on the dashboard only
+    // through a link the Links API made (lib/referrals/links.ts); without this the click goes straight
+    // to Aviasales with the marker, and the dashboard never sees it.
     TRAVELPAYOUTS_TRS: z.string().regex(/^\d+$/).optional(),
-    // The Travelpayouts programs the account has joined, named as its dashboard lists them and
-    // comma-separated: "Aviasales, Trip.com". Only these are offered (lib/recommendations/configured.ts).
-    // Unset or empty: every program is tried, and a link one refuses costs its pick.
-    TRAVELPAYOUTS_PROGRAMS: z.string().optional(),
-    // ComfortPass runs its own partner program (it is not on Travelpayouts). This is the referral
-    // link it issues; the ComfortPass catalogue entry is skipped while it is unset.
-    COMFORTPASS_REFERRAL_URL: z.string().url().optional(),
-    // Traveloka's Partnerize campaigns (Partnerize → Tracking, the `camref:` part of each tracking
-    // link). A country's campaign serves visitors in that country, on its storefront; the global
-    // one, everyone else, on the international site (travelokaMarkets.ts). Unset: that country's
-    // visitors get the global campaign, and with no global camref, no Traveloka links.
-    TRAVELOKA_CAMREF: camref,
-    TRAVELOKA_INDONESIA_CAMREF: camref,
-    TRAVELOKA_MALAYSIA_CAMREF: camref,
-    TRAVELOKA_KOREA_CAMREF: camref,
-    TRAVELOKA_AUSTRALIA_CAMREF: camref,
-    // Partnerize's API, which lists every banner on the campaigns above
-    // (lib/recommendations/partnerizeBanners.ts). Partnerize → Account settings: the application
-    // key, the user API key (both credentials) and the publisher id. With any unset, banners come
-    // only from TRAVELOKA_BANNER_* variables.
-    PARTNERIZE_APPLICATION_KEY: z.string().trim().optional(),
-    PARTNERIZE_USER_API_KEY: z.string().trim().optional(),
-    PARTNERIZE_PUBLISHER_ID: z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the publisher id only, e.g. 1100l123456').optional(),
-    // Partnerize creatives never to show, by creative id, comma-separated: one in the wrong
-    // language for its storefront (AirangGo shows the Korean campaign's alone, and only Korean
-    // creatives), or one the partner asked us to take down. The smoke script lists the ids.
-    PARTNERIZE_SKIP_CREATIVES: z.string().optional().transform(v =>
-        (v ?? '').split(',').map(s => s.trim()).filter(Boolean)),
+    // Where the referral flight offers come from: `aviasales`, or `mock` for local development
+    // (lib/referrals/mock.ts; never calls Travelpayouts).
+    REFERRAL_PROVIDER: z.enum(['aviasales', 'mock']).default('aviasales'),
+    // How Aviasales is asked: `data`, its cached prices (Data API, open to every partner), or
+    // `search`, its real-time Flight Search API, which needs Travelpayouts' separate approval and is
+    // not built yet (lib/referrals/aviasales.ts).
+    AVIASALES_MODE: z.enum(['data', 'search']).default('data'),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -181,25 +158,6 @@ if (
     process.exit(1);
 }
 
-// Deals and other tracking links: one RECOMMENDATION_DEAL_<NAME> variable each
-// (lib/recommendations/deals.ts). One that does not parse is left out with a warning, and the API
-// still starts: the price comparison is optional, bookings are not.
-const deals = parseDeals(process.env);
-for (const problem of deals.problems) console.warn(`⚠️  ${problem}`);
-
-// Traveloka's hotel search geo ids: one TRAVELOKA_HOTEL_GEO_<CITY> variable each
-// (lib/recommendations/hotelGeos.ts). Left out with a warning when a value holds no id, like deals.
-const hotelGeos = parseHotelGeos(process.env);
-for (const problem of hotelGeos.problems) console.warn(`⚠️  ${problem}`);
-
-// Traveloka's banners: one TRAVELOKA_BANNER_<NAME> variable each (lib/recommendations/banners.ts),
-// written and read like deals.
-const banners = parseBanners(process.env);
-for (const problem of banners.problems) console.warn(`⚠️  ${problem}`);
-
 export const config = {
     ...parsed.data,
-    RECOMMENDATION_DEALS: deals.deals,
-    TRAVELOKA_HOTEL_GEOS: hotelGeos.geos as ReadonlyMap<string, string>,
-    TRAVELOKA_BANNERS: banners.banners,
 };

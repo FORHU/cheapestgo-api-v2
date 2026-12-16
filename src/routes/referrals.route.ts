@@ -1,0 +1,48 @@
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import { referralsRateLimit } from '@/middleware/rate-limit.middleware';
+import { ReferralFlightSearch } from '@/lib/referrals/types';
+import { ReferralLinkRequest, referralLink } from '@/lib/referrals/links';
+import { referralFlights } from '@/services/referralFlights.service';
+
+/**
+ * /api/v2/referrals — partner fares CheapestGo does not sell, each with a referral link.
+ *
+ * The partner is called from here only, so its token never reaches a browser. Errors are passed to
+ * next() by hand, because Express 4 does not forward a rejected promise: an invalid body becomes the
+ * 422 from error.middleware.
+ */
+const router: Router = Router();
+
+/**
+ * POST /api/v2/referrals/flights — the "Recommended Referrals" section of the flight search page.
+ * The body is the page's own flight search (as POST /flights/search takes it) and the currency its
+ * cards print in; the answer is `{ offers, partner, mode }`, offers cheapest first. A partner that
+ * fails or is not configured answers 200 with no offers: the page hides the section.
+ */
+router.post('/flights', referralsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const search = ReferralFlightSearch.parse(req.body);
+        res.set('Cache-Control', 'no-store');
+        res.json(await referralFlights(search));
+    } catch (err) {
+        next(err);
+    }
+});
+
+/**
+ * POST /api/v2/referrals/link — the link a "Book on Aviasales" click goes to, asked by the "Taking
+ * you to Aviasales…" page as it opens. The body is `{ url }`, the offer's Aviasales link (anything
+ * else is a 422); the answer is `{ url, tracked }`: Travelpayouts' own link, which counts the click
+ * on its dashboard, or the Aviasales link with our Partner ID when that cannot be had.
+ */
+router.post('/link', referralsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { url } = ReferralLinkRequest.parse(req.body);
+        res.set('Cache-Control', 'no-store');
+        res.json(await referralLink(url));
+    } catch (err) {
+        next(err);
+    }
+});
+
+export default router;
