@@ -376,11 +376,17 @@ export class HotelBookingLifecycleService {
             { failureCode: 'CAPTURE_FAILED', failureMessage: message });
     }
 
-    /** The supplier booked at a price beyond what the guest agreed to. A person decides. */
-    flagPriceMoved(reference: string, quoted: number, booked: number, actor: LifecycleActor) {
+    /**
+     * The supplier booked at a price beyond what it quoted. A person decides.
+     *
+     * Both figures are the supplier's own, in the Supplier Currency, and the currency is named
+     * because the first thing anyone reading this asks is whether the two are even the same
+     * unit — the misfire that produced CG-EK8YNF said only "quoted 375.07, booked 20014".
+     */
+    flagPriceMoved(reference: string, quoted: number, booked: number, currency: string, actor: LifecycleActor) {
         return this.needsReview(reference, 'SUPPLIER_BOOKING', actor,
             'supplier booked at a higher price than quoted',
-            { failureCode: 'PRICE_CHANGED_AFTER_BOOKING', failureMessage: `quoted ${quoted}, booked ${booked}` });
+            { failureCode: 'PRICE_CHANGED_AFTER_BOOKING', failureMessage: `quoted ${quoted} ${currency}, booked ${booked} ${currency}` });
     }
 
     // ── Cancellation, recorded alongside the existing flow ──────────────────
