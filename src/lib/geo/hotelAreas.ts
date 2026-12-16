@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { gunzipSync } from 'node:zlib';
 import type { AutocompleteResult } from '@/services/destinations.service';
 
@@ -20,9 +21,24 @@ type Area = {
 type Rings = [number, number][][][];
 type Db = { prepare(sql: string): { all(...args: (string | number)[]): unknown[]; get(id: string): unknown } };
 let database: Db;
+
+/**
+ * Loaded through `createRequire` rather than `require`, which is not a style choice.
+ *
+ * tsup/esbuild rewrites the specifier of every `require()` it recognises, stripping the
+ * `node:` prefix. For every other builtin the bare name is an alias and nothing breaks, but
+ * there is no bare `sqlite` — so the bundle shipped `require("sqlite")` and every hotel
+ * destination lookup answered 500 with MODULE_NOT_FOUND. It is not a missing dependency and
+ * not a Node version: `require('node:sqlite')` works inside the running container.
+ *
+ * `--external node:sqlite` does not help; esbuild strips the prefix either way. Going
+ * through `createRequire` is what keeps the specifier out of its reach, and the build
+ * asserts the prefix survived (see `build` in package.json).
+ *
+ * node:sqlite ships with the production Node 24 image.
+ */
 function db(): Db {
-    // node:sqlite ships with the production Node 24 image.
-    const { DatabaseSync } = require('node:sqlite');
+    const { DatabaseSync } = createRequire(__filename)('node:sqlite');
     return (database ??= new DatabaseSync(path.resolve('data/hotel-areas.sqlite'), { readOnly: true }));
 }
 const fields = 'a.id,a.country,a.rung,a.kind,a.title,a.parent,a.west,a.south,a.east,a.north,a.lng,a.lat';
