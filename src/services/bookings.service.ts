@@ -7,6 +7,7 @@ import { canonicalBrandName, fromNoReply } from '@/lib/brand';
 import { escapeHtml } from '@/lib/html';
 import { sendTransactionalEmail } from '@/lib/email/send';
 import { mailConfigured, sendMail } from '@/lib/email/mailer';
+import { bookedHotelPhoto } from '@/lib/receipts/bookingPhotos';
 import { buildHotelConfirmationHtml } from '@/lib/email/templates';
 import { policyEmailText } from '@/lib/email/policyText';
 
@@ -294,11 +295,12 @@ export class BookingsService {
             allowDuplicate: true,
             receipt:   { bookingId: booking.id, type: 'hotel' },
             html: buildHotelConfirmationHtml({
+                brand:           booking.source_brand,
                 bookingRef:      booking.booking_id ?? booking.id,
                 bookingDbId:     booking.id,
                 guestName:       `${booking.holder_first_name ?? ''} ${booking.holder_last_name ?? ''}`.trim(),
                 propertyName:    booking.property_name ?? '',
-                propertyImage:   booking.property_image,
+                propertyImage:   await bookedHotelPhoto(booking.property_image, meta.hotelCode ?? booking.hotel_id),
                 locale:            booking.locale,
                 propertyAddress:   property.address,
                 propertyPhone:     property.phone,

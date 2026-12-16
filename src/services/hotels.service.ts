@@ -36,6 +36,8 @@ import { sendTransactionalEmail } from '@/lib/email/send';
 import { buildHotelConfirmationHtml, buildHotelCancellationHtml } from '@/lib/email/templates';
 import { parseTgxOptionToken } from '@/lib/hotels/providers/travelgatex.provider';
 import { propertyContact } from '@/lib/hotels/propertyContact';
+import { hotelPhotoUrl } from '@/lib/receipts/artwork';
+import { bookedHotelPhoto } from '@/lib/receipts/bookingPhotos';
 import { capturePropertySnapshot } from '@/lib/hotels/propertySnapshot';
 import { deskDetailsFor } from '@/lib/hotels/deskDetails';
 import { policyEmailText } from '@/lib/email/policyText';
@@ -1235,6 +1237,7 @@ export class HotelsService {
 
         // Save booking to DB (non-fatal â provider already confirmed)
         const providerConfirmed = true;
+        const savedPhoto = hotelPhotoUrl(params.propertyImage);
         let bookingRow: { id: string } | null = null;
         try {
             bookingRow = await prisma.bookings.create({
@@ -1244,7 +1247,7 @@ export class HotelsService {
                     locale:            normaliseLocale(params.locale),
                     user_id:           params.userId,
                     property_name:     params.propertyName || '',
-                    property_image:    params.propertyImage ?? null,
+                    property_image:    savedPhoto,
                     room_name:         params.roomName || '',
                     check_in:          new Date(params.checkIn),
                     check_out:         new Date(params.checkOut),
@@ -1324,7 +1327,13 @@ export class HotelsService {
         // catalogue is shared and mutable and three different jobs write different columns
         // of it; this is the booking's own copy. Best-effort: the money has moved and the
         // booking is recorded, so a supplier that will not answer costs a phone number.
-        const snapshot = await capturePropertySnapshot(hotelCode);
+        const [snapshot, propertyImage] = await Promise.all([
+            capturePropertySnapshot(hotelCode), bookedHotelPhoto(savedPhoto, hotelCode),
+        ]);
+        if (!savedPhoto && propertyImage && bookingRow) {
+            await prisma.bookings.update({ where: { id: bookingRow.id }, data: { property_image: propertyImage } })
+                .catch((err: Error) => console.error('[confirm] could not store property photo:', err.message));
+        }
         if (snapshot) {
             await prisma.hotel_bookings
                 .update({ where: { booking_reference: bookingId }, data: { property_snapshot: snapshot as never } })
@@ -1357,7 +1366,7 @@ export class HotelsService {
                 bookingDbId:     bookingRow?.id ?? null,
                 guestName:       `${params.holder.firstName} ${params.holder.lastName}`.trim(),
                 propertyName:    params.propertyName || '',
-                propertyImage:   params.propertyImage ?? null,
+                propertyImage,
                 locale:            normaliseLocale(params.locale),
                 propertyAddress:   property.address,
                 propertyPhone:     property.phone,
@@ -1639,6 +1648,7 @@ export class HotelsService {
             emailType: outcome === 'no_refund' ? 'cancellation' : 'refund',
             receipt:   { bookingId: booking.id, type: 'hotel' },
             html: buildHotelCancellationHtml({
+                brand: booking.source_brand,
                 bookingRef,
                 bookingDbId:       booking.id,
                 guestName:         `${booking.holder_first_name ?? ''} ${booking.holder_last_name ?? ''}`.trim(),

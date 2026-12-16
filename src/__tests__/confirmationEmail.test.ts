@@ -158,6 +158,13 @@ describe('sendTransactionalEmail', () => {
 });
 
 describe('buildHotelConfirmationHtml', () => {
+    it('uses the issuing brand and the booked property photo in customer mail', () => {
+        const html = buildHotelConfirmationHtml({ ...HOTEL, brand: 'AirangGo', propertyImage: 'https://cdn.worldota.net/t/{size}/naru.jpg' });
+        expect(html).toContain('src="https://airanggo.com/images/brand/airanggo-wordmark-light.png"');
+        expect(html).toContain('src="https://cdn.worldota.net/t/640x400/naru.jpg"');
+        expect(html).not.toContain('data:image/');
+    });
+
     it('states the reference, the stay and what was charged', () => {
         const html = buildHotelConfirmationHtml(HOTEL);
 
@@ -207,6 +214,15 @@ describe('buildHotelConfirmationHtml', () => {
 });
 
 describe('buildFlightConfirmationHtml', () => {
+    it('shows a segment for each booked flight including its recorded carrier', () => {
+        const html = buildFlightConfirmationHtml({ ...FLIGHT, segments: [
+            ...FLIGHT.segments, { airline: '7C', flightNumber: '2105', origin: 'ICN', destination: 'MNL', departure: null },
+        ] });
+        expect(html).toContain('/PR.png');
+        expect(html).toContain('/7C.png');
+        expect(html).toContain('ICN → MNL');
+    });
+
     it('says the ticket is issued when it is', () => {
         const html = buildFlightConfirmationHtml({ ...FLIGHT, ticketNumbers: ['0791234567890'] });
 

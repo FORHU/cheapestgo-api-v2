@@ -26,7 +26,7 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
     const booking = await prisma.flight_bookings.findUnique({
         where:   { id: bookingId },
         include: {
-            flight_segments: { orderBy: { departure: 'asc' } },
+            flight_segments: { orderBy: [{ itinerary_index: 'asc' }, { segment_index: 'asc' }, { departure: 'asc' }] },
             passengers:      true,
         },
     }).catch(() => null);
@@ -62,6 +62,7 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
         emailType: awaitingTicket ? 'awaiting_ticket' : 'ticketed',
         receipt: { bookingId, type: 'flight' },
         html: buildFlightConfirmationHtml({
+            brand:         booking.source_brand,
             bookingId,
             pnr:           booking.pnr,
             passengerName: `${lead?.first_name ?? ''} ${lead?.last_name ?? ''}`.trim(),
@@ -72,6 +73,7 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
                 origin:       s.origin ?? '',
                 destination:  s.destination ?? '',
                 departure:    s.departure,
+                arrival:      s.arrival,
             })),
             // The charged figure, not zero and not the pre-markup supplier price: this is the
             // number the traveller will compare against their card statement.

@@ -1,6 +1,7 @@
 import { renderToBuffer } from '@react-pdf/renderer';
 import { InvoicePdfDocument, type InvoicePdfProps, type PaymentState } from '@/components/InvoicePdfDocument';
-import { canonicalBrandName } from '@/lib/brand';
+import { receiptBrand, airlineLogoUrl } from '@/lib/receipts/artwork';
+import { bookedHotelPhoto, pdfImage } from '@/lib/receipts/bookingPhotos';
 import { documentText } from '@/lib/i18n/t';
 import { prisma } from '@/lib/prisma';
 
@@ -93,7 +94,7 @@ function calculateNights(checkIn: Date, checkOut: Date): number {
 async function renderPdf(props: InvoicePdfProps): Promise<BookingInvoicePdf> {
     const buffer = await renderToBuffer(InvoicePdfDocument(props));
     const invoiceNumber = props.invoiceNumber;
-    const brand = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
+    const brand = receiptBrand(props.brand);
     return { buffer, filename: `${brand}-Receipt-${invoiceNumber}.pdf` };
 }
 
@@ -113,7 +114,10 @@ export async function createBookingInvoicePdf(
         const issuedDate = booking.created_at ? formatDate(booking.created_at, locale) : 'Not recorded';
         const markup   = Number((booking.provider_metadata as { markupAmount?: number } | null)?.markupAmount ?? 0);
         const discount = Number(booking.discount_amount ?? 0);
+        const hotelCode = (booking.provider_metadata as { hotelCode?: string } | null)?.hotelCode ?? booking.hotel_id;
+        const photo = await pdfImage(await bookedHotelPhoto(booking.property_image, hotelCode));
         return renderPdf({
+            brand: booking.source_brand,
             invoiceNumber,
             issuedDate,
             billedTo: {
@@ -122,9 +126,10 @@ export async function createBookingInvoicePdf(
             },
             isHotel: true,
             hotelDetails: {
+                photo,
                 propertyName: booking.property_name || '',
                 roomName: booking.room_name || '',
-                dates: `${booking.check_in ? formatDate(booking.check_in) : ''} → ${booking.check_out ? formatDate(booking.check_out) : ''}`,
+                dates: `${booking.check_in ? formatDate(booking.check_in, locale) : ''} – ${booking.check_out ? formatDate(booking.check_out, locale) : ''}`,
                 nights: booking.check_in && booking.check_out
                     ? calculateNights(new Date(booking.check_in), new Date(booking.check_out))
                     : 0,
@@ -146,7 +151,7 @@ export async function createBookingInvoicePdf(
     const booking = await prisma.flight_bookings.findUnique({
         where: { id },
         include: {
-            flight_segments: true,
+            flight_segments: { orderBy: [{ itinerary_index: 'asc' }, { segment_index: 'asc' }, { departure: 'asc' }] },
             passengers: true,
             booking_sessions: { select: { contact: true } },
         },
@@ -158,7 +163,11 @@ export async function createBookingInvoicePdf(
     const invoiceNumber = `INV-${booking.id.slice(0, 8).toUpperCase()}`;
     const locale = booking.locale;
     const issuedDate = formatDate(booking.created_at, locale);
+    const carriers = booking.flight_segments.map(s => airlineLogoUrl(s.airline, s.flight_number));
+    const uniqueLogos = [...new Set(carriers.filter((url): url is string => url !== null))];
+    const logos = new Map(await Promise.all(uniqueLogos.map(async url => [url, await pdfImage(url)] as const)));
     return renderPdf({
+        brand: booking.source_brand,
         invoiceNumber,
         issuedDate,
         paymentState: paymentStateFor(booking.status),
@@ -174,10 +183,13 @@ export async function createBookingInvoicePdf(
         isHotel: false,
         hotelDetails: null,
         flightDetails: {
-            segments: booking.flight_segments.map((segment) => ({
+            segments: booking.flight_segments.map((segment, i) => ({
+                logo: logos.get(carriers[i] ?? ''),
                 airline: `${segment.airline || ''} ${segment.flight_number || ''}`.trim(),
                 route: `${segment.origin || ''} → ${segment.destination || ''}`,
-                date: segment.departure ? formatDate(segment.departure) : '',
+                date: segment.departure ? new Intl.DateTimeFormat(intlTag(locale), {
+                    dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
+                }).format(segment.departure) : '',
             })),
             passengers: booking.passengers.map((passenger) => ({
                 name: `${passenger.first_name || ''} ${passenger.last_name || ''}`.trim(),
