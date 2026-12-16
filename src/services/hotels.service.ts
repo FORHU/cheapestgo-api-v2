@@ -1151,29 +1151,34 @@ export class HotelsService {
 
         // Price change guard (>5%)
         //
-        // Only when both sides are the same currency, or it compares nothing. `quotedPrice` is
-        // the browser's placeholder total in the Charge Currency; `tgxPrice` is the supplier's
-        // own figure in the Supplier Currency, and those are routinely different (ADR-0021).
-        // On 2026-12-03 a ₱20,014 room booked against a $375.07 quote cleared the 5% threshold
-        // on the unit mismatch alone — the supplier price had not moved — and stranded a
-        // confirmed reservation at NEEDS_REVIEW with $313.19 left uncaptured. app-v2's
-        // `checkoutExpectedTotal` already declines the same comparison for the same reason;
-        // this is that rule on the server, where it binds.
+        // The supplier's prebook price against the supplier's book price, both in the Supplier
+        // Currency. `hotel_prebook_quotes` holds what it quoted when the option was held, and
+        // that is the only figure a later supplier figure means anything against.
         //
-        // ponytail: the honest check is prebook supplier price vs book supplier price, both in
-        // the Supplier Currency, which needs the prebook figure carried through to confirm.
-        const supplierCurrency = (booking.price?.currency ?? '').toUpperCase();
-        const chargeCurrency   = (pi.currency ?? '').toUpperCase();
-        const comparable       = supplierCurrency !== '' && supplierCurrency === chargeCurrency;
-        if (comparable && params.quotedPrice && params.quotedPrice > 0 && tgxPrice > 0) {
-            if (tgxPrice > params.quotedPrice * 1.05) {
-                console.warn(`[confirm] Price increased beyond threshold: quoted=${params.quotedPrice} booked=${tgxPrice}`);
-                // The supplier has already booked, so this is not a clean "no": it needs a person.
-                if (paidReference && claimed) {
-                    await this.lifecycle.flagPriceMoved(paidReference, params.quotedPrice, tgxPrice, actor);
-                }
-                return { success: false, errorCode: 'price_changed', oldPrice: params.quotedPrice, newPrice: tgxPrice };
+        // It used to compare `quotedPrice` — the browser's placeholder total, in the Charge
+        // Currency — with the supplier's own figure. Those are routinely different units
+        // (ADR-0021), so on 2026-12-03 a ₱20,014 room booked against a $375.07 quote cleared
+        // the 5% threshold on the mismatch alone: the supplier had not moved its price. That
+        // stranded a confirmed reservation at NEEDS_REVIEW with $313.19 uncaptured for six days
+        // (CG-EK8YNF). Skipping the comparison whenever the currencies differed stopped the
+        // misfire, but left the guard switched off for every cross-currency booking — which is
+        // the whole of AirangGo, charging KRW against suppliers that quote in USD. Comparing
+        // like with like is what makes it safe to run everywhere, which is where it belongs.
+        const prebookQuote   = await this.repo.findPrebookQuote(params.prebookId);
+        const bookedCurrency = (booking.price?.currency ?? '').toUpperCase();
+        const quotedCurrency = (prebookQuote?.currency ?? '').toUpperCase();
+        const quotedGross    = prebookQuote?.gross ?? 0;
+        // No prebook row, or the supplier answered in a currency it did not quote in. Guessing
+        // either waves through a real price move or refuses a good booking, and the hotel sweep
+        // is already watching for the reservation this would have parked.
+        const comparable     = quotedCurrency !== '' && quotedCurrency === bookedCurrency;
+        if (comparable && quotedGross > 0 && tgxPrice > 0 && tgxPrice > quotedGross * 1.05) {
+            console.warn(`[confirm] Price increased beyond threshold: quoted=${quotedGross} booked=${tgxPrice} ${bookedCurrency}`);
+            // The supplier has already booked, so this is not a clean "no": it needs a person.
+            if (paidReference && claimed) {
+                await this.lifecycle.flagPriceMoved(paidReference, quotedGross, tgxPrice, bookedCurrency, actor);
             }
+            return { success: false, errorCode: 'price_changed', oldPrice: quotedGross, newPrice: tgxPrice };
         }
 
         // Prefer actual Stripe PI amount over TGX supplier price
