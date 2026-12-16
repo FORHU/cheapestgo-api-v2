@@ -33,6 +33,6 @@ export const adminOperations = {
     settings: read(operations.settings),
     communication: read((req) => {
         const { template, locale } = preview.parse(req.query);
-        return operations.communication(template, locale);
+        return operations.communication(template, locale, readBrand(req.query.brand));
     }),
 };

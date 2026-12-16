@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { receiptLogo, airlineLogoUrl } from '@/lib/receipts/artwork';
 import { config } from '@/config';
 import { type StaffBrand } from '@/lib/admin/staffBrand';
 import { AppError } from '@/middleware/error.middleware';
@@ -97,11 +100,16 @@ export async function settings() {
 }
 
 export const emailTemplates = ['hotel-confirmation', 'hotel-cancellation', 'flight-confirmation'] as const;
-export function communication(template: (typeof emailTemplates)[number], locale: string) {
+export async function communication(template: (typeof emailTemplates)[number], locale: string, scope: StaffBrand = 'All') {
+    const logo = receiptLogo(scope === 'All' ? undefined : scope);
+    const samplePhoto = 'https://example.invalid/preview-hotel.jpg';
     const stay = {
         bookingRef: 'PREVIEW',
         guestName: 'Sample guest',
+        brand: logo.brand,
         propertyName: 'Sample hotel',
+        propertyImage: samplePhoto,
+        propertyAddress: 'Seoul, South Korea',
         roomName: 'Twin',
         checkIn: '2030-06-04',
         checkOut: '2030-06-06',
@@ -120,14 +128,24 @@ export function communication(template: (typeof emailTemplates)[number], locale:
             break;
         case 'flight-confirmation':
             html = buildFlightConfirmationHtml({
+                brand: logo.brand,
                 bookingId: 'PREVIEW',
                 pnr: 'SAMPLE',
                 passengerName: 'Sample passenger',
-                segments: [{ airline: 'Sample airline', origin: 'SIN', destination: 'ICN' }],
+                segments: [{ airline: 'Philippine Airlines', flightNumber: 'PR 468', origin: 'MNL', destination: 'ICN', departure: '2030-06-04T05:10:00Z', arrival: '2030-06-04T09:25:00Z' }],
                 totalPrice: 240,
                 currency: 'USD',
             });
             break;
+    }
+    // Staff previews run in an iframe that allows only inline images. Only fixture
+    // files are substituted here. Customer emails retain their hosted image URLs.
+    const assets = [{ url: logo.url, path: logo.file, mime: 'image/png' }];
+    if (template === 'hotel-confirmation') assets.push({ url: samplePhoto, path: join(process.cwd(), 'data/receipts/preview-hotel.jpg'), mime: 'image/jpeg' });
+    if (template === 'flight-confirmation') assets.push({ url: airlineLogoUrl('PR')!, path: join(process.cwd(), 'data/receipts/preview-pr.png'), mime: 'image/png' });
+    for (const asset of assets) {
+        const bytes = await readFile(asset.path);
+        html = html.replace(`src="${asset.url}"`, `src="data:${asset.mime};base64,${bytes.toString('base64')}"`);
     }
     return { transport: mailTransport(), configured: mailConfigured(), html };
 }
