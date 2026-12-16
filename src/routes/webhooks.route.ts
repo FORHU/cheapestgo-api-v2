@@ -1,3 +1,4 @@
+import { databaseUnavailable } from '@/lib/databaseUnavailable';
 import { webhookDelivery } from '@/lib/monitoring/schedule';
 import { workflowStep } from '@/lib/observability/workflow';
 import { emitEvent } from '@/lib/observability/events';
@@ -282,10 +283,16 @@ router.post(
             });
         } catch (err: any) {
             if (err?.code === 'P2002') {
-                const prior = await prisma.stripe_processed_events.findUnique({
-                    where:  { event_id: event.id },
-                    select: { completed_at: true },
-                }).catch(() => null);
+                let prior;
+                try {
+                    prior = await prisma.stripe_processed_events.findUnique({
+                        where: { event_id: event.id },
+                        select: { completed_at: true },
+                    });
+                } catch {
+                    // Without this state a replay could repeat completed payment work.
+                    return res.status(503).json({ error: 'Payment event history is unavailable', code: 'DATABASE_UNAVAILABLE' });
+                }
 
                 if (prior?.completed_at) {
                     logger.info('[webhooks/stripe] Duplicate event, already completed — skipping', { id: event.id });
@@ -300,6 +307,9 @@ router.post(
                     data:  { delivery_count: { increment: 1 }, last_received_at: new Date() },
                 }).catch(() => undefined);
             } else {
+                if (databaseUnavailable(err)) {
+                    return res.status(503).json({ error: 'Payment storage is temporarily unavailable', code: 'DATABASE_UNAVAILABLE' });
+                }
                 // A dedup failure must not cost the event: handling it twice is recoverable,
                 // dropping it is not.
                 logger.warn('[webhooks/stripe] Could not claim event', { id: event.id, message: err?.message });
@@ -311,9 +321,10 @@ router.post(
             await prisma.stripe_processed_events.updateMany({
                 where: { event_id: event.id },
                 data:  { completed_at: new Date() },
-            }).catch((err: any) =>
-                logger.warn('[webhooks/stripe] Could not mark event complete', { id: event.id, message: err?.message }),
-            );
+            }).catch((err: any) => {
+                if (databaseUnavailable(err)) throw err;
+                logger.warn('[webhooks/stripe] Could not mark event complete', { id: event.id, message: err?.message });
+            });
         };
 
         try {
@@ -351,8 +362,7 @@ router.post(
                             if (out.handled) workflowStep('confirmation', out.outcome === 'confirmed' ? 'succeeded' : out.outcome);
                                 logger.info('[webhooks/stripe] Flight payment authorised', { paymentIntentId: pi.id, ...out });
                         } catch (err: any) {
-                            // Not rethrown, as for hotels: the lifecycle and the browser both still
-                            // stand, and a retry of this event would only repeat the same attempt.
+                            if (databaseUnavailable(err)) throw err;
                             workflowStep('confirmation', 'failed');
                             logger.error('[webhooks/stripe] Could not complete flight booking from payment', {
                                 paymentIntentId: pi.id, message: err?.message,
@@ -372,7 +382,7 @@ router.post(
                                 paymentIntentId: pi.id, reference: booking?.reference, status: booking?.status,
                             });
                         } catch (err: any) {
-                            // Not rethrown: the customer's page and the sweep both check Stripe again.
+                            if (databaseUnavailable(err)) throw err;
                             workflowStep('confirmation', 'failed');
                             logger.error('[webhooks/stripe] Could not record golf authorisation', {
                                 paymentIntentId: pi.id, message: err?.message,
@@ -386,8 +396,7 @@ router.post(
                         const out = await new HotelsService().completeFromPayment(pi.id);
                         logger.info('[webhooks/stripe] Hotel payment authorised', { paymentIntentId: pi.id, ...out });
                     } catch (err: any) {
-                        // Not rethrown: the lifecycle and the browser both still stand, and a retry
-                        // of this event would only repeat the same attempt.
+                        if (databaseUnavailable(err)) throw err;
                         workflowStep('confirmation', 'failed');
                         logger.error('[webhooks/stripe] Could not complete hotel booking from payment', {
                             paymentIntentId: pi.id, message: err?.message,
@@ -460,6 +469,9 @@ router.post(
             return res.json({ received: true });
         } catch (err: any) {
             logger.error('[webhooks/stripe] Handler error', { err });
+            if (databaseUnavailable(err)) {
+                return res.status(503).json({ error: 'Payment storage is temporarily unavailable', code: 'DATABASE_UNAVAILABLE' });
+            }
             return res.status(500).json({ error: 'Internal handler error' });
         }
     }

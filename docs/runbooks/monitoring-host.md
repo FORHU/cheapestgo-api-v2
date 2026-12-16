@@ -1,5 +1,7 @@
 # Where the monitoring stack runs
 
+**December 14 decision.** The team retained the central collection stack for isolated testing. Production uses the database evaluator and the off-host uptime probe. The capacity measurements and alternatives below record the earlier assessment. [Alert operations](./alerts-and-incidents.md) · [Decision in #217](https://github.com/FORHU/cheapestgo-api-v2/issues/217)
+
 A decision record for the observability work, and the measurement behind it.
 The short version: **the production box cannot host the full stack, and the
 honest peak number has not been measured yet.**
