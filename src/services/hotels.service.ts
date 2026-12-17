@@ -15,7 +15,7 @@ import { toAppError } from '@/services/hotelProviderErrors';
 import { HotelBookingLifecycleService } from '@/services/hotelBookingLifecycle.service';
 import { projectLegacyStatus, type LifecycleActor } from '@/lib/hotels/lifecycle/stateMachine';
 import { computePriceChange } from '@/lib/hotels/priceChange';
-import { attachStayTotals } from '@/lib/hotels/stayTotal';
+import { attachStayTotals, hotelDisplayPrices } from '@/lib/hotels/stayTotal';
 import { buildCancelPreview } from '@/lib/policies/cancelPreview';
 import type { LifecycleGuest } from '@/repositories/hotelBookingLifecycle.repository';
 import { groupByRoomName } from '@/lib/hotels/property';
@@ -26,10 +26,10 @@ import { orderRoomPhotosByDistinctiveness } from '@/lib/hotels/roomMatch';
 import { stripe } from '@/lib/stripe';
 import { AppError } from '@/middleware/error.middleware';
 import { prisma } from '@/lib/prisma';
-import { toStripeAmount, fromStripeAmount, hotelServiceFee, PREBOOK_QUOTE_TTL_MS } from '@/lib/pricing';
+import { toStripeAmount, fromStripeAmount, hotelServiceFee, estimatedHotelMarginPhp, HOTEL_MIN_MARGIN_PHP, PREBOOK_QUOTE_TTL_MS } from '@/lib/pricing';
 import { resolveHotelChargeBase } from '@/lib/payments/chargeBase';
 import { nightsBetween } from '@/lib/hotels/nights';
-import { makeStrictConverter } from '@/lib/payments/convertStrict';
+import { makeStrictConverter, ExchangeRateError } from '@/lib/payments/convertStrict';
 import { capAtDisplayedTotal } from '@/lib/payments/chargeBase';
 import { snapshotFromPolicy } from '@/lib/policies/snapshotFromPolicy';
 import { sendTransactionalEmail } from '@/lib/email/send';
@@ -358,7 +358,7 @@ export class HotelsService {
         districtName?: string;
         canonicalCity?: string;
     }) {
-        const results = await this.provider.searchHotels({
+        const [results, retail] = await Promise.all([this.provider.searchHotels({
             cityName:    params.destination,
             checkin:     params.checkIn,
             checkout:    params.checkOut,
@@ -379,7 +379,7 @@ export class HotelsService {
             rung:        params.rung as any,
             areaRung:    params.areaRung as any,
             placeId: params.placeId, areaName: params.districtName || params.destination, parentCity: params.canonicalCity,
-        });
+        }), hotelDisplayPrices(params.currency)]);
         await this.repo.recordSearchDemand(
             params.destination.toLowerCase().replace(/\s+/g, '-'),
             params.countryCode ?? 'XX',
@@ -389,8 +389,8 @@ export class HotelsService {
         const nights = nightsBetween(params.checkIn, params.checkOut);
         return {
             ...results,
-            data: attachStayTotals(results.data ?? [], nights),
-            ...(results.allMappable ? { allMappable: attachStayTotals(results.allMappable, nights) } : {}),
+            data: attachStayTotals(results.data ?? [], nights, retail),
+            ...(results.allMappable ? { allMappable: attachStayTotals(results.allMappable, nights, retail) } : {}),
         };
     }
 
@@ -500,11 +500,11 @@ export class HotelsService {
 
     // ââ Property detail âââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
-    async getProperty(hotelId: string, stay: { checkIn: string; checkOut: string; adults?: number; children?: number }) {
+    async getProperty(hotelId: string, stay: { checkIn: string; checkOut: string; currency?: string; adults?: number; children?: number }) {
         const provider = this.provider;
         const providerOwnsContent = provider.capabilities.providesContent;
 
-        const [dbContent, reviews, reviewItems, rawTypesOrNull] = await Promise.all([
+        const [dbContent, reviews, reviewItems, rawTypesOrNull, retail] = await Promise.all([
             providerOwnsContent ? Promise.resolve(null) : this.repo.findHotelContent(hotelId),
             this.repo.findHotelReviews(hotelId),
             this.repo.findHotelReviewItems(hotelId, 20),
@@ -518,6 +518,7 @@ export class HotelsService {
                 // ask a question the search had not — see `getRates`.
                 currency:    'USD',
             }).catch(() => null),
+            hotelDisplayPrices(stay.currency),
         ]);
 
         const providerContent = providerOwnsContent ? await provider.getHotelDetails(hotelId) : null;
@@ -576,10 +577,11 @@ export class HotelsService {
             ...room,
             // The price of the whole stay, beside the per-night figure the cards print, so
             // nothing has to multiply a rounded nightly rate back up to learn what is billed.
+            retail: retail(room.price, room.currency, nights),
             stayTotal: room.price,
             nights,
             price: room.price / nights,
-            rates: room.rates.map((rate) => ({ ...rate, stayTotal: rate.price, price: rate.price / nights })),
+            rates: room.rates.map((rate) => ({ ...rate, retail: retail(rate.price, rate.currency, nights), stayTotal: rate.price, price: rate.price / nights })),
         }));
 
         const etg = providerContent ? null : await withTimeout(ensureEtgContent(hotelId, content), 8_000);
@@ -647,6 +649,7 @@ export class HotelsService {
         children?: number;
         /** The stay total the traveller was shown, in `currency`. Compared to what it is now. */
         expectedTotal?: number;
+        expectedChargedTotal?: number;
     }) {
         const adults   = params.adults   ?? 2;
         const children = params.children ?? 0;
@@ -692,8 +695,7 @@ export class HotelsService {
         try {
             // Rates are needed to convert the room, and — because the fee's flat part is
             // quoted in USD — whenever the display currency is not USD at all.
-            const needsRates = quotedCurrency !== displayCurrency || displayCurrency !== 'USD';
-            const convert = makeStrictConverter(needsRates ? await new ExchangeRatesService().getLiveRates() : null);
+            const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
             const to = (n: number) => Math.round(convert(n, quotedCurrency, displayCurrency) * 100) / 100;
             const total = to(quotedTotal);
             const fee   = hotelServiceFee(total, displayCurrency, convert);
@@ -716,8 +718,9 @@ export class HotelsService {
         // kind of number. Without a converted figure and a different currency there is nothing
         // honest to compare against, and the answer is absent rather than a guess.
         const priceChange = computePriceChange({
-            expected: params.expectedTotal,
-            current:  display ? Number(display.total) : (quotedCurrency === displayCurrency ? quotedTotal : Number.NaN),
+            expected: params.expectedChargedTotal ?? params.expectedTotal,
+            current: params.expectedChargedTotal != null ? Number(display?.chargedTotal)
+                : display ? Number(display.total) : (quotedCurrency === displayCurrency ? quotedTotal : Number.NaN),
             currency: displayCurrency,
         });
 
@@ -833,16 +836,14 @@ export class HotelsService {
         // prebook instead, converting it here (ADR-0021).
         const quote = await this.repo.findPrebookQuote(params.prebookId);
 
-        // Rates are only needed when the quote is in another currency; fetching them
-        // unconditionally would make a same-currency booking fail on an FX outage.
-        const needsFx = !!quote && String(quote.currency).toUpperCase() !== params.currency.toUpperCase();
-        const rates   = needsFx ? await new ExchangeRatesService().getLiveRates() : null;
+        // Even a USD room needs PHP rates to value the margin target.
+        const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
 
         const resolved = resolveHotelChargeBase(
             quote,
             params.amount,
             params.currency,
-            makeStrictConverter(rates),
+            convert,
         );
 
         if (!resolved.ok) {
@@ -867,15 +868,14 @@ export class HotelsService {
         // lower rate, and the gap it spent is now an earmarked provision against
         // TravelgateX's incoming connection fee (ADR-0036).
         //
-        // Through hotelServiceFee, which is also what prebook's display block uses — the fee
-        // shown and the fee charged are one function of one base. The flat $0.40 of
-        // ADR-0036 is charged; this used to pass zero.
-        const fee = hotelServiceFee(
-            resolved.base,
-            params.currency,
-            // The flat part is quoted in USD, so it needs rates even when the room did not.
-            makeStrictConverter(params.currency.toUpperCase() === 'USD' ? null : (rates ?? await new ExchangeRatesService().getLiveRates())),
-        );
+        const supplierBase = resolved.base + resolved.absorbed;
+        let fee;
+        try {
+            fee = hotelServiceFee(supplierBase, params.currency, convert);
+        } catch (err) {
+            if (!(err instanceof ExchangeRateError)) throw err;
+            throw new AppError(503, 'Exchange rates are unavailable. Please refresh your quote.', 'FX_UNAVAILABLE');
+        }
 
         // The customer is never billed above the total they were shown, fee included.
         const shown = capAtDisplayedTotal(fee.chargedTotal, params.displayedTotal, params.currency);
@@ -894,6 +894,14 @@ export class HotelsService {
             markupRate:    fee.markupRate,
             capped:        fee.capped,
         };
+        const estimatedMarginPhp = estimatedHotelMarginPhp(supplierBase, pricing.chargedPrice, params.currency, convert);
+        if (estimatedMarginPhp < HOTEL_MIN_MARGIN_PHP) {
+            if (shown.total < fee.chargedTotal && !fee.capped) {
+                throw new AppError(409, 'Please review the updated hotel total.', 'PRICE_CHANGED',
+                    { serverPrice: fee.chargedTotal, currency: params.currency });
+            }
+            console.warn('[hotel-pricing] Estimated margin below target', { estimatedMarginPhp, currency: params.currency, capped: fee.capped });
+        }
         const stripeAmount = toStripeAmount(pricing.chargedPrice, params.currency);
 
         console.log(`[create-payment] Hotel pricing: original=${pricing.originalPrice} ${params.currency}, charged=${pricing.chargedPrice}, markup=${(pricing.markupRate * 100).toFixed(1)}%${pricing.capped ? ' (CAPPED)' : ''}${params.bundleFlightId ? ' (bundled with a flight — no longer discounted)' : ''}`);
@@ -959,7 +967,7 @@ export class HotelsService {
             roomName:        params.roomName ?? null,
             checkIn:         params.checkIn ?? null,
             checkOut:        params.checkOut ?? null,
-            draft:           this.lifecycleDraft(params),
+            draft:           { ...this.lifecycleDraft(params), estimatedMarginPhp },
         });
         if (attempt && params.holder) {
             await this.lifecycle.saveInputs(

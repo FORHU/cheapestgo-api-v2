@@ -335,6 +335,10 @@ jobs:
           # meant the dev container silently defaulted to `travelgatex` — the live one. Set it to
           # `mock` to make this host a test bed: a supplier that always answers, and that can be
           # told to fail on command. See ADR-0002's amendment.
+          HOTEL_MARKUP_PERCENTAGE: ${{ secrets.HOTEL_MARKUP_PERCENTAGE || vars.HOTEL_MARKUP_PERCENTAGE }}
+          HOTEL_MARKUP_FLAT_USD: ${{ secrets.HOTEL_MARKUP_FLAT_USD || vars.HOTEL_MARKUP_FLAT_USD }}
+          HOTEL_MARKUP_CAP: ${{ secrets.HOTEL_MARKUP_CAP || vars.HOTEL_MARKUP_CAP }}
+          HOTEL_MIN_MARGIN_PHP: ${{ secrets.HOTEL_MIN_MARGIN_PHP || vars.HOTEL_MIN_MARGIN_PHP }}
           HOTEL_PROVIDER: ${{ secrets.HOTEL_PROVIDER || vars.HOTEL_PROVIDER }}
           # Required alongside HOTEL_PROVIDER=mock, because `NODE_ENV=production` is written into
           # this container (below) and config.ts refuses a mock supplier in production without it.
@@ -459,6 +463,10 @@ jobs:
           add ALLOW_MOCK_HOTEL_PROVIDER        "${ALLOW_MOCK_HOTEL_PROVIDER:-}"
           add HOTEL_BOOKING_ENABLED            "${HOTEL_BOOKING_ENABLED:-}"
           add FLIGHT_BOOKING_ENABLED           "${FLIGHT_BOOKING_ENABLED:-}"
+          add HOTEL_MARKUP_PERCENTAGE "${HOTEL_MARKUP_PERCENTAGE:-}"
+          add HOTEL_MARKUP_FLAT_USD "${HOTEL_MARKUP_FLAT_USD:-}"
+          add HOTEL_MARKUP_CAP "${HOTEL_MARKUP_CAP:-}"
+          add HOTEL_MIN_MARGIN_PHP "${HOTEL_MIN_MARGIN_PHP:-}"
           add HOTEL_PROVIDER                   "${HOTEL_PROVIDER:-}"
           add MOCK_HOTEL_CURRENCY              "${MOCK_HOTEL_CURRENCY:-}"
           add MOCK_HOTEL_SCENARIO              "${MOCK_HOTEL_SCENARIO:-}"

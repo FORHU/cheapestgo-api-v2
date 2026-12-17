@@ -1,3 +1,23 @@
+import { hotelServiceFee } from '@/lib/pricing';
+import { AppError } from '@/middleware/error.middleware';
+import { ExchangeRateError, makeStrictConverter } from '@/lib/payments/convertStrict';
+import { ExchangeRatesService } from '@/services/exchange-rates.service';
+
+export async function hotelDisplayPrices(chargeCurrency?: string) {
+    const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
+    return (stayTotal: number, supplierCurrency: string, nights: number) => {
+        const currency = (chargeCurrency || supplierCurrency).toUpperCase();
+        try {
+            const base = round2(convert(stayTotal, supplierCurrency, currency));
+            const { chargedTotal } = hotelServiceFee(base, currency, convert);
+            return { total: chargedTotal, nightly: chargedTotal / nights, currency };
+        } catch (err) {
+            if (!(err instanceof ExchangeRateError)) throw err;
+            throw new AppError(503, 'Exchange rates are unavailable. Please try again shortly.', 'FX_UNAVAILABLE');
+        }
+    };
+}
+
 /**
  * The whole-stay price of a listing, alongside the nightly rate it advertises.
  *
@@ -35,13 +55,21 @@ export function stayTotalOf(
     return derived;
 }
 
-export function attachStayTotals<T extends { price?: number; roomTypes?: Array<{ gross?: number }> }>(
+export function attachStayTotals<T extends { currency?: string; price?: number; roomTypes?: Array<{ gross?: number; price?: number; currency?: string }> }>(
     listings: readonly T[],
     nights: number,
-): Array<T & { stayTotal?: number; nights: number }> {
+    retail?: Awaited<ReturnType<typeof hotelDisplayPrices>>,
+) {
     const n = nights >= 1 ? nights : 1;
     return listings.map((l) => {
         const stayTotal = stayTotalOf(l, n);
-        return stayTotal === undefined ? { ...l, nights: n } : { ...l, stayTotal, nights: n };
+        if (stayTotal === undefined) return { ...l, nights: n };
+        if (!retail) return { ...l, nights: n, stayTotal };
+        const currency = l.currency || 'USD';
+        const roomTypes = l.roomTypes?.map(room => {
+            const base = room.gross ?? room.price;
+            return base && base > 0 ? { ...room, retail: retail(base, room.currency || currency, n) } : room;
+        });
+        return { ...l, nights: n, stayTotal, retail: retail(stayTotal, currency, n), ...(roomTypes ? { roomTypes } : {}) };
     });
 }

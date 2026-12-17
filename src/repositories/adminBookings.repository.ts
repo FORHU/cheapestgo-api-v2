@@ -60,11 +60,12 @@ const indexSql = Prisma.sql`
               ${supplierRef}, b.property_name, b.holder_email] AS aliases,
         jsonb_build_object('status', b.status, 'total_price', b.total_price, 'currency', b.currency,
             'property_name', b.property_name, 'room_name', b.room_name, 'check_in', b.check_in, 'check_out', b.check_out,
+            'estimatedMarginPhp', h.draft->'estimatedMarginPhp',
             'holder_first_name', b.holder_first_name, 'holder_last_name', b.holder_last_name) AS context
     FROM bookings b LEFT JOIN stay_links l ON l.sale = b.id LEFT JOIN hotel_bookings h ON h.id = l.attempt
     UNION ALL
     SELECT h.id, 'hotel_bookings', 'hotel', h.booking_reference, h.supplier_reference, h.user_id, h.created_at, NULL, h.id,
-        ARRAY[h.property_name], jsonb_build_object('status', h.status, 'currency', h.currency, 'property_name', h.property_name,
+        ARRAY[h.property_name], jsonb_build_object('estimatedMarginPhp', h.draft->'estimatedMarginPhp', 'status', h.status, 'currency', h.currency, 'property_name', h.property_name,
             'check_in', h.check_in, 'check_out', h.check_out, 'total_price', CASE WHEN lower(h.currency) IN
             (${Prisma.join([...ZERO_DECIMAL_CURRENCIES])}) THEN h.amount_minor ELSE h.amount_minor / 100.0 END)
     FROM hotel_bookings h WHERE NOT EXISTS (SELECT 1 FROM stay_links l WHERE l.attempt = h.id)
@@ -124,6 +125,7 @@ export async function listAdminBookings(page: number, q: string, brand: StaffBra
             FROM page_rows p), '[]'::jsonb) AS rows`;
     const bookings = result.rows.map((r) => ({
         ...normaliseBooking({ ...r.context, ...r }, r.type),
+        ...(typeof r.context.estimatedMarginPhp === 'number' ? { estimatedMarginPhp: r.context.estimatedMarginPhp } : {}),
         amountKnown: r.context.charged_price != null || r.context.total_price != null,
         brand: r.brand,
         source: r.source,

@@ -198,7 +198,10 @@ export class HotelBookingLifecycleRepository {
                  ) VALUES ($1, $2::uuid, 'PAYMENT_PENDING', $3, $4, $5, $6, $7::bigint, $8, $9, $10, $11::date, $12::date, $13::jsonb, $14)
                  ON CONFLICT (booking_reference) DO UPDATE SET
                      payment_intent_id = COALESCE(hotel_bookings.payment_intent_id, EXCLUDED.payment_intent_id),
-                     draft = CASE WHEN EXCLUDED.draft = '{}'::jsonb THEN hotel_bookings.draft ELSE EXCLUDED.draft END,
+                     draft = CASE WHEN EXCLUDED.draft = '{}'::jsonb THEN hotel_bookings.draft
+                         WHEN hotel_bookings.draft ? 'estimatedMarginPhp' THEN EXCLUDED.draft ||
+                             jsonb_build_object('estimatedMarginPhp', hotel_bookings.draft->'estimatedMarginPhp')
+                         ELSE EXCLUDED.draft END,
                      updated_at = now()
                  RETURNING ${COLUMNS}`,
                 input.reference, input.userId, input.provider, input.prebookRef, input.paymentIntentId,

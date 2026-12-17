@@ -36,18 +36,10 @@
  *
  *     $50 → fee $6.00 (capped)   $100 → $11.60   $300 → $26.00   $830 → $64.16
  *
- * ## HOTELS — $0.40 + 5.9%
+ * ## Hotels
  *
- * There is no hotel equivalent of the Duffel invoice: the OTV monthly invoice *is* the room
- * cost on a credit line, already funded by the fare. TravelgateX does charge a connection
- * fee but the account is on the **Free** development tier, which must change before
- * go-live, and nothing here absorbs it.
- *
- * The $0.40 covers Stripe's $0.30 per charge. It was decided in ADR-0036 and then not
- * charged: v1 added it to the spec and passed `0` at its only call site in the same commit
- * (`57278e66`), so hotels billed the rate alone while the tolerance below was sized on the
- * assumption that they did not. It is charged now, through `hotelServiceFee`, which is also
- * what the checkout renders — so the fee a customer sees and the fee they pay are one number.
+ * hotelServiceFee prices each stay against a PHP margin target using estimated processor
+ * and bank costs. A hotel-specific cap can limit the margin on very cheap inventory.
  *
  * ## Bundles
  *
@@ -58,7 +50,7 @@
  * ─── Changing rates ───────────────────────────────────────────────────────────
  *
  *   FLIGHT_MARKUP_PERCENTAGE=0.072   FLIGHT_MARKUP_FLAT_USD=4.40
- *   HOTEL_MARKUP_PERCENTAGE=0.059    HOTEL_MARKUP_FLAT_USD=0.40
+ *   HOTEL_MARKUP_PERCENTAGE=0.077    HOTEL_MARKUP_FLAT_USD=2.00
  *   MARKUP_CAP=0.12                  STRIPE_RATE=0.044   # MEASURED, not the headline 2.9%
  *
  *   These are not independent. STRIPE_RATE is an input to all of them and to
@@ -96,35 +88,17 @@ export const FLIGHT_MARKUP_SPEC: MarkupSpec = {
     cap:  parseMarkupEnv('MARKUP_CAP', 0.12),
 };
 
-/**
- * $0.37 per booking — about ₩500. No proportional component, capped at 12%.
- *
- * Hotels are priced off what a guest will tolerate seeing rather than off Platform Cost. The
- * supplier's price is shown as it comes back and this is the only thing added to it, because
- * on the markets served the same rooms are sold elsewhere at our own net rate — anything
- * larger reads as a surcharge for booking with us.
- *
- * **It recovers none of Stripe, and is not meant to.** Stripe's cut is proportional and this
- * is not, so every hotel booking loses money from the first night, and the loss grows with the
- * booking. That is a deliberate acquisition subsidy, not an oversight.
- *
- * Kept identical to v1's `HOTEL_MARKUP_SPEC` on purpose: the two storefronts quote the same
- * supplier, and a guest who sees one price in v1 and another in v2 has caught us charging for
- * which page they happened to land on.
- */
+/** Per-stay hotel pricing with a minimum estimated margin in PHP. */
 export const HOTEL_MARKUP_SPEC: MarkupSpec = {
-    rate: parseMarkupEnv('HOTEL_MARKUP_PERCENTAGE', 0),
-    flat: parseFlatEnv('HOTEL_MARKUP_FLAT_USD', 0.37),
-    cap:  parseMarkupEnv('MARKUP_CAP', 0.12),
+    rate: parseMarkupEnv('HOTEL_MARKUP_PERCENTAGE', 0.077),
+    flat: parseFlatEnv('HOTEL_MARKUP_FLAT_USD', 2),
+    cap:  parseMarkupEnv('HOTEL_MARKUP_CAP', 0.5),
 };
 
-/**
- * Golf's fee (v1 ADR-0047). Follows HOTEL_MARKUP_* rather than copying its defaults, so a change to
- * the hotel rate does not leave golf quietly charging the old one.
- */
+/** Golf retains its own per-booking pricing. */
 export const GOLF_MARKUP_SPEC: MarkupSpec = {
-    rate: parseMarkupEnv('GOLF_MARKUP_PERCENTAGE', HOTEL_MARKUP_SPEC.rate),
-    flat: parseFlatEnv('GOLF_MARKUP_FLAT_USD', HOTEL_MARKUP_SPEC.flat),
+    rate: parseMarkupEnv('GOLF_MARKUP_PERCENTAGE', 0),
+    flat: parseFlatEnv('GOLF_MARKUP_FLAT_USD', 0.37),
     cap:  parseMarkupEnv('MARKUP_CAP', 0.12),
 };
 
@@ -133,7 +107,7 @@ export const GOLF_MARKUP_SPEC: MarkupSpec = {
 console.log(
     `[pricing] Effective markup — flights: ${(FLIGHT_MARKUP_SPEC.rate * 100).toFixed(1)}% + $${FLIGHT_MARKUP_SPEC.flat.toFixed(2)}, `
     + `hotels: ${(HOTEL_MARKUP_SPEC.rate * 100).toFixed(1)}% + $${HOTEL_MARKUP_SPEC.flat.toFixed(2)}, `
-    + `cap: ${(FLIGHT_MARKUP_SPEC.cap * 100).toFixed(0)}%`,
+    + `hotel cap: ${HOTEL_MARKUP_SPEC.cap * 100}%, flight cap: ${(FLIGHT_MARKUP_SPEC.cap * 100).toFixed(0)}%`,
 );
 
 // ── Stripe fees ──────────────────────────────────────────────────────────────
@@ -177,29 +151,7 @@ export const FLIGHT_PRICE_TOLERANCE_LIVE = 0.50;
  *  nearly every attempt. */
 export const FLIGHT_PRICE_TOLERANCE_SANDBOX = 10.00;
 
-/**
- * How far the client's displayed hotel total may differ from the server's own conversion of
- * the supplier quote before checkout stops and re-confirms.
- *
- * The customer is never billed more than the figure they were shown. Within this band the
- * server honours the displayed price and absorbs the difference; beyond it, checkout returns
- * the updated total for the customer to approve.
- *
- * Chosen against the margin, not picked for roundness. At a 5% rate and an assumed 2.9%
- * Stripe fee, a $300 hotel left ~1.77% of the charge and 0.5% consumed 28% of that.
- * Measuring Stripe at 4.4% cut the real buffer to 0.27%, putting a 0.5% tolerance *above
- * the entire margin*: a gap inside tolerance, absorbed by design, made the booking a loss.
- * At 5.9% the buffer is ~1.19%, and 0.3% keeps the same 28% share the original design
- * intended while staying wide enough that ordinary rate movement never interrupts checkout.
- *
- * **No longer a share of the margin, because there is no margin.** The hotel fee became a
- * flat $0.37 and Stripe's cut is proportional, so every hotel booking is sold at a loss by
- * choice. Kept at 0.3% and re-based on what the band actually buys: below it the displayed
- * price is honoured, above it the traveller is asked to approve a new total. On a $300 room
- * that is ninety cents of drift absorbed against a subsidy of thirteen dollars already
- * accepted — and a checkout interrupted over ninety cents costs more in abandonment than the
- * ninety cents. Widen it and the subsidy grows; narrow it and the prompts do.
- */
+/** Small FX movements are absorbed to honour the displayed charge. Larger movements require a new quote. */
 export const HOTEL_FX_DISPLAY_TOLERANCE = 0.003; // 0.3%
 
 /** How long a recorded prebook quote may be charged from before it must be re-taken. */
@@ -280,30 +232,35 @@ export function applyMarkup(
     };
 }
 
-/**
- * The hotel service fee on a base already in the charge currency, and the total that
- * results — the one function behind both the figure a customer is **shown** and the figure
- * they are **charged**.
- *
- * It exists because those two were computed in different places and had drifted. The
- * server charged 5.9% while v1's checkout rendered a hardcoded 5% and app-v2's a hardcoded
- * 6%, so a $300 room displayed $315.00 and billed $317.70. Deriving both from here, with the
- * same spec and the same conversion, is what makes them agree by construction.
- *
- * The flat component is quoted in USD (it covers Stripe's $0.30 per charge) and is converted
- * into `currency` here. If that conversion is not possible the flat part is dropped rather
- * than the booking refused: failing a sale over forty cents is the wrong trade, and a fee
- * shown without it is never *higher* than the one charged with it — see `create-payment`,
- * which never bills above what was displayed.
- *
- * @param convert  A strict converter; throwing is how it says it cannot convert.
- */
-export function hotelServiceFee(
-    baseInChargeCurrency: number,
-    currency: string,
-    convert: (amount: number, from: string, to: string) => number,
-): ServiceFee {
-    return serviceFeeFor(HOTEL_MARKUP_SPEC, baseInChargeCurrency, currency, convert);
+const configuredFloor = Number(process.env.HOTEL_MIN_MARGIN_PHP || 100);
+export const HOTEL_MIN_MARGIN_PHP = Number.isFinite(configuredFloor) && configuredFloor >= 0
+    ? configuredFloor : 100;
+
+type Convert = (amount: number, from: string, to: string) => number;
+
+// Estimated bank spread, plus Stripe's additional conversion allowance for won.
+function hotelCostRate(currency: string): number {
+    return STRIPE_RATE + 0.015 + (currency.toUpperCase() === 'KRW' ? 0.01 : 0);
+}
+
+export function estimatedHotelMarginPhp(base: number, charged: number, currency: string, convert: Convert): number {
+    const proceeds = charged * (1 - hotelCostRate(currency)) - convert(STRIPE_FLAT_FEE, 'USD', currency);
+    return round2(convert(proceeds - base, currency, 'PHP'));
+}
+
+export function hotelServiceFee(base: number, currency: string, convert: Convert): ServiceFee {
+    const spec = HOTEL_MARKUP_SPEC;
+    const flat = convert(spec.flat, 'USD', currency);
+    const target = convert(HOTEL_MIN_MARGIN_PHP, 'PHP', currency);
+    const fixedCost = convert(STRIPE_FLAT_FEE, 'USD', currency);
+    const units = ZERO_DECIMAL_CURRENCIES.has(currency.toLowerCase()) ? 1 : 100;
+    const minimumCharge = Math.ceil((base + target + fixedCost) / (1 - hotelCostRate(currency)) * units) / units;
+    const maximumCharge = Math.floor(base * (1 + spec.cap) * units + 1e-8) / units;
+    const configuredCharge = roundToCurrency(base * (1 + spec.rate) + flat, currency);
+    const wanted = Math.max(minimumCharge, configuredCharge);
+    const chargedTotal = Math.min(wanted, maximumCharge);
+    const serviceFee = round2(chargedTotal - base);
+    return { chargedTotal, serviceFee, markupFlat: flat, markupRate: base > 0 ? serviceFee / base : 0, capped: maximumCharge < wanted };
 }
 
 /** The golf twin of {@link hotelServiceFee}: the same calculation on golf's own spec. */

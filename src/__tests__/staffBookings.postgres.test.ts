@@ -47,6 +47,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         provider: 'test',
                         prebook_ref: tag,
                         amount_minor: 4200,
+                        draft: { estimatedMarginPhp: 124.56 },
                         currency: 'USD',
                         payment_intent_id: pi,
                         supplier_reference: supplier,
@@ -75,6 +76,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         id: stay.id,
                         reference: ref,
                         supplierReference: supplier,
+                        estimatedMarginPhp: 124.56,
                     });
                 }
                 expect((await bookingHistory('bookings', stay.id)).events.map((e) => e.label)).toEqual(

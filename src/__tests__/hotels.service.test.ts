@@ -7,6 +7,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // does not need a real environment to construct one.
 vi.mock('@/config', () => ({ config: { SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 
+vi.mock('@/services/exchange-rates.service', () => ({
+    ExchangeRatesService: class {
+        async getLiveRates() { return { rates: { USD: 1, PHP: 1/64, KRW: 1/1390 }, fetchedAt: Date.now() }; }
+    },
+}));
+
 vi.mock('@/lib/hotels/search', () => ({
     runTgxSearch: vi.fn(),
 }));
@@ -149,7 +155,7 @@ describe('HotelsService.search()', () => {
         // nightly rate: 120 a night over the four nights of the stay.
         expect(result.totalCount).toBe(MOCK_SEARCH_RESULT.totalCount);
         expect(result.data).toEqual([
-            { ...MOCK_SEARCH_RESULT.data[0], stayTotal: 480, nights: 4 },
+            { ...MOCK_SEARCH_RESULT.data[0], stayTotal: 480, nights: 4, retail: { total: 518.96, nightly: 129.74, currency: 'USD' } },
         ]);
     });
 
@@ -254,11 +260,7 @@ describe('HotelsService.createPayment()', () => {
             expect.objectContaining({
                 currency:       'usd',
                 capture_method: 'manual',
-                // 300 + a flat $0.37 = 300.37. Pinned rather than expect.any(Number): the
-                // amount is the only thing on this call the customer feels, and a rate that
-                // silently reappears is exactly the change that would otherwise pass every
-                // test in this file.
-                amount:         30037,
+                amount:         32510,
                 metadata:       expect.objectContaining({ userId: USER_ID, type: 'hotel' }),
             }),
             expect.objectContaining({ idempotencyKey: expect.stringContaining(`hotel-pi-${USER_ID}`) })
@@ -278,7 +280,7 @@ describe('HotelsService.createPayment()', () => {
 
         expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
             expect.objectContaining({
-                amount:   30037,
+                amount:   32510,
                 metadata: expect.objectContaining({ type: 'hotel_bundle', bundleFlightId: 'FLT-123' }),
             }),
             expect.anything()
@@ -302,6 +304,25 @@ describe('HotelsService.createPayment()', () => {
 // ─── preBook() ────────────────────────────────────────────────────────────────
 
 describe('HotelsService.preBook()', () => {
+    it.each([
+        [{ expectedTotal: 100 }, undefined],
+        [{ expectedChargedTotal: 109.70 }, undefined],
+        [{ expectedTotal: 95 }, 100],
+        [{ expectedChargedTotal: 104 }, 109.70],
+    ] as const)('compares each client against its corresponding stay total', async (expected, changed) => {
+        const { getHotelProvider } = await import('@/lib/hotels/providers/factory');
+        const provider = vi.spyOn(getHotelProvider(), 'prebook').mockResolvedValue({
+            prebookRef: 'quote', price: { net: 100, gross: 100, currency: 'USD' },
+            rooms: [], surcharges: [], cancellation: null,
+        } as any);
+        try {
+            const quote = await service.preBook({ offerId: 'offer', currency: 'USD', ...expected });
+            expect(quote.data.priceChange?.current).toBe(changed);
+        } finally {
+            provider.mockRestore();
+        }
+    });
+
     it('rejects non-TGX offerId', async () => {
         await expect(service.preBook({ offerId: 'LITEAPI:123' })).rejects.toThrow();
     });
@@ -941,7 +962,7 @@ it.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('follows a hotel search thr
     const quote = vi.spyOn(getHotelProvider(), 'prebook').mockResolvedValue({ prebookRef: prebook, price, ...dates, surcharges: [], rooms: [], cancellation: null } as any);
     for (const repo of vi.mocked(HotelsRepository).mock.instances) vi.mocked(repo.findPrebookQuote).mockResolvedValue({ ...price, expires_at: new Date(Date.now() + 60000) } as any);
     vi.mocked(stripe.paymentIntents.create).mockResolvedValue({ id: paymentId, client_secret: 'fixture' } as any);
-    vi.mocked(stripe.paymentIntents.retrieve).mockResolvedValue({ id: paymentId, status: 'requires_capture', amount: 30037, currency: 'usd', metadata: { userId: USER_ID } } as any);
+    vi.mocked(stripe.paymentIntents.retrieve).mockResolvedValue({ id: paymentId, status: 'requires_capture', amount: 32510, currency: 'usd', metadata: { userId: USER_ID } } as any);
     vi.mocked(stripe.paymentIntents.capture).mockResolvedValue({} as any);
     vi.mocked(stripe.paymentIntents.update).mockResolvedValue({} as any);
     vi.mocked(bookTgx).mockResolvedValue({ status: 'confirmed', clientRef: BOOKING_REF, price } as any);
@@ -949,7 +970,7 @@ it.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('follows a hotel search thr
     api.use(instrumentRequests([['/api/v2/hotels', hotels], ['/api/v2/webhooks', hooks]]));
     api.use('/api/v2/webhooks', hooks);
     api.use('/api/v2/hotels', express.json(), hotels);
-    api.post('/supplier-fixture', (_req, res) => res.json({ data: { hotelX: { search: { options: [{ offerId: 'offer' }] } } } }));
+    api.post('/supplier-fixture', (_req, res) => res.json({ data: { hotelX: { search: { options: [{ offerId: 'offer', price: 75, currency: 'USD' }] } } } }));
     const server = api.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const base = `http://127.0.0.1:${(server.address() as import('net').AddressInfo).port}`;
@@ -973,8 +994,15 @@ it.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('follows a hotel search thr
             return JSON.parse(text);
         };
         const search = await post('search', { destination: 'Bangkok', ...dates });
-        const selected = await post('prebook', { offerId: search.data[0].offerId });
-        const payment = await post('create-payment', { prebookId: selected.data.prebookId, amount: 300, currency: 'USD' });
+        const offer = search.data[0];
+        expect(offer.retail).toMatchObject({ total: 325.10, currency: 'USD' });
+        const selected = await post('prebook', { offerId: offer.offerId, expectedChargedTotal: offer.retail.total });
+        expect(selected.data.priceChange).toBeUndefined();
+        expect(selected.data.display.chargedTotal).toBe(offer.retail.total);
+        const payment = await post('create-payment', { prebookId: selected.data.prebookId, amount: selected.data.display.total,
+            displayedTotal: selected.data.display.chargedTotal, currency: 'USD' });
+        expect(payment.data.chargedTotal).toBe(offer.retail.total);
+        expect(stripe.paymentIntents.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 32510 }), expect.anything());
         const confirmation = await post('confirm', { paymentIntentId: payment.data.paymentIntentId, prebookId: prebook,
             holder: { firstName: 'Test', lastName: 'Guest', email: 'fixture@example.invalid' }, ...dates });
         expect(confirmation.success).toBe(true);
