@@ -3,6 +3,8 @@ import { referralsRateLimit } from '@/middleware/rate-limit.middleware';
 import { ReferralFlightSearch } from '@/lib/referrals/types';
 import { ReferralLinkRequest, referralLink } from '@/lib/referrals/links';
 import { referralFlights } from '@/services/referralFlights.service';
+import { LoungeSearch } from '@/lib/lounges/types';
+import { airportLounges } from '@/services/lounges.service';
 
 /**
  * /api/v2/referrals — partner fares CheapestGo does not sell, each with a referral link.
@@ -42,6 +44,23 @@ router.post('/link', referralsRateLimit, async (req: Request, res: Response, nex
         const { partner, url, placement } = ReferralLinkRequest.parse(req.body);
         res.set('Cache-Control', 'no-store');
         res.json(await referralLink(url, { partner, placement }));
+    } catch (err) {
+        next(err);
+    }
+});
+
+/**
+ * POST /api/v2/referrals/lounges — the "Airport lounges" section under the flight search results.
+ * The body is `{ airports }`, the IATA codes the trip leaves from (1 to 4); the answer is
+ * `{ airports, partner, mode }`, one entry per airport in the order asked, each with its lounges
+ * cheapest first. Links carry no tag: the app adds its brand's as the visitor leaves. A provider
+ * that fails or is not configured answers 200 with no lounges: the page hides the section.
+ */
+router.post('/lounges', referralsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const search = LoungeSearch.parse(req.body);
+        res.set('Cache-Control', 'no-store');
+        res.json(await airportLounges(search));
     } catch (err) {
         next(err);
     }

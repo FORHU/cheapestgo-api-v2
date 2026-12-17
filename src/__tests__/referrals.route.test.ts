@@ -16,6 +16,8 @@ vi.mock('@/lib/referrals/links', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/referrals/links')>()),
     referralLink,
 }));
+const airportLounges = vi.hoisted(() => vi.fn());
+vi.mock('@/services/lounges.service', () => ({ airportLounges }));
 
 import router from '@/routes/referrals.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
@@ -33,7 +35,7 @@ beforeAll(async () => {
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
-beforeEach(() => { referralFlights.mockReset(); referralLink.mockReset(); });
+beforeEach(() => { referralFlights.mockReset(); referralLink.mockReset(); airportLounges.mockReset(); });
 
 const post = (body: unknown) => fetch(`${base}/referrals/flights`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -108,5 +110,31 @@ describe('POST /referrals/link', () => {
         const res = await postLink({ url: 'https://evil.example/search/MNL1201ICN1' });
         expect(res.status).toBe(422);
         expect(referralLink).not.toHaveBeenCalled();
+    });
+});
+
+describe('POST /referrals/lounges', () => {
+    const postLounges = (body: unknown) => fetch(`${base}/referrals/lounges`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+
+    it("takes the trip's airports, and answers the service's lounges, never to be cached", async () => {
+        airportLounges.mockResolvedValue({ airports: [], partner: 'loungepair', mode: 'mock' });
+        const res = await postLounges({ airports: ['mnl', 'ICN', 'MNL'] });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(await res.json()).toEqual({ airports: [], partner: 'loungepair', mode: 'mock' });
+        expect(airportLounges).toHaveBeenCalledWith({ airports: ['MNL', 'ICN'] });
+    });
+
+    it.each([
+        ['no airports', { airports: [] }],
+        ['five airports', { airports: ['MNL', 'ICN', 'NRT', 'KIX', 'SIN'] }],
+        ['a city name', { airports: ['Manila'] }],
+        ['no body to speak of', {}],
+    ])('refuses %s with 422 and asks no provider', async (_label, body) => {
+        const res = await postLounges(body);
+        expect(res.status).toBe(422);
+        expect(airportLounges).not.toHaveBeenCalled();
     });
 });
