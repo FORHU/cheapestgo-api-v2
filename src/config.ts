@@ -116,6 +116,22 @@ const schema = z.object({
     // an admin blast finds it.
     SMTP_MAX_CONNECTIONS: z.coerce.number().int().positive().default(5),
     SMTP_RATE_PER_SECOND: z.coerce.number().int().positive().optional(),
+
+    // ── OpenID Connect provider (partner sign-in) ────────────────────────────
+    //
+    // All optional: unset, the provider's routes answer 404 and nothing else changes. That is
+    // what keeps it off in every environment that has no partner.
+    //
+    // OIDC_ISSUER must be the exact base a partner sees, because it is compared byte for byte
+    // against the `iss` claim by their client library. Per brand: AirangGo's issuer is the
+    // AirangGo host, so an AirangGo session is readable at the authorize endpoint it names.
+    OIDC_ISSUER: z.string().url().optional(),
+    // An RSA private key in PEM. Literal `\n` is accepted and unescaped, because that is the
+    // only way a PEM survives the deploy workflow's single-line env file.
+    OIDC_PRIVATE_KEY: z.string().optional(),
+    // Optional: derived from the key itself when absent, which is safer than a value that can
+    // drift out of step with the key it names.
+    OIDC_KEY_ID: z.string().optional(),
 });
 
 const parsed = schema.safeParse(process.env);
