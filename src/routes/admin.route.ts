@@ -2,6 +2,7 @@
  * routes retain the additional administrator guard while their migration is in progress. */
 
 import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
+import { hotelMarkupEnabled, markupBrands } from '@/lib/hotels/markupPolicy';
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { adminContentService } from '@/services/adminContent.service';
@@ -749,6 +750,32 @@ router.post('/notifications', requirePermission('notifications.manage'), async (
 });
 
 // ─── C5: settings, search, brand view and supplier health ────────────────────
+
+const managePricing = requirePermission('system_settings.manage', async req =>
+    req.user?.role === 'admin');
+
+router.get('/settings/hotel-markup', managePricing, async (req, res, next) => {
+    try {
+        const scope = readBrand(req.query.brand);
+        const brands = markupBrands.filter(brand => scope === 'All' || scope === brand);
+        const settings = await Promise.all(brands.map(async brand => ({ brand, enabled: await hotelMarkupEnabled(brand) })));
+        res.set('Cache-Control', 'no-store').json({ settings });
+    } catch (err) { next(err); }
+});
+
+router.patch('/settings/hotel-markup', managePricing, async (req, res, next) => {
+    try {
+        const { brand, enabled } = z.object({ brand: z.enum(markupBrands), enabled: z.boolean() }).strict().parse(req.body);
+        await prisma.$transaction(async tx => {
+            await tx.hotel_markup_settings.upsert({ where: { brand }, create: { brand, enabled }, update: { enabled } });
+            await logAdminAction({
+                action: 'set_hotel_markup', adminId: req.user!.sub, actorRole: req.user!.role,
+                targetId: brand, newValue: { enabled },
+            }, tx);
+        });
+        res.json({ brand, enabled });
+    } catch (err) { next(err); }
+});
 
 router.get('/settings', requirePermission('system_settings.manage'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, settings: await adminSettingsService.getSettings() }); }

@@ -15,7 +15,7 @@ const group = z.object({
 const isoDay = z.string().date();
 export const reportQuery = z
     .object({
-        report: z.enum(['revenue', 'bookings', 'suppliers', 'commission', 'refunds', 'support']),
+        report: z.enum(['revenue', 'markup', 'bookings', 'suppliers', 'commission', 'refunds', 'support']),
         from: isoDay,
         to: isoDay,
         brand: z.enum(['All', ...brands]).default('All'),
@@ -195,6 +195,15 @@ function facts(q: Query, cutoff: Date) {
         FROM (SELECT id,source,reference,at,raw_brand,brand_ref,product,vendor,status FROM (${sales}) s
             UNION ALL ${attempts}) records`;
     const recognized = Prisma.sql`status IN ('confirmed','ticketed','booked','awaiting_ticket')`;
+    if (q.report === 'markup') {
+        const unavailable = Prisma.sql`nullif(unit,'') IS NULL OR recorded_fee IS NULL
+            OR (source='unified_bookings' AND recorded_fee=0)`;
+        return Prisma.sql`SELECT id,source,reference,at,raw_brand,brand_ref,product,'' AS supplier,status,
+            CASE WHEN ${unavailable} THEN 'Markup unavailable'
+                 WHEN recorded_fee=0 THEN 'No markup charged' ELSE 'Markup charged' END AS segment,
+            unit AS currency,CASE WHEN NOT (${unavailable}) THEN recorded_fee END AS value,gross AS base
+            FROM (${sales}) s WHERE product='Hotel' AND ${recognized}`;
+    }
     if (q.report === 'revenue')
         return Prisma.sql`
         SELECT id,source,reference,at,raw_brand,brand_ref,product,'' AS supplier,status,
@@ -262,7 +271,7 @@ export async function readReport(q: Query) {
     const summary = prisma.$queryRaw<Summary[]>`SELECT brand,product,supplier,segment,currency,count(*)::int AS count,
         ${aggregate}::text AS value,sum(base)::text AS base FROM (${records}) filtered
         GROUP BY brand,product,supplier,segment,currency ORDER BY brand,product,supplier,segment,currency`;
-    if (q.charts && (q.report === 'support' || q.report === 'revenue')) {
+    if (q.charts && (q.report === 'support' || q.report === 'revenue' || q.report === 'markup')) {
         const dayMs = 86400000;
         const end = Math.min(through.getTime() - 1, asOf.getTime());
         const days = Math.max(0, Math.floor((end - from.getTime()) / dayMs) + 1);
@@ -272,7 +281,7 @@ export async function readReport(q: Query) {
             from: isoDayAt(i * daysPerPoint),
             to: isoDayAt(Math.min(days, (i + 1) * daysPerPoint) - 1),
         }));
-        if (q.report === 'revenue') {
+        if (q.report === 'revenue' || q.report === 'markup') {
             const totals = prisma.$queryRaw<{ currency: string; bucket: number; amount: string | null }[]>`
                 SELECT currency, (((at AT TIME ZONE 'UTC')::date - ${q.from}::date) / ${daysPerPoint}::int) AS bucket,
                     CASE WHEN count(value)=count(*) THEN sum(value)::text END AS amount

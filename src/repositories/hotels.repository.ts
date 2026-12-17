@@ -399,6 +399,7 @@ export class HotelsRepository {
      * instead of leaving a stale one that checkout might charge from.
      */
     async savePrebookQuote(quote: {
+        markupEnabled: boolean;
         prebookId: string;
         net:       number;
         gross:     number;
@@ -421,6 +422,7 @@ export class HotelsRepository {
         };
 
         const row = {
+            markup_enabled: quote.markupEnabled,
             net:        new Prisma.Decimal(quote.net),
             gross:      new Prisma.Decimal(quote.gross),
             currency:   quote.currency.toUpperCase(),
@@ -555,18 +557,19 @@ export class HotelsRepository {
      * one — checkout rejects that rather than falling back to the client's figure.
      */
     async findPrebookQuote(prebookId: string): Promise<{
+        markup_enabled: boolean;
         gross:      number;
         currency:   string;
         expires_at: Date;
     } | null> {
         const row = await prisma.hotel_prebook_quotes.findUnique({
             where:  { prebook_id: prebookId },
-            select: { gross: true, currency: true, expires_at: true },
+            select: { gross: true, currency: true, expires_at: true, markup_enabled: true },
         });
         if (!row) return null;
 
         // Prisma hands back a Decimal; the charge rule works in plain numbers, and
         // converting here keeps Prisma's types at the repository boundary.
-        return { gross: row.gross.toNumber(), currency: row.currency, expires_at: row.expires_at };
+        return { markup_enabled: row.markup_enabled, gross: row.gross.toNumber(), currency: row.currency, expires_at: row.expires_at };
     }
 }

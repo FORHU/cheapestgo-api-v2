@@ -10,6 +10,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  *
  * So this file mocks the row and the network, and leaves the function under test alone.
  */
+vi.mock('@/lib/hotels/markupPolicy', () => ({ hotelMarkupEnabled: vi.fn(async () => true) }));
+
+vi.mock('@/services/exchange-rates.service', () => ({
+  ExchangeRatesService: class {
+    async getLiveRates() { return { rates: { USD: 1, PHP: 1/64 }, fetchedAt: Date.now() }; }
+  },
+}));
 vi.mock('@/config', () => ({ config: { SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 vi.mock('@/lib/hotels/search', () => ({ runTgxSearch: vi.fn() }));
 vi.mock('@/lib/hotels/travelgatex', () => ({
