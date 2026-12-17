@@ -189,10 +189,36 @@ class Exporter {
 }
 
 let exporter: Exporter | undefined;
+let configured = false;
+
+/**
+ * Start monitoring. The OTLP exporter is the optional part of it; the rest is not.
+ *
+ * This used to return on its first line unless `TELEMETRY_ENDPOINT` was set, which took
+ * everything below out with it — including `startErrorGroups` and the
+ * `monitoring_scheduled_jobs` write. Production has no telemetry endpoint (there is nowhere
+ * to run the collector yet, see docs/runbooks/monitoring-host.md), so `captureException` has
+ * been a no-op there since it was written: `monitoring_error_groups` held zero rows all-time,
+ * the staff console's error page had nothing to show, and the scheduled-jobs page could not
+ * report that `duffel-balance-check` had answered 500 every six hours for weeks.
+ *
+ * Both of those write to Postgres and are read by the staff console. Neither needs a
+ * collector, so neither waits for one. Only the `Exporter` does, and it is guarded on its own
+ * — a missing endpoint or an unreadable certificate now costs the OTLP stream and nothing else.
+ */
 export function configureMonitoring(): void {
-    if (!process.env.TELEMETRY_ENDPOINT || exporter) return;
+    if (configured) return;
+    configured = true;
+
+    if (process.env.TELEMETRY_ENDPOINT) {
+        try {
+            exporter = new Exporter(new URL(process.env.TELEMETRY_ENDPOINT), process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring');
+        } catch {
+            console.error('[monitoring] Export disabled: check HTTPS endpoint and certificate files');
+        }
+    }
+
     try {
-        exporter = new Exporter(new URL(process.env.TELEMETRY_ENDPOINT), process.env.TELEMETRY_CERT_DIR ?? '/run/monitoring');
         operationalEvents.subscribe(value => {
             const e = value as SafeEvent;
             // A webhook we could not verify is a delivery that will be retried or lost.
@@ -247,8 +273,12 @@ export function configureMonitoring(): void {
                     .catch(()=>exporter?.dropLog()).finally(()=>{pending--;});
             }
         });
-    } catch {
-        console.error('[monitoring] Export disabled: check HTTPS endpoint and certificate files');
+    } catch (err) {
+        // Reached when the subscriptions or the workflow pool cannot be set up — a bad
+        // DATABASE_URL, most likely. Named for what it costs, because the old wording
+        // ("Export disabled: check HTTPS endpoint and certificate files") now belongs to the
+        // exporter's own guard above and would point at the wrong thing from here.
+        console.error('[monitoring] Disabled: error groups and scheduled-job tracking will not record', err);
     }
 }
 
