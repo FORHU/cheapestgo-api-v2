@@ -20,7 +20,7 @@ import { AuthRepository } from '@/repositories/auth.repository';
 import { clearSessionCookies } from '@/lib/auth/cookie';
 import { revokeSessions } from '@/lib/auth/sessionRevocation';
 import { assertPasswordAcceptable } from '@/lib/auth/password';
-import { originOfRequest, resolveCallbackOrigin, resolveReturnOrigin } from '@/lib/auth/returnOrigin';
+import { originOfRequest, resolveCallbackOrigin, resolveReturnOrigin, safeReturnPath } from '@/lib/auth/returnOrigin';
 
 const router: Router = Router();
 
@@ -224,6 +224,23 @@ router.get('/google', async (req: Request, res: Response, next: NextFunction) =>
             res.cookie('oauth_origin', startedOn, { ...COOKIE_OPTIONS, maxAge: 600_000 });
         }
 
+        // Where inside that origin to land. Carried the same way, and for the same reason, as
+        // the origin above — but it answers a different question, and until it existed the
+        // Google flow could only ever end at the site root.
+        //
+        // That is what broke partner sign-in: `/oauth/authorize` sends someone to /login with
+        // a `returnTo`, the password form honours it, and clicking "Sign in with Google"
+        // instead dropped them on the home page with the partner still waiting. The flow
+        // looked like it had simply forgotten what it was doing, because it had.
+        //
+        // Sanitised on write *and* allowlisted-origin-prefixed on read: a cookie is something
+        // the browser hands back, not something we established.
+        const returnPath = safeReturnPath(typeof req.query.returnTo === 'string' ? req.query.returnTo : null);
+        if (returnPath) {
+            await redis.set(`oauth:return:${state}`, returnPath, 'EX', 600).catch(() => {});
+            res.cookie('oauth_return_path', returnPath, { ...COOKIE_OPTIONS, maxAge: 600_000 });
+        }
+
 
         const params = new URLSearchParams({
             client_id:     config.GOOGLE_CLIENT_ID,
@@ -299,11 +316,23 @@ router.get('/google/callback', async (req: Request, res: Response) => {
             ?? originOfRequest(req.headers),
         );
 
-        // Consume the state so it can't be replayed
+        // Where inside that origin to land, recorded the same way and read with the same
+        // precedence. Sanitised again on the way out: it has been through a Redis value and a
+        // cookie since it was written, and neither is a place we control.
+        const returnKey   = `oauth:return:${state}`;
+        const redisReturn = await redis.get(returnKey).catch(() => null);
+        const returnPath  = safeReturnPath(redisReturn ?? req.cookies?.oauth_return_path ?? null);
+
+        // Consume the state so it can't be replayed. Each delete is guarded by its own read
+        // having answered, the way the state delete below already was: there is nothing to
+        // remove when Redis held nothing, and an unconditional call is one more thing that can
+        // throw inside the handler whose catch turns everything into `oauth_failed`.
         if (redisOk) await redis.del(redisKey).catch(() => {});
+        if (redisReturn) await redis.del(returnKey).catch(() => {});
         res.clearCookie('oauth_state', COOKIE_OPTIONS);
         res.clearCookie('oauth_provider', COOKIE_OPTIONS);
         res.clearCookie('oauth_origin', COOKIE_OPTIONS);
+        res.clearCookie('oauth_return_path', COOKIE_OPTIONS);
 
         // Exchange authorization code for tokens
         const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -379,7 +408,9 @@ router.get('/google/callback', async (req: Request, res: Response) => {
             maxAge: SESSION_MAX_AGE_MS,
         });
 
-        return res.redirect(returnOrigin);
+        // `returnPath` is '' for an ordinary sign-in, which is the origin's root — exactly
+        // where this went before it could carry a path.
+        return res.redirect(`${returnOrigin}${returnPath}`);
     } catch (err: any) {
         console.error('[OAuth/google] Callback error:', err.message);
         return failRedirect('oauth_failed');
