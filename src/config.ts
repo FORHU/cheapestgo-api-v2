@@ -55,6 +55,11 @@ const schema = z.object({
     // `search`, its real-time Flight Search API, which needs Travelpayouts' separate approval and is
     // not built yet (lib/referrals/aviasales.ts).
     AVIASALES_MODE: z.enum(['data', 'search']).default('data'),
+    // Where the "Airport lounges" under the flight results come from (/api/v2/referrals/lounges,
+    // lib/lounges): `off`, none (the app then shows no section), or `mock`, made up
+    // (lib/lounges/mock.ts). `loungepair` is added once LoungePair's Airport Discovery API is
+    // documented. `off` rather than empty: an empty value is not one of the choices.
+    LOUNGE_PROVIDER: z.enum(['off', 'mock']).default('off'),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
