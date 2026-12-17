@@ -523,9 +523,24 @@ jobs:
           add TRAVELGATEX_API_KEY              "${TRAVELGATEX_API_KEY:-}"
           add TRAVELGATEX_CODE                 "${TRAVELGATEX_CODE:-}"
 
+          # The whole env file is one parameter, and a Standard-tier parameter holds at most
+          # 4096 characters. Adding the 1.7 KB OIDC signing key pushed it over, and the deploy
+          # failed here with a ValidationException — after the image was built and pushed, and
+          # before the container was touched, so the symptom is "the deploy failed but nothing
+          # changed", with the env step the only clue.
+          #
+          # Intelligent-Tiering rather than Advanced: AWS promotes the parameter to Advanced
+          # (8 KB) only once it actually exceeds 4 KB, so environments that stay under the
+          # limit keep a free Standard parameter, and the ones that cross it cost $0.05 a
+          # month each. Advanced unconditionally would start charging for all of them.
+          #
+          # This buys headroom, not a solution: the new ceiling is 8 KB and the file is now
+          # somewhere just past 4 KB. The next large value is the one to think about — another
+          # key or certificate, not another short string.
           aws ssm put-parameter \
             --name "${{ steps.cfg.outputs.env_param }}" \
             --type SecureString --overwrite \
+            --tier Intelligent-Tiering \
             --value "file://env.tmp" \
             --region "${{ env.AWS_REGION }}" > /dev/null
           rm -f env.tmp
