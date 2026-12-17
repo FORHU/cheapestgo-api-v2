@@ -18,7 +18,9 @@
     "geocode-hotels": "ts-node -r tsconfig-paths/register src/scripts/geocode-hotels.ts",
     "backfill-policy-snapshots": "ts-node -r tsconfig-paths/register src/scripts/backfill-policy-snapshots.ts",
     "backfill-booking-fx": "ts-node -r tsconfig-paths/register src/scripts/backfill-booking-fx.ts",
-    "recommendations-smoke": "ts-node -r tsconfig-paths/register src/scripts/recommendations-smoke.ts"
+    "recommendations-smoke": "ts-node -r tsconfig-paths/register src/scripts/recommendations-smoke.ts",
+    "oidc:keygen": "ts-node -r tsconfig-paths/register src/scripts/oidc-keygen.ts",
+    "oidc:client": "ts-node -r tsconfig-paths/register src/scripts/mint-oauth-client.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1140.0",
