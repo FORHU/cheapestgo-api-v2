@@ -57,7 +57,9 @@ describe('an Error logged as metadata', () => {
     });
 
     it('records a cause rather than dropping it', () => {
-        const err = new Error('wrapped', { cause: new Error('underlying socket closed') });
+        // Two-arg `Error(msg, { cause })` is ES2022; this tsconfig's lib predates it, so the
+        // cause is attached the way the runtime would have set it.
+        const err = Object.assign(new Error('wrapped'), { cause: new Error('underlying socket closed') });
         const out = written({ err }).err;
         expect(String(out.cause)).toContain('underlying socket closed');
     });
