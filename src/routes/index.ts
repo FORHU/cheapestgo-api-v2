@@ -3,6 +3,7 @@ import { databaseReady } from '@/lib/observability/readiness';
 import { mount } from '@/lib/observability/request';
 import { Router } from 'express';
 import authRoutes          from './auth.route';
+import oauthRoutes         from './oauth.route';
 import flightRoutes        from './flights.route';
 import hotelRoutes         from './hotels.route';
 import bookingRoutes       from './bookings.route';
@@ -91,6 +92,10 @@ mount(router, '/saved-trips',    savedTripsRoutes);
 mount(router, '/support',        supportRoutes);
 mount(router, '/autocomplete',   autocompleteRoutes);
 mount(router, '/google',         googleRoutes);
+// The OIDC provider. Mounted path-less because it owns two '/.well-known/*' paths as well as
+// '/oauth/*', and those must sit directly under the API prefix where discovery says they are.
+// Every route inside answers 404 while OIDC_PRIVATE_KEY is unset.
+mount(router, '/',               oauthRoutes);
 mount(router, '/email',          emailRoutes);
 
 // NOTE: /webhooks is mounted directly on the Express app (in app.ts) BEFORE
