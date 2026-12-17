@@ -294,6 +294,27 @@ jobs:
           MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN || vars.MAPBOX_TOKEN }}
           MOBILE_API_KEY: ${{ secrets.MOBILE_API_KEY || vars.MOBILE_API_KEY }}
           MYSTIFLY_PASSWORD: ${{ secrets.MYSTIFLY_PASSWORD || vars.MYSTIFLY_PASSWORD }}
+          # The OIDC provider's signing key (src/lib/auth/oidcKeys.ts). Without it
+          # `oidcConfigured()` is false and every /oauth/* endpoint refuses, so an environment
+          # that lacks it serves no discovery document and a partner sees nothing at all.
+          #
+          # Secret only, never `vars`: a private key in a repository variable is readable by
+          # anyone who can read the repo's settings.
+          #
+          # It is stored with its newlines escaped as a literal \n, because the env-file this
+          # step writes cannot hold a multi-line value. oidcKeys.ts un-escapes on read.
+          #
+          # One key per environment. Sharing a key would let a token minted on dev be accepted
+          # as a production identity.
+          OIDC_PRIVATE_KEY: ${{ secrets.OIDC_PRIVATE_KEY }}
+          # The issuer, which must equal the public origin plus /api/v2 exactly — it is what a
+          # partner's OIDC client compares the token's `iss` against, and a mismatch is
+          # refused. The API is served off the storefront host, so for AirangGo that is
+          # https://airanggo.com/api/v2, not an api.* subdomain.
+          OIDC_ISSUER: ${{ secrets.OIDC_ISSUER || vars.OIDC_ISSUER }}
+          # Deliberately absent: OIDC_KEY_ID. Unset, the `kid` is derived from a digest of the
+          # key's own SPKI bytes, so it cannot name a key it is not. Setting it by hand only
+          # creates something that drifts when the key is rotated.
           # Mail (src/lib/email/mailer.ts). The only transports are `smtp` — AWS SES — and
           # `log`; Resend was removed in #266 and `RESEND_API_KEY` with it. There is no second
           # provider to fall back to, so an environment with EMAIL_TRANSPORT=smtp and no
@@ -477,6 +498,8 @@ jobs:
           add NEXT_PUBLIC_BRAND_EMAIL          "${NEXT_PUBLIC_BRAND_EMAIL:-}"
           add NEXT_PUBLIC_BRAND_NAME           "${NEXT_PUBLIC_BRAND_NAME:-}"
           add OAUTH_RETURN_ORIGINS             "${OAUTH_RETURN_ORIGINS:-}"
+          add OIDC_ISSUER                      "${OIDC_ISSUER:-}"
+          add OIDC_PRIVATE_KEY                 "${OIDC_PRIVATE_KEY:-}"
           add EMAIL_TRANSPORT                  "${EMAIL_TRANSPORT:-}"
           add SMTP_HOST                        "${SMTP_HOST:-}"
           add SMTP_PORT                        "${SMTP_PORT:-}"
