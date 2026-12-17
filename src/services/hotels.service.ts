@@ -15,6 +15,8 @@ import { toAppError } from '@/services/hotelProviderErrors';
 import { HotelBookingLifecycleService } from '@/services/hotelBookingLifecycle.service';
 import { projectLegacyStatus, type LifecycleActor } from '@/lib/hotels/lifecycle/stateMachine';
 import { computePriceChange } from '@/lib/hotels/priceChange';
+import { hotelQuoteReference, supplierQuoteReference, quoteBelongsToStorefront } from '@/lib/hotels/quoteReference';
+import { hotelMarkupEnabled } from '@/lib/hotels/markupPolicy';
 import { attachStayTotals, hotelDisplayPrices } from '@/lib/hotels/stayTotal';
 import { buildCancelPreview } from '@/lib/policies/cancelPreview';
 import type { LifecycleGuest } from '@/repositories/hotelBookingLifecycle.repository';
@@ -668,10 +670,11 @@ export class HotelsService {
         // the client's payload, so the Stripe base comes from the supplier instead of the
         // browser. Failing to record must not fail the prebook: checkout rejects a prebookId it
         // has no quote for, so the worst case is the customer retrying.
-        const prebookId = quote.prebookRef;
+        const markupEnabled = await hotelMarkupEnabled();
+        const prebookId = hotelQuoteReference(quote.prebookRef, markupEnabled);
         try {
             await this.repo.savePrebookQuote({
-                prebookId,
+                prebookId, markupEnabled,
                 net:       quote.price.net,
                 gross:     quote.price.gross,
                 currency:  quote.price.currency,
@@ -698,7 +701,7 @@ export class HotelsService {
             const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
             const to = (n: number) => Math.round(convert(n, quotedCurrency, displayCurrency) * 100) / 100;
             const total = to(quotedTotal);
-            const fee   = hotelServiceFee(total, displayCurrency, convert);
+            const fee   = hotelServiceFee(total, displayCurrency, convert, markupEnabled);
             display = {
                 currency:     displayCurrency,
                 subtotal:     to(quotedSubtotal),
@@ -834,6 +837,9 @@ export class HotelsService {
         // `params.amount` is what the browser says it displayed: client-controlled, and
         // computed with client-side FX. Charge from the supplier quote recorded at
         // prebook instead, converting it here (ADR-0021).
+        if (!quoteBelongsToStorefront(params.prebookId)) {
+            throw new AppError(409, 'Please refresh the hotel quote.', 'QUOTE_NOT_FOUND');
+        }
         const quote = await this.repo.findPrebookQuote(params.prebookId);
 
         // Even a USD room needs PHP rates to value the margin target.
@@ -871,7 +877,8 @@ export class HotelsService {
         const supplierBase = resolved.base + resolved.absorbed;
         let fee;
         try {
-            fee = hotelServiceFee(supplierBase, params.currency, convert);
+            const priceBase = quote?.markup_enabled === false ? resolved.base : supplierBase;
+            fee = hotelServiceFee(priceBase, params.currency, convert, quote?.markup_enabled);
         } catch (err) {
             if (!(err instanceof ExchangeRateError)) throw err;
             throw new AppError(503, 'Exchange rates are unavailable. Please refresh your quote.', 'FX_UNAVAILABLE');
@@ -887,15 +894,22 @@ export class HotelsService {
             });
         }
 
+        const markupAmount = quote?.markup_enabled === false ? 0
+            : Math.max(0, Math.round((shown.total - supplierBase) * 100) / 100);
         const pricing = {
-            originalPrice: resolved.base,
+            originalPrice: supplierBase,
             chargedPrice:  shown.total,
-            markupAmount:  Math.round((shown.total - resolved.base) * 100) / 100,
-            markupRate:    fee.markupRate,
+            markupAmount,
+            markupRate:    supplierBase > 0 ? markupAmount / supplierBase : 0,
             capped:        fee.capped,
         };
-        const estimatedMarginPhp = estimatedHotelMarginPhp(supplierBase, pricing.chargedPrice, params.currency, convert);
-        if (estimatedMarginPhp < HOTEL_MIN_MARGIN_PHP) {
+        let estimatedMarginPhp: number | null = null;
+        try {
+            estimatedMarginPhp = estimatedHotelMarginPhp(supplierBase, pricing.chargedPrice, params.currency, convert);
+        } catch (err) {
+            if (quote?.markup_enabled !== false || !(err instanceof ExchangeRateError)) throw err;
+        }
+        if (quote?.markup_enabled !== false && estimatedMarginPhp !== null && estimatedMarginPhp < HOTEL_MIN_MARGIN_PHP) {
             if (shown.total < fee.chargedTotal && !fee.capped) {
                 throw new AppError(409, 'Please review the updated hotel total.', 'PRICE_CHANGED',
                     { serverPrice: fee.chargedTotal, currency: params.currency });
@@ -1122,7 +1136,7 @@ export class HotelsService {
                 );
             }
             booking = await this.provider.book({
-                prebookRef: params.prebookId,
+                prebookRef: supplierQuoteReference(params.prebookId),
                 clientRef:  clientReference,
                 holder:     params.holder,
                 guests:     [...adultGuests, ...childGuests],

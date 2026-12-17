@@ -1,15 +1,17 @@
+import { hotelMarkupEnabled } from './markupPolicy';
 import { hotelServiceFee } from '@/lib/pricing';
 import { AppError } from '@/middleware/error.middleware';
 import { ExchangeRateError, makeStrictConverter } from '@/lib/payments/convertStrict';
 import { ExchangeRatesService } from '@/services/exchange-rates.service';
 
 export async function hotelDisplayPrices(chargeCurrency?: string) {
-    const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
+    const [rates, enabled] = await Promise.all([new ExchangeRatesService().getLiveRates(), hotelMarkupEnabled()]);
+    const convert = makeStrictConverter(rates);
     return (stayTotal: number, supplierCurrency: string, nights: number) => {
         const currency = (chargeCurrency || supplierCurrency).toUpperCase();
         try {
             const base = round2(convert(stayTotal, supplierCurrency, currency));
-            const { chargedTotal } = hotelServiceFee(base, currency, convert);
+            const { chargedTotal } = hotelServiceFee(base, currency, convert, enabled);
             return { total: chargedTotal, nightly: chargedTotal / nights, currency };
         } catch (err) {
             if (!(err instanceof ExchangeRateError)) throw err;

@@ -1142,7 +1142,13 @@ model weekend_flight_deals {
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model hotel_markup_settings {
+  brand   String  @id
+  enabled Boolean
+}
+
 model hotel_prebook_quotes {
+  markup_enabled Boolean @default(true)
   prebook_id String    @id
   net        Decimal   @default(0) @db.Decimal(12, 4)
   gross      Decimal   @default(0) @db.Decimal(12, 4)

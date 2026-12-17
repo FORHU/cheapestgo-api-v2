@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // hotels.service reaches `@/config` (through the booking emails), which exits the
 // process when the real environment is missing.
+vi.mock('@/lib/hotels/markupPolicy', () => ({ hotelMarkupEnabled: vi.fn(async () => true) }));
+
 vi.mock('@/config', () => ({ config: { SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 vi.mock('@/lib/hotels/search', () => ({ runTgxSearch: vi.fn() }));
 vi.mock('@/lib/hotels/travelgatex', () => ({

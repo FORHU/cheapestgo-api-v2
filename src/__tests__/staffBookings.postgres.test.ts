@@ -29,6 +29,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         user_id: user.id,
                         booking_id: ref,
                         property_name: 'Test stay',
+                        provider_metadata: { markupAmount: 0 },
                         room_name: 'Room',
                         check_in: new Date(),
                         check_out: new Date(),
@@ -77,6 +78,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         reference: ref,
                         supplierReference: supplier,
                         estimatedMarginPhp: 124.56,
+                        markupAmount: 0,
                     });
                 }
                 expect((await bookingHistory('bookings', stay.id)).events.map((e) => e.label)).toEqual(

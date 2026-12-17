@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The service now reaches the confirmation email, which reads config. Stubbed so the suite
 // does not need a real environment to construct one.
+vi.mock('@/lib/hotels/markupPolicy', () => ({ hotelMarkupEnabled: vi.fn(async () => true) }));
+
 vi.mock('@/config', () => ({ config: { SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 
 vi.mock('@/services/exchange-rates.service', () => ({
@@ -246,6 +248,17 @@ describe('HotelsService.createPayment()', () => {
 
         await expect(service.createPayment(BASE_PARAMS))
             .rejects.toMatchObject({ code: 'DUPLICATE_BOOKING' });
+    });
+
+    it('honors a markup-free quote after the live policy returns to enabled', async () => {
+        (service as any).repo.findPrebookQuote.mockResolvedValue({
+            gross: 300, currency: 'USD', expires_at: new Date(Date.now() + 60000), markup_enabled: false,
+        });
+        vi.mocked(stripe.paymentIntents.create).mockResolvedValue({ id: PI_ID, client_secret: 'test' } as any);
+        await service.createPayment({ ...BASE_PARAMS, displayedTotal: 300 });
+        expect(stripe.paymentIntents.create).toHaveBeenCalledWith(expect.objectContaining({
+            amount: 30000, metadata: expect.objectContaining({ markupAmount: '0', markupRate: '0' }),
+        }), expect.anything());
     });
 
     it('charges the hotel rate on the server-derived base', async () => {
@@ -1003,7 +1016,7 @@ it.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('follows a hotel search thr
             displayedTotal: selected.data.display.chargedTotal, currency: 'USD' });
         expect(payment.data.chargedTotal).toBe(offer.retail.total);
         expect(stripe.paymentIntents.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 32510 }), expect.anything());
-        const confirmation = await post('confirm', { paymentIntentId: payment.data.paymentIntentId, prebookId: prebook,
+        const confirmation = await post('confirm', { paymentIntentId: payment.data.paymentIntentId, prebookId: selected.data.prebookId,
             holder: { firstName: 'Test', lastName: 'Guest', email: 'fixture@example.invalid' }, ...dates });
         expect(confirmation.success).toBe(true);
         await worker.close();

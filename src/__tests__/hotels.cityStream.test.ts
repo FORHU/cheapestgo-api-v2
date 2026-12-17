@@ -15,6 +15,7 @@ const { rows, cache, catalogGate } = vi.hoisted(() => ({
     })),
     cache: new Map<string, Buffer>(),
 }));
+vi.mock('@/lib/hotels/markupPolicy', () => ({ hotelMarkupEnabled: vi.fn(async () => true) }));
 vi.mock('@/lib/hotels/travelgatex', async importOriginal => ({
     ...await importOriginal<typeof import('@/lib/hotels/travelgatex')>(), tgxGraphQL: vi.fn(),
 }));

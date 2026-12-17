@@ -248,7 +248,8 @@ export function estimatedHotelMarginPhp(base: number, charged: number, currency:
     return round2(convert(proceeds - base, currency, 'PHP'));
 }
 
-export function hotelServiceFee(base: number, currency: string, convert: Convert): ServiceFee {
+export function hotelServiceFee(base: number, currency: string, convert: Convert, enabled = true): ServiceFee {
+    if (!enabled) return { chargedTotal: roundToCurrency(base, currency), serviceFee: 0, markupRate: 0, markupFlat: 0, capped: false };
     const spec = HOTEL_MARKUP_SPEC;
     const flat = convert(spec.flat, 'USD', currency);
     const target = convert(HOTEL_MIN_MARGIN_PHP, 'PHP', currency);

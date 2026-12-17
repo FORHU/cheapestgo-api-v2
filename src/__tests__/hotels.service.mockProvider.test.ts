@@ -1,6 +1,8 @@
 // src/__tests__/hotels.service.mockProvider.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.mock('@/lib/hotels/markupPolicy', () => ({ hotelMarkupEnabled: vi.fn(async () => true) }));
+
 vi.mock('@/config', () => ({ config: { HOTEL_PROVIDER: 'mock', SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 vi.mock('@/lib/hotels/search', () => ({ runTgxSearch: vi.fn() }));
 vi.mock('@/lib/hotels/travelgatex', () => ({ quoteTgx: vi.fn(), bookTgx: vi.fn(), cancelTgx: vi.fn() }));
@@ -41,6 +43,7 @@ vi.mock('@/middleware/error.middleware', () => ({
     },
 }));
 
+import { hotelMarkupEnabled } from '@/lib/hotels/markupPolicy';
 import { stripe } from '@/lib/stripe';
 import { prisma } from '@/lib/prisma';
 import { runTgxSearch } from '@/lib/hotels/search';
@@ -100,6 +103,22 @@ describe('HotelsService with the mock provider — search and details', () => {
         expect(property.content).toMatchObject({ hotel_id: HOTEL, name: hotel!.title });
         expect(property.rooms.length).toBeGreaterThan(0);
         expect(property.ratesFailed).toBe(false);
+    });
+
+    it('shows the supplier total in search, room details and prebook when hotel markup is off', async () => {
+        vi.mocked(hotelMarkupEnabled).mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+        const result = await service.search({ ...STAY, destination: 'Manila', adults: 2 });
+        const listing = result.data.find((h: any) => h.id === HOTEL)!;
+        expect(listing.retail?.total).toBe(listing.stayTotal);
+        const property = await service.getProperty(HOTEL, { ...STAY, adults: 2, children: 0 });
+        const rate = property.rooms[0].rates[0];
+        expect(rate.retail.total).toBe(rate.stayTotal);
+        const quote = await preBook();
+        expect(quote.data.display).toMatchObject({ total: 240, chargedTotal: 240, serviceFee: 0 });
+        expect((service as any).repo.savePrebookQuote).toHaveBeenCalledWith(expect.objectContaining({ markupEnabled: false }));
+        const enabledQuote = await preBook();
+        expect(enabledQuote.data.prebookId).not.toBe(quote.data.prebookId);
+        expect(Number(enabledQuote.data.display?.chargedTotal)).toBeGreaterThan(240);
     });
 
     it('searches the mock, never the supplier', async () => {

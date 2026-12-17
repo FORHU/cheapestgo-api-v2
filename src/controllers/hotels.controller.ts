@@ -776,7 +776,7 @@ export class HotelsController {
             // Once membership and country are known, Hotel-X can price the IDs while the
             // database supplies card content. A country inferred from the cards still waits.
             const pricing = scope && body.countryCode && !disconnected() ? startSearch() : undefined;
-            const inventory = await inventoryRequest;
+            const [inventory, retail] = await Promise.all([inventoryRequest, retailRequest]);
             if (scope) for (const hotel of inventory) candidates.set(String(hotel.id), hotel);
             const catalogHotels = scope ? inventory.slice(0, 300) : inventory;
             if (!disconnected() && catalogHotels.length > 0) {
@@ -806,7 +806,6 @@ export class HotelsController {
                 searchArgs.candidateCodes = catalogParams.candidateCodes.filter((id: string) => candidates.has(id));
             }
             const supplierResult = pricing ?? startSearch();
-            const retail = await retailRequest;
             catalogReady = true;
             for (const batch of buffered) onRates(batch);
             buffered.length = 0;

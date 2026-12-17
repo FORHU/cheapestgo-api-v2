@@ -192,6 +192,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
         conversations.push(empty.id);
         const app = express();
         app.use(cookieParser());
+        app.use(express.json());
         app.use('/admin', admin);
         app.use(errorMiddleware);
         await new Promise<void>((done) => {
@@ -214,6 +215,56 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
         }
         await prisma.users.deleteMany({ where: { id: { in: users } } });
         await prisma.$disconnect();
+    });
+    it('limits pricing changes to admins, isolates brands and preserves recorded markup after a switch', async () => {
+        const endpoint = origin + '/admin/settings/hotel-markup';
+        function change(payload: unknown, token = cookie) {
+            return fetch(endpoint, { method: 'PATCH', headers: { cookie: token, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        }
+        expect((await change({ brand: 'AirangGo', enabled: false }, denied)).status).toBe(403);
+        expect((await change({ brand: 'All', enabled: false })).status).toBe(422);
+        expect((await change({ brand: 'AirangGo', enabled: 'false' })).status).toBe(422);
+        expect((await change({ brand: 'CheapestGo', enabled: false })).status).toBe(200);
+        try {
+            const response = await fetch(endpoint, { headers: { cookie } });
+            expect(await response.json()).toEqual({ settings: [
+                { brand: 'CheapestGo', enabled: false }, { brand: 'AirangGo', enabled: true },
+            ] });
+            const report = await read('markup', { brand: 'CheapestGo' });
+            const group = report.groups.find(g => g.segment === 'Markup charged')!;
+            expect(group).toMatchObject({ product: 'Hotel', currency: 'USD', count: 1 });
+            expect(Number(group.value)).toBe(18);
+            expect(Number(group.base)).toBe(120);
+            const records = await details('markup', { group: groupKey(group) });
+            expect(records.items.map(r => Number(r.value))).toEqual([18]);
+            expect((await read('markup', { brand: 'AirangGo' })).groups).toEqual([]);
+            expect((await change({ brand: 'CheapestGo', enabled: true })).status).toBe(200);
+        } finally {
+            await prisma.hotel_markup_settings.deleteMany({ where: { brand: 'CheapestGo' } });
+        }
+    });
+    it('distinguishes zero from missing markup and keeps charge currencies separate', async () => {
+        const date = '2003-05-12';
+        const created = new Date(date + 'T02:00:00Z');
+        const room = {
+            user_id: userId, provider: 'test', source_brand: 'AirangGo', total_price: 120,
+            status: 'confirmed', property_name: 'Hotel', room_name: 'Room', created_at: created,
+            check_in: at, check_out: at, holder_email: 'fixture@example.test', holder_first_name: 'Test', holder_last_name: 'Guest',
+        };
+        await prisma.bookings.createMany({ data: [
+            { ...room, booking_id: randomUUID(), currency: 'USD', provider_metadata: { markupAmount: 0 } },
+            { ...room, booking_id: randomUUID(), currency: 'USD', provider_metadata: {} },
+            { ...room, booking_id: randomUUID(), currency: 'PHP', provider_metadata: { markupAmount: 10 } },
+            { ...room, booking_id: randomUUID(), currency: 'PHP', provider_metadata: { markupAmount: 50 }, status: 'cancelled' },
+        ] });
+        const result = await body('markup', { from: date, to: date, charts: '1', brand: 'AirangGo' }) as {
+            groups: ReportGroup[]; sales: {currency: string; periods: {amount: string | null}[]}[];
+        };
+        expect(result.groups.map(g => [g.segment, g.currency, g.value === null ? null : Number(g.value), g.count])).toEqual([
+            ['Markup charged', 'PHP', 10, 1], ['Markup unavailable', 'USD', null, 1], ['No markup charged', 'USD', 0, 1],
+        ]);
+        expect(result.sales.map(s => [s.currency, s.periods[0].amount === null ? null : Number(s.periods[0].amount)]))
+            .toEqual([['PHP', 10], ['USD', null]]);
     });
     it('requires report permission, validates dates and rejects malformed drill-downs', async () => {
         expect((await get('revenue', {}, '')).status).toBe(401);
