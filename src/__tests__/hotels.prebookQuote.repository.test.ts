@@ -30,6 +30,7 @@ import { HotelsRepository } from '@/repositories/hotels.repository';
 const repo = new HotelsRepository();
 
 const quote = (over: Record<string, unknown> = {}) => ({
+    markupEnabled: false,
     prebookId: 'MOCK:abc',
     net:       131155,
     gross:     145728,
@@ -102,6 +103,7 @@ describe('saving a prebook quote', () => {
         await repo.savePrebookQuote(quote());
 
         expect(written().currency).toBe('KRW');
+        expect(written().markup_enabled).toBe(false);
     });
 
     /** Re-quoting the same token must replace the figure, not leave a stale one to charge from. */
@@ -117,14 +119,14 @@ describe('saving a prebook quote', () => {
 describe('reading a prebook quote back', () => {
     it('hands back plain numbers, keeping Prisma Decimals at the boundary', async () => {
         db.findUnique.mockResolvedValue({
-            gross: { toNumber: () => 145728 }, currency: 'KRW',
+            markup_enabled: false, gross: { toNumber: () => 145728 }, currency: 'KRW',
             expires_at: new Date('2026-11-10T03:00:00.000Z'),
         });
 
         const found = await repo.findPrebookQuote('MOCK:abc');
 
         expect(found).toEqual({
-            gross: 145728, currency: 'KRW', expires_at: new Date('2026-11-10T03:00:00.000Z'),
+            markup_enabled: false, gross: 145728, currency: 'KRW', expires_at: new Date('2026-11-10T03:00:00.000Z'),
         });
     });
 

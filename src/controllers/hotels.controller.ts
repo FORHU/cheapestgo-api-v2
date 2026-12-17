@@ -6,7 +6,7 @@ import { HotelsService } from '@/services/hotels.service';
 import { getPlaceDetails, geocode as geoCodePlace } from '@/lib/google/places';
 import { config } from '@/config';
 import { nightsBetween } from '@/lib/hotels/nights';
-import { attachStayTotals } from '@/lib/hotels/stayTotal';
+import { attachStayTotals, hotelDisplayPrices } from '@/lib/hotels/stayTotal';
 import { fetchHotelContentPatches } from '@/lib/hotels/contentPatches';
 import { destinationInventory, inventoryScope } from '@/lib/hotels/destinationInventory';
 import type { HotelSearchParams, HotelBatchRate } from '@/types/hotels';
@@ -189,7 +189,8 @@ export class HotelsController {
     property = async (req: Request, res: Response, next: NextFunction) => {
         try {
             const { id } = z.object({ id: z.string() }).parse(req.params);
-            const { checkIn, checkOut, adults, children } = z.object({
+            const { checkIn, checkOut, adults, children, currency } = z.object({
+                currency: z.string().length(3).optional(),
                 checkIn:  z.string().optional(),
                 checkOut: z.string().optional(),
                 adults:   z.coerce.number().int().min(1).optional(),
@@ -198,7 +199,7 @@ export class HotelsController {
 
             const stay = resolveStayDates(checkIn, checkOut);
             const [result, maintenance] = await Promise.all([
-                svc.getProperty(id, { ...stay, adults, children }),
+                svc.getProperty(id, { ...stay, adults, children, currency }),
                 svc.staysUnderMaintenance(),
             ]);
             // Carried on the response rather than short-circuiting it: the hotel's photos,
@@ -362,6 +363,7 @@ export class HotelsController {
                 // The room's stay total, in `currency`, as the traveller was last shown it. When it
                 // has moved the response carries `priceChange` so the checkout can say so.
                 expectedTotal: z.coerce.number().positive().optional(),
+                expectedChargedTotal: z.coerce.number().positive().optional(),
             }).parse(req.body);
             const result = await svc.preBook(body);
             res.json(result);
@@ -711,6 +713,7 @@ export class HotelsController {
                     parentCity: body.canonicalCity, placeId: body.placeId, bbox: body.bbox });
                 catalogParams.candidateCodes = await destinationInventory(catalogParams);
             }
+            const retailRequest = hotelDisplayPrices(body.currency);
             const inventoryRequest: Promise<any[]> = scope ? getInstantHotelCatalog(catalogParams) : useCatalog
                 ? Promise.race([
                     getInstantHotelCatalog(catalogParams),
@@ -757,7 +760,7 @@ export class HotelsController {
                     catalogIdSet.add(rate.hotelId);
                     return [{ ...hotel, ...rate, priceLoading: false }];
                 });
-                if (cards.length) emit({ type: 'hotels', data: attachStayTotals(cards, stayNights), source: 'availability' });
+                if (cards.length) emit({ type: 'hotels', data: attachStayTotals(cards, stayNights, retail), source: 'availability' });
             };
             let firstPassStarted = 0;
             const startSearch = () => {
@@ -773,7 +776,7 @@ export class HotelsController {
             // Once membership and country are known, Hotel-X can price the IDs while the
             // database supplies card content. A country inferred from the cards still waits.
             const pricing = scope && body.countryCode && !disconnected() ? startSearch() : undefined;
-            const inventory = await inventoryRequest;
+            const [inventory, retail] = await Promise.all([inventoryRequest, retailRequest]);
             if (scope) for (const hotel of inventory) candidates.set(String(hotel.id), hotel);
             const catalogHotels = scope ? inventory.slice(0, 300) : inventory;
             if (!disconnected() && catalogHotels.length > 0) {
@@ -798,14 +801,15 @@ export class HotelsController {
             if (disconnected()) return;
 
             for (const hotel of catalogHotels) catalogIdSet.add(String(hotel.id));
-            catalogReady = true;
-            for (const batch of buffered) onRates(batch);
-            buffered.length = 0;
             searchArgs.countryCode = body.countryCode;
             if (scope && !pricing) {
                 searchArgs.candidateCodes = catalogParams.candidateCodes.filter((id: string) => candidates.has(id));
             }
-            const tgxResult = await (pricing ?? startSearch());
+            const supplierResult = pricing ?? startSearch();
+            catalogReady = true;
+            for (const batch of buffered) onRates(batch);
+            buffered.length = 0;
+            const tgxResult = await supplierResult;
 
             const firstPassMs = Date.now() - firstPassStarted;
 
@@ -817,7 +821,7 @@ export class HotelsController {
 
             const matched = (Array.isArray(tgxResult.data) ? tgxResult.data : []).filter(
                 (h: any) => !scope || candidates.has(h.hotelId || h.id));
-            const tgxHotels: any[] = attachDistance(attachStayTotals(matched, stayNights), body);
+            const tgxHotels: any[] = attachDistance(attachStayTotals(matched, stayNights, retail), body);
             const tgxHotelIdSet      = new Set(tgxHotels.map((h: any) => h.hotelId || h.id));
             const newTgxHotels       = tgxHotels.filter((h: any) => !catalogIdSet.has(h.hotelId || h.id));
 
@@ -825,7 +829,8 @@ export class HotelsController {
                 const prices = tgxHotels.map((h: any) => ({
                     hotelId:       h.hotelId || h.id,
                     price:         h.price,
-                    stayTotal:    h.stayTotal,
+                    stayTotal:     h.stayTotal,
+                    retail:        h.retail,
                     currency:      h.currency,
                     offerId:       h.offerId,
                     refundableTag: h.refundableTag,
@@ -930,7 +935,7 @@ export class HotelsController {
                     });
 
                 const secondHotels: any[] = attachDistance(
-                    attachStayTotals(Array.isArray(second.data) ? second.data : [], stayNights), body);
+                    attachStayTotals(Array.isArray(second.data) ? second.data : [], stayNights, retail), body);
                 const known = new Set([...tgxHotelIdSet, ...catalogIdSet]);
                 extraHotels = secondHotels.filter((h: any) => !known.has(h.hotelId || h.id));
                 console.log(`[stream] Second pass: ${secondHotels.length} hotels in ${Date.now() - t0}ms, ${extraHotels.length} of them new`);
@@ -943,7 +948,8 @@ export class HotelsController {
                         data: extraHotels.map((h: any) => ({
                             hotelId:       h.hotelId || h.id,
                             price:         h.price,
-                            stayTotal:    h.stayTotal,
+                            stayTotal:     h.stayTotal,
+                            retail:        h.retail,
                             currency:      h.currency,
                             offerId:       h.offerId,
                             refundableTag: h.refundableTag,

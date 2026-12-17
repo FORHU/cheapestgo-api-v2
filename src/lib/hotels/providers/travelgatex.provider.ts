@@ -11,6 +11,7 @@
  * `lib/hotels/search.ts` or `lib/hotels/travelgatex.ts` changes.
  */
 
+import { supplierQuoteReference } from '@/lib/hotels/quoteReference';
 import { runTgxSearch } from '@/lib/hotels/search';
 import { quoteTgx, bookTgx, cancelTgx } from '@/lib/hotels/travelgatex';
 import { nightsBetween } from '@/lib/hotels/nights';
@@ -63,9 +64,10 @@ export interface TravelgateXProviderOptions {
 // ─── Helpers lifted from the service ──────────────────────────────────────────
 
 /** An option token is a run of one-letter-keyed segments: `d` hotel, `b` in, `c` out, `h` nationality. */
-export function parseTgxOptionToken(token: string): {
+export function parseTgxOptionToken(reference: string): {
     hotelCode: string | null; checkIn: string | null; checkOut: string | null; nationality: string;
 } {
+    const token = supplierQuoteReference(reference);
     const segs: Record<string, string> = {};
     const separator = token.includes('!~|') ? '!~|' : '[';
     for (const seg of token.split(separator)) {
