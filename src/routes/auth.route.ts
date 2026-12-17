@@ -319,15 +319,16 @@ router.get('/google/callback', async (req: Request, res: Response) => {
         // Where inside that origin to land, recorded the same way and read with the same
         // precedence. Sanitised again on the way out: it has been through a Redis value and a
         // cookie since it was written, and neither is a place we control.
-        const returnPath = safeReturnPath(
-            await redis.get(`oauth:return:${state}`).catch(() => null)
-            ?? req.cookies?.oauth_return_path
-            ?? null,
-        );
+        const returnKey   = `oauth:return:${state}`;
+        const redisReturn = await redis.get(returnKey).catch(() => null);
+        const returnPath  = safeReturnPath(redisReturn ?? req.cookies?.oauth_return_path ?? null);
 
-        // Consume the state so it can't be replayed
+        // Consume the state so it can't be replayed. Each delete is guarded by its own read
+        // having answered, the way the state delete below already was: there is nothing to
+        // remove when Redis held nothing, and an unconditional call is one more thing that can
+        // throw inside the handler whose catch turns everything into `oauth_failed`.
         if (redisOk) await redis.del(redisKey).catch(() => {});
-        await redis.del(`oauth:return:${state}`).catch(() => {});
+        if (redisReturn) await redis.del(returnKey).catch(() => {});
         res.clearCookie('oauth_state', COOKIE_OPTIONS);
         res.clearCookie('oauth_provider', COOKIE_OPTIONS);
         res.clearCookie('oauth_origin', COOKIE_OPTIONS);
