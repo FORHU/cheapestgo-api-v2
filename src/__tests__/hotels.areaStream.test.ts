@@ -31,6 +31,7 @@ const { query } = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock('@/lib/prisma', () => ({
     prisma: {
         $queryRaw: query,
+        hotel_markup_settings: { findUnique: async () => null },
         hotel_content: {
             findMany: async ({ where }: { where: { hotel_id: { in: string[] } } }) =>
                 rows.filter((r) => where.hotel_id.in.includes(r.hotel_id)),
