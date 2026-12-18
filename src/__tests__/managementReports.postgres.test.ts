@@ -22,7 +22,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
     const id = randomUUID();
     const users: string[] = [];
     const conversations: string[] = [];
-    let userId: string, cookie: string, denied: string, origin: string, server: Server;
+    let hotelId: string, userId: string, cookie: string, denied: string, origin: string, server: Server;
     type ReportGroup = {
         brand: string;
         product: string;
@@ -80,7 +80,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
                 charged_price: 120,
                 supplier_cost: 100,
                 currency: 'USD',
-                provider_metadata: { markupAmount: 18, supplierCurrency: 'USD' },
+                provider_metadata: { markupAmount: 18, supplierCurrency: 'USD', stripeFee: 3.60, stripeNet: 116.40, stripeFeeCurrency: 'USD' },
                 created_at: at,
                 status: 'confirmed',
                 property_name: 'Test Hotel',
@@ -92,6 +92,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
                 holder_last_name: 'Customer',
             },
         });
+        hotelId = hotel.id;
         await prisma.hotel_bookings.create({
             data: {
                 booking_reference: id,
@@ -266,6 +267,17 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
         expect(result.sales.map(s => [s.currency, s.periods[0].amount === null ? null : Number(s.periods[0].amount)]))
             .toEqual([['PHP', 10], ['USD', null]]);
     });
+    it('serves the booking financial breakdown within the selected brand and report permissions', async () => {
+        const url = origin + '/admin/bookings/bookings/' + hotelId + '/earnings';
+        const res = await fetch(url + '?brand=CheapestGo', { headers: { cookie } });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ supplierCost: { amount: 100, currency: 'USD' }, markup: { amount: 18 },
+            travelerPaid: { amount: 120 }, stripeFee: { amount: 3.6 }, stripeNet: { amount: 116.4 },
+            income: { amount: 16.4, currency: 'USD' }, converted: false });
+        expect((await fetch(url + '?brand=AirangGo', { headers: { cookie } })).status).toBe(404);
+        expect((await fetch(url, { headers: { cookie: denied } })).status).toBe(403);
+    });
+
     it('requires report permission, validates dates and rejects malformed drill-downs', async () => {
         expect((await get('revenue', {}, '')).status).toBe(401);
         expect((await get('support', { group: '{}' }, denied)).status).toBe(403);

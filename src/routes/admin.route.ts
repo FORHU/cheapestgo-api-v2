@@ -17,6 +17,7 @@ import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
 import { bookingHistory, listAdminBookings, bookingSources, bookingProducts } from '@/repositories/adminBookings.repository';
+import { readHotelEarnings } from '@/services/hotelEarnings.service';
 import { readStaffDuffelOrder } from '@/services/staffDuffelOrder.service';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
@@ -123,6 +124,13 @@ router.get('/bookings/:source/:id/history', requirePermission('bookings.view'), 
     try {
         const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
         res.set('Cache-Control', 'no-store').json(await bookingHistory(source, id));
+    } catch (err) { next(err); }
+});
+
+router.get('/bookings/bookings/:id/earnings', requirePermission('bookings.view'), requirePermission('reports.view'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        res.set('Cache-Control', 'no-store').json(await readHotelEarnings(id, readBrand(req.query.brand)));
     } catch (err) { next(err); }
 });
 
@@ -752,7 +760,7 @@ router.post('/notifications', requirePermission('notifications.manage'), async (
 // ─── C5: settings, search, brand view and supplier health ────────────────────
 
 const managePricing = requirePermission('system_settings.manage', async req =>
-    req.user?.role === 'admin');
+    ['admin', 'super_admin'].includes(req.user!.role));
 
 router.get('/settings/hotel-markup', managePricing, async (req, res, next) => {
     try {
