@@ -8,6 +8,8 @@ import { AppError } from '@/middleware/error.middleware';
 import { openEventStream } from '@/lib/support/stream';
 import multer from 'multer';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/support/attachments';
+import { privateAttachmentResponse, sendAttachment } from '@/lib/support/sendAttachment';
+import { issueAttachmentTicket, redeemAttachmentTicket } from '@/lib/support/attachmentTicket';
 import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
 
 /**
@@ -50,6 +52,20 @@ router.get('/availability', searchRateLimit, async (_req: Request, res: Response
             // refused: a bucket is deployment configuration, not something a customer can fix.
             attachments: attachmentsConfigured(),
         } });
+    } catch (err) { next(err); }
+});
+
+router.use('/attachments', privateAttachmentResponse);
+
+// Installed mobile apps open the file in a separate browser that has no app session.
+router.get('/attachments/:id/open', async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        // A link preview performing HEAD must not spend the customer's ticket.
+        if (req.method === 'HEAD') return res.set('Allow', 'GET').sendStatus(405);
+        const userId = await redeemAttachmentTicket(id, req.query.ticket);
+        if (!userId) throw new AppError(404, 'Attachment link expired. Reopen the file from your chat.', 'NOT_FOUND');
+        await sendAttachment(res, await svc.readableAttachment({ id: userId }, id));
     } catch (err) { next(err); }
 });
 
@@ -149,18 +165,17 @@ router.post('/conversation/:id/attachments', upload.single('file'), async (req: 
     } catch (err) { next(err); }
 });
 
-/**
- * The bytes, by way of a redirect to a five-minute signed URL (ADR-0040).
- *
- * Nothing is served from the bucket directly and no URL is ever stored: what is in the
- * transcript is an id, and whether this caller may read it is decided here, now — so a
- * conversation reassigned later changes what can be fetched immediately.
- */
 router.get('/attachments/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        const url = await svc.attachmentUrl({ id: req.user!.sub }, id);
-        return res.redirect(302, url);
+        const userId = req.user!.sub;
+        const attachment = await svc.readableAttachment({ id: userId }, id);
+        // Native redirectTarget sends this header. Customer and staff browser links are plain navigations.
+        if (req.method === 'GET' && req.get('X-Requested-By') === 'cheapestgo-client' && !req.get('Sec-Fetch-Mode')) {
+            const ticket = await issueAttachmentTicket(id, userId);
+            return res.redirect(302, `${req.baseUrl}/attachments/${id}/open?ticket=${ticket}`);
+        }
+        await sendAttachment(res, attachment);
     } catch (err) { next(err); }
 });
 
