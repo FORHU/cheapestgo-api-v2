@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma';
 import { config } from '@/config';
-import { canonicalBrandName } from '@/lib/brand';
+import { canonicalBrandName, staffConsoleOrigin } from '@/lib/brand';
 import { sendMail } from '@/lib/email/mailer';
 import { logger } from '@/lib/logger';
 
@@ -37,7 +37,7 @@ export async function deliverCaseNotifications() {
             const staff = n.kind === 'reminder';
             const lang = n.locale.split('-')[0] as keyof typeof copy;
             const [title, action] = staff ? ['Your support update is due', 'Open the support inbox'] : copy[lang] ?? copy.en;
-            const url = staff ? new URL('/support', process.env.STAFF_SITE_URL || 'https://staff.cheapestgo.com') : new URL(['ko','ja','zh'].includes(lang) ? '/' + lang + '/help' : '/help', config.SITE_URL);
+            const url = staff ? new URL('/support', staffConsoleOrigin()) : new URL(['ko','ja','zh'].includes(lang) ? '/' + lang + '/help' : '/help', config.SITE_URL);
             url.searchParams.set(staff ? 'conversation' : 'supportCase', n.conversation_id);
             const safeRef = n.reference.replace(/[^A-Za-z0-9-]/g, '');
             const result = await sendMail({ to: n.recipient, subject: `${brand} · ${title} · ${safeRef}`,
