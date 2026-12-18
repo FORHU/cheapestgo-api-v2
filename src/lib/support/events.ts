@@ -35,7 +35,7 @@ export interface SupportEvent {
      */
     messageId: string | null;
     /** Only resolution changes how the customer can use the conversation. */
-    status?: 'resolved';
+    status?: 'resolved' | 'case_updated';
 }
 
 type Handler = (event: SupportEvent) => void;
@@ -86,7 +86,7 @@ function ensureListening(): Promise<void> {
                     if (typeof parsed.c !== 'string') return;
                     if (parsed.m !== null && typeof parsed.m !== 'string') return;
                     event = { conversationId: parsed.c, messageId: parsed.m };
-                    if (parsed.status === 'resolved') event.status = 'resolved';
+                    if (parsed.status === 'resolved' || parsed.status === 'case_updated') event.status = parsed.status;
                 } catch {
                     return;   // Not ours, or truncated. Nothing sensible to do with it.
                 }

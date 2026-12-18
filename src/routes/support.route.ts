@@ -21,6 +21,7 @@ import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1 } });
 import { searchRateLimit } from '@/middleware/rate-limit.middleware';
 import { getSupportAvailability } from '@/lib/support/availability';
+import { typicalReplyMinutes } from '@/lib/support/replyTimes';
 import { nextOpening } from '@/lib/support/hours';
 
 /**
@@ -44,7 +45,12 @@ const svc = new SupportService();
 router.get('/availability', searchRateLimit, async (_req: Request, res: Response, next: NextFunction) => {
     try {
         const { humanAvailable, hours } = await getSupportAvailability();
+        const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: hours.timezone })
+            .format(new Date()).toLowerCase() as keyof typeof hours.days;
+        const window = hours.days[day];
         return res.json({ success: true, data: {
+            hoursToday: window ? `${window.open}–${window.close} (${hours.timezone})` : null,
+            typicalMinutes: humanAvailable ? await typicalReplyMinutes(canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME)).catch(() => null) : null,
             humanAvailable, hours, nextOpening: nextOpening(hours, new Date()),
             // So the widget can hide the paperclip rather than offer an upload that would be
             // refused: a bucket is deployment configuration, not something a customer can fix.
@@ -71,7 +77,7 @@ router.post('/conversation', async (req: Request, res: Response, next: NextFunct
 /** The caller's conversation and its transcript. `null` when they have never opened one. */
 router.get('/conversation', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const found = await svc.getConversation(req.user!.sub);
+        const found = await svc.getConversation(req.user!.sub, z.string().uuid().optional().parse(req.query.case));
         return res.json({ success: true, data: found });
     } catch (err) { next(err); }
 });
@@ -85,7 +91,7 @@ router.get('/conversation', async (req: Request, res: Response, next: NextFuncti
  */
 router.get('/stream', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const found = await svc.getConversation(req.user!.sub);
+        const found = await svc.getConversation(req.user!.sub, z.string().uuid().optional().parse(req.query.case));
         if (!found) {
             // Nothing to follow yet. Said plainly so the widget can wait rather than retry.
             return res.status(204).end();
@@ -93,7 +99,7 @@ router.get('/stream', async (req: Request, res: Response, next: NextFunction) =>
         await openEventStream(res, {
             conversationId: found.conversation.id,
             // The customer sees messages and resolution. Staff assignments and notes stay internal.
-            relay: (event) => event.messageId !== null || event.status === 'resolved',
+            relay: (event) => event.messageId !== null || event.status === 'resolved' || event.status === 'case_updated',
         });
     } catch (err) { next(err); }
 });
@@ -164,14 +170,23 @@ router.get('/attachments/:id', async (req: Request, res: Response, next: NextFun
     } catch (err) { next(err); }
 });
 
+router.post('/conversation/:id/read', async (req, res, next) => {
+    try {
+        await new SupportRepository().markReplyRead(z.string().uuid().parse(req.params.id), req.user!.sub,
+            z.string().uuid().parse(req.body?.messageId));
+        res.json({ success: true });
+    } catch (err) { next(err); }
+});
+
 router.post('/conversation/:id/messages', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id }   = z.object({ id: z.string().uuid() }).parse(req.params);
-        const { body, attachmentIds } = z.object({
+        const { body, attachmentIds, followUp } = z.object({
+            followUp: z.boolean().optional(),
             body:          z.string().min(1).max(4000),
             attachmentIds: z.array(z.string().uuid()).max(5).optional(),
         }).parse(req.body ?? {});
-        const message = await svc.sendMessage(req.user!.sub, id, body, attachmentIds ?? []);
+        const message = await svc.sendMessage(req.user!.sub, id, body, attachmentIds ?? [], followUp);
         return res.status(201).json({ success: true, data: message });
     } catch (err) { next(err); }
 });

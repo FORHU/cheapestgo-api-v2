@@ -1,3 +1,4 @@
+import { AppError } from '@/middleware/error.middleware';
 import { Prisma } from '@prisma/client';
 import { recordBrand, type StaffBrand } from '@/lib/admin/staffBrand';
 import { prisma } from '@/lib/prisma';
@@ -28,6 +29,10 @@ export interface SupportConversationRow {
     priority:           string | null;
     created_at:         Date;
     last_message_at:    Date;
+    waiting_on?: string;
+    next_update_at?: Date | null;
+    owner_name?: string | null;
+    refund_issued?: boolean;
 }
 
 export interface SupportMessageRow {
@@ -47,8 +52,12 @@ export interface SupportMessageRow {
 /** Every column a conversation is read through, so the shape cannot drift between queries. */
 const CONVERSATION_COLUMNS = Prisma.sql`
     id, user_id, status, locale, source_brand, assigned_admin_id,
-    reference, priority, created_at, last_message_at
+    reference, priority, created_at, last_message_at, waiting_on, next_update_at
 `;
+
+const PUBLIC_CASE_COLUMNS = Prisma.sql`${CONVERSATION_COLUMNS},
+    (SELECT NULLIF(split_part(trim(u.first_name),' ',1),'') FROM users u WHERE u.id=c.assigned_admin_id AND u.first_name NOT LIKE '%@%') AS owner_name,
+    EXISTS(SELECT 1 FROM staff_refunds r WHERE r.conversation_id=c.id AND r.status='complete' AND r.provider_ref IS NOT NULL) AS refund_issued`;
 
 /** The queues an Agent works from. */
 export type InboxFilter = 'unassigned' | 'mine' | 'assigned' | 'resolved';
@@ -80,8 +89,8 @@ export class SupportRepository {
      */
     async findLatestByUser(userId: string): Promise<SupportConversationRow | null> {
         const rows = await prisma.$queryRaw<SupportConversationRow[]>(Prisma.sql`
-            SELECT ${CONVERSATION_COLUMNS}
-              FROM support_conversations
+            SELECT ${PUBLIC_CASE_COLUMNS}
+              FROM support_conversations c
              WHERE user_id = ${userId}::uuid
              ORDER BY last_message_at DESC
              LIMIT 1
@@ -91,8 +100,8 @@ export class SupportRepository {
 
     async findById(conversationId: string): Promise<SupportConversationRow | null> {
         const rows = await prisma.$queryRaw<SupportConversationRow[]>(Prisma.sql`
-            SELECT ${CONVERSATION_COLUMNS}
-              FROM support_conversations
+            SELECT ${PUBLIC_CASE_COLUMNS}
+              FROM support_conversations c
              WHERE id = ${conversationId}::uuid
              LIMIT 1
         `);
@@ -127,12 +136,12 @@ export class SupportRepository {
     /** Oldest first: a transcript is read in the order it was said. */
     async listMessages(conversationId: string, limit = 200): Promise<SupportMessageRow[]> {
         return prisma.$queryRaw<SupportMessageRow[]>(Prisma.sql`
-            SELECT id, conversation_id, sender_type, sender_admin_id, body, notice_code, created_at,
+            SELECT * FROM (SELECT id, conversation_id, sender_type, sender_admin_id, body, notice_code, created_at,
                    translated_body, translated_lang, translation_status
               FROM support_messages
              WHERE conversation_id = ${conversationId}::uuid
-             ORDER BY created_at ASC, id ASC
-             LIMIT ${limit}
+             ORDER BY created_at DESC, id DESC
+             LIMIT ${limit}) recent ORDER BY created_at, id
         `);
     }
 
@@ -150,28 +159,44 @@ export class SupportRepository {
         senderAdminId?: string | null;
         noticeCode?:    string | null;
         sourceBrand?:   string;
+        followUp?: boolean;
+        adminOverride?: boolean;
     }): Promise<SupportMessageRow> {
-        const [message] = await prisma.$transaction([
-            prisma.$queryRaw<SupportMessageRow[]>(Prisma.sql`
-                INSERT INTO support_messages (conversation_id, sender_type, sender_admin_id, body, notice_code, source_brand)
-                VALUES (
-                    ${input.conversationId}::uuid,
-                    ${input.sender},
-                    ${input.senderAdminId ?? null}::uuid,
-                    ${input.body},
-                    ${input.noticeCode ?? null},
-                    ${input.sourceBrand ?? null}
-                )
-                RETURNING id, conversation_id, sender_type, sender_admin_id, body, notice_code, created_at,
-                          translated_body, translated_lang, translation_status
-            `),
-            prisma.$executeRaw(Prisma.sql`
-                UPDATE support_conversations
-                   SET last_message_at = now(), updated_at = now()
-                 WHERE id = ${input.conversationId}::uuid
-            `),
-        ]);
-        return (message as SupportMessageRow[])[0];
+        return prisma.$transaction(async tx => {
+            const [c] = await tx.$queryRaw<{ status: SupportStatus; assigned_admin_id: string | null }[]>`
+                SELECT status, assigned_admin_id FROM support_conversations WHERE id=${input.conversationId}::uuid FOR UPDATE`;
+            if (!c) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
+            const guest = input.sender === 'guest' || input.sender === 'customer';
+            const reopening = c.status === 'resolved' && guest && input.followUp;
+            if (c.status === 'resolved' && !reopening) throw new AppError(409, 'Conversation is resolved.', 'SUPPORT_RESOLVED');
+            if (input.sender === 'agent' && !input.adminOverride && c.assigned_admin_id !== input.senderAdminId) {
+                throw new AppError(409, 'Conversation ownership changed.', 'SUPPORT_ASSIGNMENT_CHANGED');
+            }
+            const [message] = await tx.$queryRaw<SupportMessageRow[]>`
+                INSERT INTO support_messages (conversation_id,sender_type,sender_admin_id,body,notice_code,source_brand)
+                VALUES (${input.conversationId}::uuid,${input.sender},${input.senderAdminId ?? null}::uuid,
+                        ${input.body},${input.noticeCode ?? null},${input.sourceBrand ?? null}) RETURNING *`;
+            const owner = reopening ? null : c.assigned_admin_id ?? input.senderAdminId ?? null;
+            await tx.$executeRaw`UPDATE support_conversations SET last_message_at=now(), updated_at=now(),
+                assigned_admin_id=${owner}::uuid,
+                status=CASE WHEN ${Boolean(reopening)} THEN 'waiting_human' WHEN ${input.sender === 'agent'} THEN 'human_active' ELSE status END,
+                waiting_on=CASE WHEN ${Boolean(reopening)} OR (${guest} AND waiting_on='traveler') THEN 'team' ELSE waiting_on END,
+                next_update_at=CASE WHEN ${Boolean(reopening)} THEN NULL ELSE next_update_at END
+                WHERE id=${input.conversationId}::uuid`;
+            if (owner && !c.assigned_admin_id && input.sender === 'agent') {
+                await tx.$executeRaw`INSERT INTO support_assignment_events (conversation_id,kind,to_admin_id,actor_admin_id)
+                    VALUES (${input.conversationId}::uuid,'assigned',${owner}::uuid,${owner}::uuid)`;
+            }
+            if (input.sender === 'agent') {
+                await tx.$executeRaw`INSERT INTO support_case_notifications (conversation_id,kind,message_id,due_at)
+                    VALUES (${input.conversationId}::uuid,'reply',${message.id}::uuid,now()+interval '5 minutes')
+                    ON CONFLICT (conversation_id,kind) DO UPDATE SET message_id=excluded.message_id,
+                    due_at=excluded.due_at,delivery_id=gen_random_uuid()`;
+            } else if (guest) {
+                await tx.$executeRaw`DELETE FROM support_case_notifications WHERE conversation_id=${input.conversationId}::uuid AND kind='reply'`;
+            }
+            return message;
+        });
     }
 
     /**
@@ -219,7 +244,7 @@ export class SupportRepository {
      * The row is locked while the move is decided, so two admins assigning at the same moment
      * cannot each read the old owner and write a different new one.
      */
-    async assign(conversationId: string, toAdminId: string, actorAdminId: string): Promise<'moved' | 'already' | 'resolved' | 'missing' | 'ineligible'> {
+    async assign(conversationId: string, toAdminId: string, actorAdminId: string, onlyUnassigned = false): Promise<'moved' | 'already' | 'resolved' | 'missing' | 'ineligible' | 'taken'> {
         return prisma.$transaction(async (tx) => {
             const [before] = await tx.$queryRaw<{ assigned_admin_id: string | null; status: string }[]>(Prisma.sql`
                 SELECT assigned_admin_id, status FROM support_conversations
@@ -227,6 +252,7 @@ export class SupportRepository {
             `);
             if (!before) return 'missing' as const;
             if (before.status === 'resolved') return 'resolved' as const;
+            if (onlyUnassigned && before.assigned_admin_id && before.assigned_admin_id !== toAdminId) return 'taken' as const;
             const recipients = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
                 SELECT u.id FROM users u WHERE u.id = ${toAdminId}::uuid AND ${ELIGIBLE_RECIPIENT} FOR SHARE OF u
             `);
@@ -246,6 +272,29 @@ export class SupportRepository {
             `);
             return 'moved' as const;
         });
+    }
+
+    async setProgress(id: string, owner: string, isAdmin: boolean, waitingOn: string, due: Date | null) {
+        return prisma.$transaction(async tx => {
+            const updated = await tx.$executeRaw`UPDATE support_conversations SET waiting_on=${waitingOn},
+                next_update_at=${due}::timestamptz WHERE id=${id}::uuid AND status <> 'resolved'
+                AND assigned_admin_id IS NOT NULL AND (assigned_admin_id=${owner}::uuid OR ${isAdmin})`;
+            if (!updated) return false;
+            if (due) {
+                await tx.$executeRaw`INSERT INTO support_case_notifications(conversation_id,kind,due_at)
+                    VALUES (${id}::uuid,'reminder',${due}) ON CONFLICT (conversation_id,kind)
+                    DO UPDATE SET due_at=excluded.due_at,delivery_id=gen_random_uuid()`;
+            } else {
+                await tx.$executeRaw`DELETE FROM support_case_notifications WHERE conversation_id=${id}::uuid AND kind='reminder'`;
+            }
+            return true;
+        });
+    }
+
+    async markReplyRead(id: string, user: string, message: string) {
+        await prisma.$executeRaw`DELETE FROM support_case_notifications n USING support_conversations c
+            WHERE n.conversation_id=c.id AND c.id=${id}::uuid AND c.user_id=${user}::uuid
+            AND n.kind='reply' AND n.message_id=${message}::uuid`;
     }
 
     /** Back to the queue, never to a named colleague. */
