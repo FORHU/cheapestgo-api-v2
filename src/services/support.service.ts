@@ -155,7 +155,7 @@ export class SupportService {
     /**
      * Open the caller's conversation, or resume the one they already have.
      *
-     * A resolved conversation is finished and is never reopened. The caller gets a new one
+     * Starting a new question after resolution creates a separate conversation
      * with its own Chat Reference, and the resolved one becomes history they can read back.
      * v1 reopened on merely opening the widget, so a single reference accumulated unrelated
      * topics across days and each was credited again to whoever resolved it next — which
@@ -197,8 +197,7 @@ export class SupportService {
      * ADR-0027's Capability Link, where possession of the uuid *is* the authorisation — a
      * support transcript is not a resource we hand out links to.
      *
-     * A resolved conversation does not accept messages. Reopening by replying would put a
-     * message where nobody is looking: resolved chats are out of the Agent's queue.
+     * Only an explicit follow-up may reopen a resolved conversation and put it back in the queue.
      */
     async sendMessage(userId: string, conversationId: string, body: string, attachmentIds: string[] = [], followUp = false) {
         const text = body.trim();
@@ -386,13 +385,14 @@ export class SupportService {
         fileName: string;
         bytes: Buffer;
         as: 'guest' | 'agent';
+        followUp?: boolean;
     }) {
         const row = await this.repo.findById(input.conversationId);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
 
         if (input.as === 'guest') {
             if (row.user_id !== input.actor.id) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
-            if (row.status === 'resolved') {
+            if (row.status === 'resolved' && !input.followUp) {
                 throw new AppError(409, 'This conversation has been resolved. Start a new one.', 'SUPPORT_RESOLVED');
             }
         } else {

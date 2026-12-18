@@ -179,15 +179,17 @@ export class SupportRepository {
             const owner = reopening ? null : c.assigned_admin_id ?? input.senderAdminId ?? null;
             await tx.$executeRaw`UPDATE support_conversations SET last_message_at=now(), updated_at=now(),
                 assigned_admin_id=${owner}::uuid,
+                source_brand=coalesce(nullif(source_brand,''),${input.sourceBrand ?? null}),
                 status=CASE WHEN ${Boolean(reopening)} THEN 'waiting_human' WHEN ${input.sender === 'agent'} THEN 'human_active' ELSE status END,
                 waiting_on=CASE WHEN ${Boolean(reopening)} OR (${guest} AND waiting_on='traveler') THEN 'team' ELSE waiting_on END,
-                next_update_at=CASE WHEN ${Boolean(reopening)} THEN NULL ELSE next_update_at END
+                next_update_at=CASE WHEN ${Boolean(reopening) || input.sender === 'agent'} OR (${guest} AND waiting_on='traveler') THEN NULL ELSE next_update_at END
                 WHERE id=${input.conversationId}::uuid`;
             if (owner && !c.assigned_admin_id && input.sender === 'agent') {
                 await tx.$executeRaw`INSERT INTO support_assignment_events (conversation_id,kind,to_admin_id,actor_admin_id)
                     VALUES (${input.conversationId}::uuid,'assigned',${owner}::uuid,${owner}::uuid)`;
             }
             if (input.sender === 'agent') {
+                await tx.$executeRaw`DELETE FROM support_case_notifications WHERE conversation_id=${input.conversationId}::uuid AND kind='reminder'`;
                 await tx.$executeRaw`INSERT INTO support_case_notifications (conversation_id,kind,message_id,due_at)
                     VALUES (${input.conversationId}::uuid,'reply',${message.id}::uuid,now()+interval '5 minutes')
                     ON CONFLICT (conversation_id,kind) DO UPDATE SET message_id=excluded.message_id,
@@ -261,7 +263,8 @@ export class SupportRepository {
 
             await tx.$executeRaw(Prisma.sql`
                 UPDATE support_conversations
-                   SET assigned_admin_id = ${toAdminId}::uuid, updated_at = now()
+                   SET assigned_admin_id = ${toAdminId}::uuid, updated_at = now(),
+                       status = CASE WHEN ${onlyUnassigned} THEN 'human_active' ELSE status END
                  WHERE id = ${conversationId}::uuid
             `);
             await tx.$executeRaw(Prisma.sql`

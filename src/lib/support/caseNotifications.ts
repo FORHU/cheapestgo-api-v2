@@ -19,7 +19,8 @@ export async function deliverCaseNotifications() {
     const notices = await prisma.$queryRaw<Notice[]>`
         WITH batch AS (SELECT n.conversation_id,n.kind FROM support_case_notifications n
             JOIN support_conversations c ON c.id=n.conversation_id
-            WHERE n.due_at<=now() AND COALESCE(NULLIF(c.source_brand,''),'CheapestGo')=${brand}
+            WHERE n.due_at<=now() AND CASE lower(coalesce(c.source_brand,''))
+                WHEN 'airanggo' THEN 'AirangGo' WHEN 'geomeego' THEN 'AirangGo' ELSE 'CheapestGo' END=${brand}
             ORDER BY n.due_at LIMIT 15 FOR UPDATE OF n SKIP LOCKED),
         leased AS (UPDATE support_case_notifications n SET due_at=now()+interval '10 minutes'
             FROM batch b WHERE (n.conversation_id,n.kind)=(b.conversation_id,b.kind) RETURNING n.*)
@@ -36,7 +37,7 @@ export async function deliverCaseNotifications() {
             const staff = n.kind === 'reminder';
             const lang = n.locale.split('-')[0] as keyof typeof copy;
             const [title, action] = staff ? ['Your support update is due', 'Open the support inbox'] : copy[lang] ?? copy.en;
-            const url = staff ? new URL('/support', process.env.STAFF_SITE_URL || 'https://staff.cheapestgo.com') : new URL('/', config.SITE_URL);
+            const url = staff ? new URL('/support', process.env.STAFF_SITE_URL || 'https://staff.cheapestgo.com') : new URL(['ko','ja','zh'].includes(lang) ? '/' + lang + '/help' : '/help', config.SITE_URL);
             url.searchParams.set(staff ? 'conversation' : 'supportCase', n.conversation_id);
             const safeRef = n.reference.replace(/[^A-Za-z0-9-]/g, '');
             const result = await sendMail({ to: n.recipient, subject: `${brand} · ${title} · ${safeRef}`,

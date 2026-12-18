@@ -149,7 +149,7 @@ router.post('/conversation/:id/attachments', upload.single('file'), async (req: 
 
         const stored = await svc.uploadAttachment({
             actor: { id: req.user!.sub }, conversationId: id,
-            fileName: file.originalname, bytes: file.buffer, as: 'guest',
+            fileName: file.originalname, bytes: file.buffer, as: 'guest', followUp: req.query.followUp === '1',
         });
         return res.status(201).json({ success: true, data: stored });
     } catch (err) { next(err); }
