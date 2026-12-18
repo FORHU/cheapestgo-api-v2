@@ -6,7 +6,7 @@ import {
     ATTACHMENT_RETENTION_DAYS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES,
     attachmentStorageKey, sanitiseFileName, sniffContentType,
 } from '@/lib/support/attachments';
-import { deleteObject, putObject, signedUrlFor } from '@/lib/support/attachmentStorage';
+import { deleteObject, putObject } from '@/lib/support/attachmentStorage';
 import type { SupportAttachmentView } from '@/lib/support/attachments';
 import {
     SupportRepository,
@@ -437,13 +437,13 @@ export class SupportService {
     }
 
     /**
-     * A short-lived URL for one attachment, if this caller may read it.
+     * The stored attachment, after checking the reader and the retention window.
      *
      * Authorisation is re-evaluated here on every fetch rather than baked into a link at send
      * time (ADR-0040): a conversation reassigned later, or an account that loses its staff role,
      * changes what can be fetched immediately rather than whenever an old link expires.
      */
-    async attachmentUrl(actor: { id: string; role?: string }, attachmentId: string): Promise<string> {
+    async readableAttachment(actor: { id: string; role?: string }, attachmentId: string) {
         const attachment = await this.repo.findAttachment(attachmentId);
         if (!attachment) throw new AppError(404, 'Attachment not found.', 'NOT_FOUND');
 
@@ -458,7 +458,7 @@ export class SupportService {
         }
         if (attachment.bytesDeleted) throw new AppError(410, 'That file has passed its retention window and is no longer stored.', 'GONE');
 
-        return signedUrlFor(attachment.storageKey, attachment.fileName);
+        return attachment;
     }
 
     /**
