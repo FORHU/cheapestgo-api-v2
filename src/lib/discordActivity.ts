@@ -1,5 +1,5 @@
 import type postgres from 'postgres';
-import { canonicalBrandName } from './brand';
+import { canonicalBrandName, staffConsoleOrigin } from './brand';
 
 const routes = ['bookings', 'chats'] as const;
 type Channel = typeof routes[number];
@@ -17,7 +17,7 @@ type Brand = 'cheapestgo' | 'airanggo';
 const brandLabels: Record<Brand, string> = { cheapestgo: 'CheapestGo Global', airanggo: 'AirangGo KR' };
 
 function message(row: Delivery, brand: Brand, role: string, staging: boolean) {
-    const staff = staging ? 'https://admin-dev.cheapestgo.com' : 'https://staff.cheapestgo.com';
+    const staff = staffConsoleOrigin(staging);
     const urgent = row.kind !== 'confirmed';
     const title = { chat: 'Customer waiting for a reply', confirmed: `${row.product} booking confirmed`,
         requested: 'Golf request awaiting approval', review: `${row.product} booking needs review` }[row.kind];

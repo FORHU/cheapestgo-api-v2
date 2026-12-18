@@ -56,6 +56,11 @@ export function normaliseLocale(locale: unknown): string {
 
 /** What a conversation looks like to the person in it — never the staff ids attached to it. */
 export interface PublicConversation {
+    ownerName: string | null;
+    hasOwner: boolean;
+    waitingOn: string;
+    nextUpdateAt: string | null;
+    refundIssued: boolean;
     id:        string;
     reference: string;
     status:    string;
@@ -100,6 +105,9 @@ export function toPublicConversation(row: SupportConversationRow): PublicConvers
     return {
         id:        row.id,
         reference: row.reference,
+        ownerName: row.owner_name ?? null, hasOwner: Boolean(row.assigned_admin_id),
+        waitingOn: row.waiting_on ?? 'team', nextUpdateAt: row.next_update_at?.toISOString() ?? null,
+        refundIssued: row.refund_issued === true,
         status:    row.status,
         locale:    row.locale,
         createdAt: row.created_at.toISOString(),
@@ -147,7 +155,7 @@ export class SupportService {
     /**
      * Open the caller's conversation, or resume the one they already have.
      *
-     * A resolved conversation is finished and is never reopened. The caller gets a new one
+     * Starting a new question after resolution creates a separate conversation
      * with its own Chat Reference, and the resolved one becomes history they can read back.
      * v1 reopened on merely opening the widget, so a single reference accumulated unrelated
      * topics across days and each was credited again to whoever resolved it next — which
@@ -172,8 +180,9 @@ export class SupportService {
     }
 
     /** The caller's current conversation and its transcript, or null when they have never had one. */
-    async getConversation(userId: string) {
-        const row = await this.repo.findLatestByUser(userId);
+    async getConversation(userId: string, id?: string) {
+        const row = id ? await this.repo.findById(id) : await this.repo.findLatestByUser(userId);
+        if (id && (!row || row.user_id !== userId)) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
         if (!row) return null;
         const messages = await this.repo.listMessages(row.id);
         return { conversation: toPublicConversation(row), messages: await this.withAttachments(messages) };
@@ -188,10 +197,9 @@ export class SupportService {
      * ADR-0027's Capability Link, where possession of the uuid *is* the authorisation — a
      * support transcript is not a resource we hand out links to.
      *
-     * A resolved conversation does not accept messages. Reopening by replying would put a
-     * message where nobody is looking: resolved chats are out of the Agent's queue.
+     * Only an explicit follow-up may reopen a resolved conversation and put it back in the queue.
      */
-    async sendMessage(userId: string, conversationId: string, body: string, attachmentIds: string[] = []) {
+    async sendMessage(userId: string, conversationId: string, body: string, attachmentIds: string[] = [], followUp = false) {
         const text = body.trim();
         if (!text) throw new AppError(400, 'A message cannot be empty.', 'VALIDATION_ERROR');
 
@@ -200,13 +208,14 @@ export class SupportService {
             // Not 403: telling a stranger that a conversation exists is itself a disclosure.
             throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
         }
-        if (row.status === 'resolved') {
+        if (row.status === 'resolved' && !followUp) {
             throw new AppError(409, 'This conversation has been resolved. Start a new one.', 'SUPPORT_RESOLVED');
         }
 
         const message = await this.repo.appendMessage({
             conversationId: row.id,
             sender:         'guest',
+            ...(followUp && { followUp }),
             sourceBrand:    canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
             body:           text,
         });
@@ -294,7 +303,7 @@ export class SupportService {
     /**
      * Answer a customer.
      *
-     * Answering moves the chat out of Waiting. Ownership changes through a manager's assignment.
+     * Answering claims an unassigned chat in the same transaction as the reply.
      */
     async agentReply(actor: SupportActor, conversationId: string, body: string, attachmentIds: string[] = []) {
         await this.assertCanAnswer(actor);
@@ -317,12 +326,12 @@ export class SupportService {
             conversationId: row.id,
             sender:         'agent',
             senderAdminId:  actor.id,
+            adminOverride: actor.role === 'admin',
             body:           text,
         });
         if (attachmentIds.length > 0) {
             await this.repo.attachToMessage(attachmentIds.slice(0, MAX_ATTACHMENTS_PER_MESSAGE), message.id, row.id);
         }
-        if (row.status === 'waiting_human') await this.repo.setStatus(row.id, 'human_active');
         await publish({ conversationId: row.id, messageId: message.id });
         void translateInBackground({
             messageId: message.id, conversationId: row.id, senderType: 'agent',
@@ -376,13 +385,14 @@ export class SupportService {
         fileName: string;
         bytes: Buffer;
         as: 'guest' | 'agent';
+        followUp?: boolean;
     }) {
         const row = await this.repo.findById(input.conversationId);
         if (!row) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
 
         if (input.as === 'guest') {
             if (row.user_id !== input.actor.id) throw new AppError(404, 'Conversation not found.', 'NOT_FOUND');
-            if (row.status === 'resolved') {
+            if (row.status === 'resolved' && !input.followUp) {
                 throw new AppError(409, 'This conversation has been resolved. Start a new one.', 'SUPPORT_RESOLVED');
             }
         } else {
@@ -490,6 +500,21 @@ export class SupportService {
         return messages.map(m => ({ ...m, attachments: grouped.get(m.id) ?? [] }));
     }
 
+    async take(actor: SupportActor, id: string) {
+        await this.assertCanAnswer(actor);
+        const result = await this.repo.assign(id, actor.id, actor.id, true);
+        if (result !== 'already' && result !== 'moved') throw new AppError(409, 'This conversation cannot be taken.', 'SUPPORT_ASSIGNMENT_CHANGED');
+        await publish({ conversationId: id, messageId: null, status: 'case_updated' });
+    }
+
+    async updateProgress(actor: SupportActor, id: string, waitingOn: string, next: string | null) {
+        await this.assertCanAnswer(actor);
+        if (!await this.repo.setProgress(id, actor.id, actor.role === 'admin', waitingOn, next ? new Date(next) : null)) {
+            throw new AppError(409, 'Take the open conversation before updating it.', 'SUPPORT_ASSIGNMENT_CHANGED');
+        }
+        await publish({ conversationId: id, messageId: null, status: 'case_updated' });
+    }
+
     /** The route checks the assignment grant. A chat must go to a colleague. */
     async assign(actor: SupportActor, conversationId: string, toAdminId: string) {
         if (actor.id === toAdminId) {
@@ -507,7 +532,7 @@ export class SupportService {
         }
         // No message id: the conversation changed rather than gaining a line. The customer's
         // stream ignores that; the inbox refetches, because who holds a chat is what it shows.
-        if (outcome === 'moved') await publish({ conversationId, messageId: null });
+        if (outcome === 'moved') await publish({ conversationId, messageId: null, status: 'case_updated' });
         return { assigned: outcome === 'moved' };
     }
 
@@ -524,7 +549,7 @@ export class SupportService {
         if (!await this.repo.returnToQueue(conversationId, actor.id)) {
             throw new AppError(409, 'The conversation has changed.', 'SUPPORT_ASSIGNMENT_CHANGED');
         }
-        await publish({ conversationId, messageId: null });
+        await publish({ conversationId, messageId: null, status: 'case_updated' });
     }
 
     async resolve(actor: SupportActor, conversationId: string) {

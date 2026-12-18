@@ -64,6 +64,20 @@ router.get('/conversations/:id/escalations', requirePermission(senderGrant), asy
     } catch (err) { next(err); }
 });
 
+router.post('/conversations/:id/take', requirePermission('support.conversations.reply'), async (req, res, next) => {
+    try { await svc.take(actorOf(req), uuid.parse(req.params.id)); res.sendStatus(204); }
+    catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/progress', requirePermission('support.conversations.reply'), async (req, res, next) => {
+    try {
+        const input = z.object({ waitingOn: z.enum(['team','hotel','payment','traveler']),
+            nextUpdateAt: z.string().datetime().refine(s => Date.parse(s) > Date.now(), 'Choose a future time.').nullable() }).parse(req.body);
+        await svc.updateProgress(actorOf(req), uuid.parse(req.params.id), input.waitingOn, input.nextUpdateAt);
+        res.sendStatus(204);
+    } catch (err) { next(err); }
+});
+
 router.post('/conversations/:id/escalations', requirePermission(senderGrant), async (req, res, next) => {
     try {
         const { department, reason } = z.object({ department: z.enum(DEPARTMENTS), reason: z.string().trim().min(1).max(4000) }).parse(req.body);
