@@ -212,7 +212,7 @@ router.get('/check-price-alerts', async (_req: Request, res: Response, next: Nex
                     children:      0,
                     infants:       0,
                     cabinClass:    alert.cabin_class ?? 'economy',
-                }).catch(() => []);
+                }, 'background').catch(() => []);
 
                 // Always stamp last_checked_at
                 await prisma.$executeRaw`
@@ -307,17 +307,11 @@ router.get('/sync-flight-deals', async (_req: Request, res: Response, next: Next
         let synced = 0;
         const errors: string[] = [];
 
-        // Duffel cuts a burst of searches off around the tenth, and the cooldown that follows
-        // is module-level — it blocks the next traveller to press Search, not just this loop.
-        // Twelve routes unpaced is a burst; one every six seconds is not, and costs this job
-        // 72 seconds four times a day. The warmer that ran beside it was removed on 2026-12-18
-        // for exactly this; only the lower volume here kept the same shape from being noticed.
-        //
-        // Paced before the search rather than after it, because the loop body has two
-        // `continue`s and a trailing sleep is skipped by both — a route with no offers would
-        // go straight into the next request, which is the burst this is here to stop.
-        for (const [index, route] of POPULAR_ROUTES.entries()) {
-            if (index) await new Promise(r => setTimeout(r, 6000));
+        // Twelve routes in a row is a burst, and Duffel's search limit is account-level: the
+        // cooldown it trips is the same one a traveller waits behind. The spacing is not done
+        // here — `background` makes the adapter do it for every scheduled caller, including the
+        // next one somebody writes. See BACKGROUND_SEARCH_GAP_MS.
+        for (const route of POPULAR_ROUTES) {
             try {
                 const offers = await searchFlights({
                     origin:        route.origin,
@@ -327,7 +321,7 @@ router.get('/sync-flight-deals', async (_req: Request, res: Response, next: Next
                     children:      0,
                     infants:       0,
                     cabinClass:    'economy',
-                }).catch(() => []);
+                }, 'background').catch(() => []);
 
                 if (!offers.length) continue;
 

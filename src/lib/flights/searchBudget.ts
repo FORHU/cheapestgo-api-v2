@@ -40,3 +40,16 @@ export const CLIENT_SEARCH_TIMEOUT_MS = PROVIDER_CEILING_MS + 5_000;
 
 /** When the browser starts telling the user the search is taking a while. */
 export const CLIENT_SLOW_SEARCH_MS = 15_000;
+
+/**
+ * The least time between two *background* searches at one supplier.
+ *
+ * Duffel's search limit is account-level, so a scheduled job and a traveller draw on the same
+ * allowance. Measured on production 2026-12-18: a burst is cut off around the tenth request
+ * and the window refills over about a minute. Six seconds keeps a background loop inside that
+ * on its own and leaves most of the allowance for whoever is actually waiting on a page.
+ *
+ * This is a floor on background work only. Interactive searches are never delayed — a
+ * traveller who waits is a traveller who leaves, and they are far too few to be the problem.
+ */
+export const BACKGROUND_SEARCH_GAP_MS = 6_000;

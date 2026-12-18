@@ -760,7 +760,7 @@ internalRouter.get('/cheapest-flight', requireInternalAuth, async (req: Request,
         };
 
         const saved  = await saveSearch(params as any);
-        const offers = await searchFlights({ ...(params as any), searchId: saved.id });
+        const offers = await searchFlights({ ...(params as any), searchId: saved.id }, 'background');
 
         if (!offers?.length) return res.json({ success: false, error: 'No offers found' });
 
@@ -799,7 +799,7 @@ internalRouter.post('/refresh-flights', requireInternalAuth, async (req: Request
 
         console.log(`[refresh-flights] ${origin} -> ${destination} ${departureDate}`);
         const saved = await saveSearch(params as any);
-        await searchFlights({ ...(params as any), searchId: saved.id });
+        await searchFlights({ ...(params as any), searchId: saved.id }, 'background');
 
         return res.json({ success: true, searchId: saved.id });
     } catch (err: any) {
