@@ -307,7 +307,17 @@ router.get('/sync-flight-deals', async (_req: Request, res: Response, next: Next
         let synced = 0;
         const errors: string[] = [];
 
-        for (const route of POPULAR_ROUTES) {
+        // Duffel cuts a burst of searches off around the tenth, and the cooldown that follows
+        // is module-level — it blocks the next traveller to press Search, not just this loop.
+        // Twelve routes unpaced is a burst; one every six seconds is not, and costs this job
+        // 72 seconds four times a day. The warmer that ran beside it was removed on 2026-12-18
+        // for exactly this; only the lower volume here kept the same shape from being noticed.
+        //
+        // Paced before the search rather than after it, because the loop body has two
+        // `continue`s and a trailing sleep is skipped by both — a route with no offers would
+        // go straight into the next request, which is the burst this is here to stop.
+        for (const [index, route] of POPULAR_ROUTES.entries()) {
+            if (index) await new Promise(r => setTimeout(r, 6000));
             try {
                 const offers = await searchFlights({
                     origin:        route.origin,
@@ -364,49 +374,14 @@ router.get('/sync-flight-deals', async (_req: Request, res: Response, next: Next
     }
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// GET /api/cron/refresh-popular-flights
-// Schedule: every 30 minutes  (*/30 * * * *)
-// ─────────────────────────────────────────────────────────────────────────────
-
-router.get('/refresh-popular-flights', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-        if (!config.DUFFEL_ACCESS_TOKEN) {
-            return res.json({ ok: true, skipped: true, reason: 'DUFFEL_ACCESS_TOKEN not configured' });
-        }
-
-        // Pre-warm cache for the next 3 departure dates (today +1, +2, +7)
-        const offsets = [1, 2, 7];
-        const ROUTES = POPULAR_ROUTES.slice(0, 6); // top 6 routes only
-        let warmed = 0;
-        const errors: string[] = [];
-
-        for (const offset of offsets) {
-            const departureDate = new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
-            for (const route of ROUTES) {
-                try {
-                    await searchFlights({
-                        origin:        route.origin,
-                        destination:   route.destination,
-                        departureDate,
-                        adults:        1,
-                        children:      0,
-                        infants:       0,
-                        cabinClass:    'economy',
-                    }).catch(() => []);
-                    warmed++;
-                } catch (err: any) {
-                    errors.push(`${route.origin}→${route.destination} +${offset}d: ${err.message}`);
-                }
-            }
-        }
-
-        console.log(`[cron/refresh-popular-flights] Warmed ${warmed} searches`);
-        return res.json({ ok: true, warmed, errors: errors.length ? errors : undefined });
-    } catch (err) {
-        next(err);
-    }
-});
+// `refresh-popular-flights` stood here until 2026-12-18. It fired 3 dates x 6 routes = 18
+// Duffel searches back to back every 30 minutes to pre-warm a cache, and the cache reader was
+// removed long before (see lib/flights/search.ts): a Duffel offer dies 20-30 minutes after it
+// is issued, so a cached one books through to `offer_no_longer_available`. The job warmed
+// something nothing read, 864 searches a day, and Duffel cut it off around the tenth. The
+// cooldown it tripped is module-level and does not know cron from customer, so flight search
+// was down for roughly the first minute of every half hour. Every 429 on the box coincided
+// with its log line and there were no others.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/cron/cleanup-orphaned-duffel-orders
