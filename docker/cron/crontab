@@ -30,7 +30,11 @@
 # two evaluators raising one condition is two incidents and two emails for one fault.
 */5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/evaluate-alerts               -H @/run/cron-auth -o /dev/null
 */15 * * * * curl -sf -X POST $APP_URL/api/v2/internal/retry-emails               -H @/run/cron-auth -o /dev/null
-*/30 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/refresh-popular-flights        -H @/run/cron-auth -o /dev/null
+# `refresh-popular-flights` ran here every 30 minutes until 2026-12-18. It was the only cause
+# of Duffel 429s on this box: 18 searches back to back, cut off around the tenth, tripping a
+# cooldown that is shared with real traffic. It warmed a cache nothing reads. Removed, not
+# paced — pacing keeps 864 searches a day alive to feed nothing. See cron.route.ts.
+
 # Coordinates for hotels whose supplier record carries an address and nothing else. This ran
 # on the box’s own ec2-user crontab until the v2 cutover, pointed at http://localhost:3000 —
 # v1’s port. Nothing has listened there since, so it has been dead since 2026-12-09 with 1.24M

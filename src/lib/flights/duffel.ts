@@ -9,7 +9,7 @@ import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 
 import { config } from '@/config';
 import { FlightResult, FlightSearchParams } from '@/types/flights';
-import { PROVIDER_ATTEMPT_TIMEOUT_MS, PROVIDER_RETRY_BACKOFF_MS } from '@/lib/flights/searchBudget';
+import { BACKGROUND_SEARCH_GAP_MS, PROVIDER_ATTEMPT_TIMEOUT_MS, PROVIDER_RETRY_BACKOFF_MS } from '@/lib/flights/searchBudget';
 import { sameItineraryOffers } from '@/lib/flights/offerItineraryMatch';
 
 import { isOfferGoneError } from '@/lib/flights/duffelErrors';
@@ -22,6 +22,25 @@ const DUFFEL_VERSION = 'v2';
 // after 26 seconds have already gone, and nothing it returns arrives while anyone is watching.
 const MAX_RETRIES = PROVIDER_RETRY_BACKOFF_MS.length;
 let searchLimitedUntil = 0;
+
+/**
+ * When the next background search may go out. See BACKGROUND_SEARCH_GAP_MS.
+ *
+ * Written before the wait rather than after it, so concurrent background callers queue behind
+ * one another instead of all reading the same free slot and firing together — which is the
+ * burst this exists to prevent, and what a naive `lastSearchAt` check would allow.
+ */
+let backgroundGateUntil = 0;
+
+/** Interactive by default: a caller that says nothing is a traveller waiting on a page. */
+export type SearchIntent = 'interactive' | 'background';
+
+async function waitForBackgroundSlot() {
+    const now  = Date.now();
+    const wait = Math.max(0, backgroundGateUntil - now);
+    backgroundGateUntil = Math.max(now, backgroundGateUntil) + BACKGROUND_SEARCH_GAP_MS;
+    if (wait > 0) await sleep(wait);
+}
 
 function searchRetryTime(headers: Headers, now: number) {
     const retry = headers.get('retry-after')?.trim();
@@ -79,7 +98,7 @@ export class DuffelSearchError extends Error {
     }
 }
 
-export async function searchDuffel(params: FlightSearchParams): Promise<FlightResult[]> {
+export async function searchDuffel(params: FlightSearchParams, intent: SearchIntent = 'interactive'): Promise<FlightResult[]> {
     const token = config.DUFFEL_ACCESS_TOKEN;
     if (!token) {
         console.warn('[Duffel] DUFFEL_ACCESS_TOKEN missing — skipping');
@@ -126,10 +145,22 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
     let lastStatus = 0;
     let lastErrMsg = '';
 
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    // The cooldown is a background concern, not a traveller's.
+    //
+    // It exists so a scheduled job stops hammering a limit it has already hit. Applying it to
+    // someone waiting on a results page only converts a request that might have succeeded into
+    // one that certainly did not: the limit is a window that refills continuously, and the cost
+    // of being wrong is a 429 they would have received anyway, a few hundred milliseconds later.
+    // On 2026-12-18 four real searches were refused here in the sixty seconds after a cron job
+    // tripped it, and the next one to actually reach Duffel came back with 94 offers.
+    if (intent === 'background') {
         if (Date.now() < searchLimitedUntil) {
             throw new DuffelSearchError('Duffel searches are temporarily rate limited', 429);
         }
+        await waitForBackgroundSlot();
+    }
+
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
             const res = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests`, {
                 method: 'POST',
