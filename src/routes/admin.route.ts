@@ -899,7 +899,6 @@ const RUNNABLE_CRONS = new Set([
     'platform-cost-reconciliation',
     'poll-pending-tickets',
     'refresh-hotel-content',
-    'refresh-popular-flights',
     'seed-room-groups',
     'sync-dest-cache',
     'sync-flight-deals',

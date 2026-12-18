@@ -10,7 +10,8 @@
 import { prisma } from '@/lib/prisma';
 import { FlightSearchParams, FlightOffer, FlightResult } from '@/types/flights';
 import { PROVIDER_CEILING_MS } from '@/lib/flights/searchBudget';
-import { searchDuffel, normalizedToFlightOffer } from './duffel';
+import { searchDuffel, normalizedToFlightOffer, type SearchIntent } from './duffel';
+export type { SearchIntent };
 // import { searchMystiflyV2 } from './mystifly'; // re-enable when live Mystifly key available
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, name: string): Promise<T> {
@@ -46,11 +47,11 @@ export interface FlightSearchOutcome {
  * `flight_results_cache` is still written below — the price calendar reads it as price
  * history — it just never answers a search.
  */
-export async function searchFlights(params: FlightSearchParams): Promise<FlightOffer[]> {
-    return (await searchFlightsWithStatus(params)).offers;
+export async function searchFlights(params: FlightSearchParams, intent: SearchIntent = 'interactive'): Promise<FlightOffer[]> {
+    return (await searchFlightsWithStatus(params, intent)).offers;
 }
 
-export async function searchFlightsWithStatus(params: FlightSearchParams): Promise<FlightSearchOutcome> {
+export async function searchFlightsWithStatus(params: FlightSearchParams, intent: SearchIntent = 'interactive'): Promise<FlightSearchOutcome> {
     // A circuit breaker for an adapter that ignores its own deadline, derived from the retry
     // ladder so it can never again land ON one attempt's timeout and cut the retries off
     // before they can deliver — which is what made a slow first attempt read as no flights.
@@ -65,7 +66,7 @@ export async function searchFlightsWithStatus(params: FlightSearchParams): Promi
 
     // 3. Fetch from providers in parallel
     const providers = [
-        { name: 'Duffel', call: searchDuffel(params) },
+        { name: 'Duffel', call: searchDuffel(params, intent) },
         // { name: 'MystiflyV2', call: searchMystiflyV2(params) },
     ];
 
