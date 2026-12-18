@@ -31,6 +31,21 @@
 */5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/evaluate-alerts               -H @/run/cron-auth -o /dev/null
 */15 * * * * curl -sf -X POST $APP_URL/api/v2/internal/retry-emails               -H @/run/cron-auth -o /dev/null
 */30 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/refresh-popular-flights        -H @/run/cron-auth -o /dev/null
+# Coordinates for hotels whose supplier record carries an address and nothing else. This ran
+# on the box’s own ec2-user crontab until the v2 cutover, pointed at http://localhost:3000 —
+# v1’s port. Nothing has listened there since, so it has been dead since 2026-12-09 with 1.24M
+# hotels still ungeocoded, and silently: curl -sf prints nothing on a failure, so its log file
+# simply stopped growing. It was the only job in that crontab with no line here.
+#
+# It was listed as run-by-hand on the grounds of being expensive and batched. It is neither
+# urgent nor cheap, but a backlog that large is not a slice anybody chooses after new content
+# lands — it is a queue, and a queue with no consumer is the same quiet failure as no route.
+#
+# Nominatim allows one request a second and the route sleeps 1100ms between hotels, so
+# batch=100 takes just under two minutes and */8 cannot overlap itself. That cap is also the
+# ceiling on how fast this drains: ~18k hotels a day, so roughly ten weeks for the backlog.
+# Raising the batch buys nothing; the sleep, not the schedule, is the limit.
+*/8  * * * * curl -sf -X GET  "$APP_URL/api/v2/cron/geocode-hotels?batch=100" -H @/run/cron-auth -o /dev/null
 
 # ── Sub-daily ─────────────────────────────────────────────────────────────────
 # One canary search an hour. It can switch stays maintenance on or off by itself, so it is

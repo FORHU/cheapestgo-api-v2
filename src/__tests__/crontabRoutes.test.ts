@@ -62,10 +62,13 @@ function scheduledCronNames(): Set<string> {
  * Scoped to `/cron` on purpose. `internal` is a request surface the schedule happens to use, so
  * most of its routes are not jobs at all and requiring them here would mean listing the API.
  */
-const RUN_BY_HAND = new Set([
-    // Expensive and batched: run against a chosen slice after new content lands, not on a clock.
-    'geocode-hotels',
-]);
+// `geocode-hotels` was here until 2026-12-18, excused as "expensive and batched: run against a
+// chosen slice after new content lands". Nobody ran it. The box's own `ec2-user` crontab had been
+// calling it on v1's port, and stopped working at the cutover; the backlog reached 1.24M hotels
+// before anyone looked. An exception here is a claim that a person runs the job, and that claim
+// needs to be true -- otherwise it is the same silence this file exists to catch, with a comment
+// on top of it. It is scheduled now.
+const RUN_BY_HAND = new Set<string>([]);
 
 /** `POST /internal/auto-recover`, as the route tables declare it. */
 function routed(): string[] {
