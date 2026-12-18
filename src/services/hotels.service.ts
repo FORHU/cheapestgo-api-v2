@@ -1253,7 +1253,14 @@ export class HotelsService {
         // Keep the supplier's currency and the markup actually quoted on this charge together.
         // The card and the supplier can settle in different currencies.
         const markup = pi.metadata?.markupAmount?.trim();
+        const original = pi.metadata?.originalPrice?.trim();
+        const originalPrice = original && Number.isFinite(Number(original)) && Number(original) > 0
+            && pi.currency?.toUpperCase() === storedCurrency ? Number(original) : null;
         const reportAmounts = {
+            ...(originalPrice !== null ? { originalPrice } : {}),
+            // This uses the FX fixed for checkout, adjusted to the amount actually booked.
+            ...(originalPrice !== null && comparable && quotedGross > 0 && tgxPrice > 0
+                ? { supplierCostAtCheckoutFx: originalPrice * tgxPrice / quotedGross } : {}),
             ...(booking.price?.currency ? { supplierCurrency: booking.price.currency } : {}),
             ...(markup && Number.isFinite(Number(markup)) && pi.currency?.toUpperCase() === storedCurrency
                 ? { markupAmount: Number(markup) } : {}),

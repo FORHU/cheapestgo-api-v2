@@ -217,13 +217,10 @@ describe('answering a customer', () => {
         await expect(svc.agentReply(agent, CONV, 'hello')).rejects.toMatchObject({ statusCode: 409 });
     });
 
-    it('moves the chat out of Waiting, without assigning it', async () => {
-        // ADR-0041: answering is not taking. The status moves because somebody is in it now;
-        // ownership still has to be given by an admin.
+    it('passes the replying admin to the atomic message and assignment write', async () => {
         repo.byId = conversation({ status: 'waiting_human', assigned_admin_id: null });
         await svc.agentReply(admin, CONV, 'hello');
-        expect(repo.statuses).toEqual(['human_active']);
-        expect(repo.assigned).toHaveLength(0);
+        expect(repo.appended[0]).toMatchObject({senderAdminId: admin.id, adminOverride: true});
     });
 });
 

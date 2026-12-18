@@ -2,6 +2,7 @@ import 'dotenv/config';
 import './config'; // validates env vars on startup
 import app from './app';
 import { config } from './config';
+import { startCaseNotifications } from './lib/support/caseNotifications';
 import { logger } from './lib/logger';
 import { listenForDiscordChats } from './lib/discordActivity';
 import { getSqlAdmin } from './lib/sqlAdmin';
@@ -48,6 +49,7 @@ async function main() {
         logger.warn('[redis] unavailable — caching disabled, will keep trying', { err: err.message });
     });
 
+    startCaseNotifications();
     if (process.env.DISCORD_CHATS_WEBHOOK_URL) {
         void startDiscordChatListener();
     }

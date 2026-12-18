@@ -1256,7 +1256,22 @@ model support_conversation_bookings {
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model support_case_notifications {
+  conversation_id String @db.Uuid
+  kind            String
+  message_id      String? @db.Uuid
+  due_at          DateTime @db.Timestamptz(6)
+  delivery_id     String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversation    support_conversations @relation(fields: [conversation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  message         support_messages? @relation(fields: [message_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@id([conversation_id, kind])
+  @@index([due_at], map: "support_case_notifications_due")
+}
+
 model support_conversations {
+  case_notifications support_case_notifications[]
+  waiting_on String @default("team")
+  next_update_at DateTime? @db.Timestamptz(6)
   discord_guest_turn Boolean @default(false)
   escalations support_escalations[]
   id                                                   String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -1309,6 +1324,7 @@ model support_message_attachments {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model support_messages {
+  case_notifications support_case_notifications[]
   id                          String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   conversation_id             String                        @db.Uuid
   sender_type                 String

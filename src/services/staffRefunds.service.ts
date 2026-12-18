@@ -248,6 +248,10 @@ export async function recordProviderRefund(
             },
         });
         await audit(tx, updated, { actorRole: 'stripe' }, `refund_${status}`, row.status);
+        if (updated.conversation_id && (status === 'complete' || row.status === 'complete')) {
+            const event = JSON.stringify({ c: updated.conversation_id, m: null, status: 'case_updated' });
+            await tx.$executeRaw`SELECT pg_notify('support_chat', ${event})`;
+        }
     });
 }
 

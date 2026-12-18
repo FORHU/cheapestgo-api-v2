@@ -25,6 +25,10 @@ export function canonicalBrandName(brandName?: string | null): string {
     return RENAMED_BRANDS[raw] ?? raw;
 }
 
+export function staffConsoleOrigin(staging = process.env.DEPLOY_ENV === 'staging') {
+    return staging ? 'https://admin-dev.cheapestgo.com' : 'https://staff.cheapestgo.com';
+}
+
 /** The address customer email is sent from, named for the brand the recipient actually used. */
 export function fromNoReply(): string {
     const name = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);

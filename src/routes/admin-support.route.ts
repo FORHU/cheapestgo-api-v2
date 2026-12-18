@@ -7,6 +7,7 @@ import { logAdminAction } from '@/lib/admin/audit';
 import { openEventStream } from '@/lib/support/stream';
 import multer from 'multer';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/support/attachments';
+import { privateAttachmentResponse, sendAttachment } from '@/lib/support/sendAttachment';
 import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
 import { DEPARTMENTS, departmentForRole } from '@/lib/support/departments';
 import { readBrand } from '@/lib/admin/staffBrand';
@@ -31,6 +32,7 @@ const svc = new SupportService();
 
 // The role is read from the database for every request here: the service decides what an actor
 // may do by `actor.role`, and a token's copy of it outlives a demotion by up to a day.
+router.use('/attachments', privateAttachmentResponse);
 router.use(requireAuth, withCurrentRole);
 
 const actorOf = (req: Request): SupportActor => ({ id: req.user!.sub, role: req.user!.role });
@@ -61,6 +63,20 @@ router.post('/escalations/:id/handle', receive, async (req, res, next) => {
 router.get('/conversations/:id/escalations', requirePermission(senderGrant), async (req, res, next) => {
     try {
         res.json({ success: true, data: await threadEscalations(uuid.parse(req.params.id)) });
+    } catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/take', requirePermission('support.conversations.reply'), async (req, res, next) => {
+    try { await svc.take(actorOf(req), uuid.parse(req.params.id)); res.sendStatus(204); }
+    catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/progress', requirePermission('support.conversations.reply'), async (req, res, next) => {
+    try {
+        const input = z.object({ waitingOn: z.enum(['team','hotel','payment','traveler']),
+            nextUpdateAt: z.string().datetime().refine(s => Date.parse(s) > Date.now(), 'Choose a future time.').nullable() }).parse(req.body);
+        await svc.updateProgress(actorOf(req), uuid.parse(req.params.id), input.waitingOn, input.nextUpdateAt);
+        res.sendStatus(204);
     } catch (err) { next(err); }
 });
 
@@ -169,8 +185,7 @@ router.post('/conversations/:id/attachments', upload.single('file'), async (req:
 router.get('/attachments/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        const url = await svc.attachmentUrl(actorOf(req), id);
-        return res.redirect(302, url);
+        await sendAttachment(res, await svc.readableAttachment(actorOf(req), id));
     } catch (err) { next(err); }
 });
 

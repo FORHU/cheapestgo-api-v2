@@ -1,5 +1,5 @@
 import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { Readable } from 'node:stream';
 
 /**
  * The one place this app talks to S3.
@@ -67,29 +67,8 @@ export async function deleteObject(key: string): Promise<void> {
     await client().send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }));
 }
 
-/**
- * Five minutes: long enough to follow a redirect and load an image, short enough that a URL
- * copied out of a network tab is worthless by the time it is pasted anywhere.
- */
-const SIGNED_URL_TTL_SECONDS = 300;
-
-/**
- * A short-lived URL for one object, minted per request.
- *
- * Never stored and never put in a transcript (ADR-0040). A stored presigned URL is the same
- * object with an expiry — it turns "readable by anyone holding the link, forever" into "a link
- * in the transcript that silently stops working", and a customer reopening a month-old
- * conversation would find their own evidence gone.
- *
- * `fileName` rides along as the download's filename, so a file saved from the browser is called
- * what the customer called it rather than a uuid.
- */
-export async function signedUrlFor(key: string, fileName: string): Promise<string> {
-    return getSignedUrl(client(), new GetObjectCommand({
-        Bucket: bucket(),
-        Key:    key,
-        // RFC 5987, because a file name can be Korean and a bare `filename=` cannot carry it.
-        ResponseContentDisposition:
-            `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-    }), { expiresIn: SIGNED_URL_TTL_SECONDS });
+export async function getObject(key: string, signal: AbortSignal) {
+    const object = await client().send(new GetObjectCommand({ Bucket: bucket(), Key: key }), { abortSignal: signal });
+    if (!(object.Body instanceof Readable)) throw new Error('Missing support attachment stream.');
+    return { body: object.Body, length: object.ContentLength };
 }
