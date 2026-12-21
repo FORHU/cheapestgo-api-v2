@@ -3,9 +3,10 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { recordClientEvent } from '@/lib/observability/exporter';
 import { uuid } from '@/lib/observability/request';
+import { surfaces } from '@/lib/monitoring/source';
 
 const event = z.object({
-    surface: z.enum(['cheapestgo', 'airanggo', 'staff', 'flutter']),
+    surface: z.enum(surfaces),
     kind: z.enum(['exception', 'rejection', 'http', 'network', 'next.error']),
     requestId: z.string().regex(uuid),
 }).strict();

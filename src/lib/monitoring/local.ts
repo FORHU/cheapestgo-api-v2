@@ -103,7 +103,7 @@ function matches(row: EventRow, q: Filters) {
     }
     return (
         !q.search ||
-        [row.event, row.endpoint, row.requestId, row.traceId, row.provider, row.kind, row.service].some((field) =>
+        [row.event, row.endpoint, row.requestId, row.traceId, row.provider, row.kind, row.service, row.surface].some((field) =>
             field?.includes(q.search!),
         )
     );
