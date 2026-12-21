@@ -6,7 +6,7 @@ import type { Lounge, LoungeProvider } from '@/lib/lounges/types';
  * can be worked on without LoungePair's credentials. Never calls anyone; the same airport always
  * gets the same lounges.
  *
- * Manila has five (more than the section's three rows, so "See all" shows), one of them
+ * Manila has five (more than one row of cards), one of them
  * unpriced; Seoul Incheon two; Tokyo Narita one; anywhere else none. No photos: the section's
  * sofa stands in. Every link is the airport's real LoungePair page, so a click lands somewhere.
  */

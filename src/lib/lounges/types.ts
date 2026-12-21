@@ -58,7 +58,7 @@ export interface AirportLounges {
     airport: string;
     /** From api-v2's airport list (lib/airports.ts); null for an airport not on it. */
     city: string | null;
-    /** The airport's page on LoungePair, without our tag: "See all" opens it. */
+    /** The airport's page on LoungePair, without our tag. */
     airportUrl: string;
     /** Cheapest first, unpriced last. */
     lounges: Lounge[];
