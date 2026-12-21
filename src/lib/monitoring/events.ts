@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { codeOf } from '@/lib/observability/suppliers';
 import { names } from '@/lib/observability/events';
 import { uuid } from '@/lib/observability/request';
-import { epoch, iso, readSource, services, bounds, rowLimit, type Filters } from './source';
+import { epoch, iso, readSource, services, surfaces, bounds, rowLimit, type Filters } from './source';
 
 const events: readonly string[] = [...names, 'next.request', 'next.telemetry_dropped'];
 const word = (s: string | undefined, re: RegExp) => (s && re.test(s) ? s : null);
@@ -50,7 +50,7 @@ const template = (s: string) => word(s, /^(?:unmatched|\/[\w/.[\]:()-]{0,159})$/
 export function safeKind(value: string | undefined) {
     if (!value) return null;
     if (
-        /^(?:http_[1-5]\d{2}|Error|TypeError|RangeError|SyntaxError|failed|timeout|unique_constraint|foreign_key_constraint|connection|query_failed|23505|23503|23502|40001|40P01|57014|08006|53300)$/i.test(
+        /^(?:http_[1-5]\d{2}|exception|rejection|http|network|next\.error|Error|TypeError|RangeError|SyntaxError|failed|timeout|unique_constraint|foreign_key_constraint|connection|query_failed|23505|23503|23502|40001|40P01|57014|08006|53300)$/i.test(
             value,
         )
     )
@@ -63,6 +63,7 @@ export function project(line: string, ns: string, m: Record<string, string>) {
         time: iso(epoch(ns)),
         event: events.includes(line) ? line : 'Operational event',
         service: choice(m.service_name, services),
+        surface: choice(m.client_surface, surfaces),
         environment: choice(m.deployment_environment_name, ['production', 'staging', 'development', 'test']),
         severity: choice(m.severity_text, ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL']),
         method: choice(m.http_request_method, ['GET', 'HEAD', 'OPTIONS', 'POST', 'PATCH', 'PUT', 'DELETE', 'OTHER']),

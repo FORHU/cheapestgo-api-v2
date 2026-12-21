@@ -73,6 +73,19 @@ export async function readSource(source: Source, path: string, params: Record<st
 export const ranges = { '15m': 900, '1h': 3600, '6h': 21600, '24h': 86400 };
 export const rowLimit = 1000;
 export const services = ['cheapestgo-api', 'cheapestgo-web', 'airanggo-web', 'cheapestgo-staff'] as const;
+
+/**
+ * Which client reported a `client.error`, as the browser or the app says it.
+ *
+ * Not a service: the service is always this API, which is what received the report. The
+ * surface is who it happened to. It is kept separate for that reason — the local store holds
+ * one process's events and the views gate on `service === 'cheapestgo-api'`, so borrowing the
+ * service column for this would hide every client error behind a filter that means something
+ * else.
+ *
+ * The route's request schema is built from this list, so the two cannot drift.
+ */
+export const surfaces = ['cheapestgo', 'airanggo', 'staff', 'flutter'] as const;
 export const filters = z
     .object({
         range: z.enum(['15m', '1h', '6h', '24h']).default('1h'),

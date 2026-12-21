@@ -283,7 +283,15 @@ export function configureMonitoring(): void {
 }
 
 export function recordClientEvent(event: { surface: string; kind: string; requestId: string }): void {
-    localTelemetry?.record('client.error', 'WARN', requestContext.getStore());
+    // The surface and the kind go to BOTH sinks. They used to go only to the exporter, which
+    // is not configured in production, so every client error reached the staff console as a
+    // bare `client.error` with no way to tell a crash on someone's phone from one in a tab.
+    const fields = {
+        client_surface: event.surface,
+        error_kind:     event.kind,
+        error_category: 'client',
+    };
+    localTelemetry?.record('client.error', 'WARN', requestContext.getStore(), fields);
     exporter?.log({ level: 'WARN', name: 'client.error' }, requestContext.getStore(), [
         attr('client.surface', event.surface), attr('client.kind', event.kind), attr('client.request_id', event.requestId),
     ]);
