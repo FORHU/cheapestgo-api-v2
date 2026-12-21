@@ -183,3 +183,46 @@ describe('monitoring a standalone API process', () => {
         }
     });
 });
+
+describe('a client error says which client it came from', () => {
+    /**
+     * `recordClientEvent` used to pass the surface and the kind to the OTLP exporter only, and
+     * call `record()` with no fields at all. The exporter is not configured in production, so
+     * every client error reached the staff console as a bare `client.error` — no way to tell a
+     * crash on a guest's phone from one in a tab, which is what made the mobile app look as
+     * though it had never been connected.
+     */
+    it('keeps the surface, the kind and the category on the row the console reads', () => {
+        const store = new LocalTelemetry();
+        store.record('client.error', 'WARN', undefined, {
+            client_surface: 'flutter',
+            error_kind:     'network',
+            error_category: 'client',
+        });
+
+        const [row] = store.page(query, 'logs').rows.filter((r) => r.event === 'client.error');
+        expect(row).toMatchObject({ surface: 'flutter', kind: 'network', category: 'client' });
+        // The service is still this API: it received the report, it did not make the mistake.
+        expect(row.service).toBe('cheapestgo-api');
+    });
+
+    it('finds it by free-text search, which is how anyone would look for the app', () => {
+        const store = new LocalTelemetry();
+        store.record('client.error', 'WARN', undefined, { client_surface: 'flutter', error_kind: 'http' });
+        store.record('client.error', 'WARN', undefined, { client_surface: 'airanggo', error_kind: 'http' });
+
+        expect(store.page({ ...query, search: 'flutter' }, 'logs').rows).toHaveLength(1);
+        expect(store.page({ ...query, search: 'airanggo' }, 'logs').rows).toHaveLength(1);
+    });
+
+    it('refuses a surface it does not know, rather than passing it to the console', () => {
+        const store = new LocalTelemetry();
+        store.record('client.error', 'WARN', undefined, { client_surface: '<script>', error_kind: 'nonsense' });
+
+        const [row] = store.page(query, 'logs').rows.filter((r) => r.event === 'client.error');
+        expect(row.surface).toBeNull();
+        // `kind` keeps its own long-standing fallback: an unrecognised value becomes 'other'
+        // rather than null, so the row still says a kind was sent without repeating it.
+        expect(row.kind).toBe('other');
+    });
+});
