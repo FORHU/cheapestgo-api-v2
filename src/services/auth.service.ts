@@ -128,7 +128,12 @@ export class AuthService {
                     throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
                 }
             }
-            return sessionTokens(user, payload.sid);
+            // A SHOPRO session renews only as a SHOPRO session, and only while SHOPRO agrees. Dropping
+            // the claim here would hand out a plain session that never asks SHOPRO again.
+            if (payload.sso && !await sessionIsActive(payload)) {
+                throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
+            }
+            return sessionTokens(user, payload.sid, { sso: payload.sso });
         } catch {
             throw new AppError(401, 'Invalid refresh token', 'AUTH_INVALID');
         }

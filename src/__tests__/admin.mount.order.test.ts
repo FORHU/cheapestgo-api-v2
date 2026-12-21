@@ -80,6 +80,8 @@ for (const m of [
     // Mounted path-less, so it is in this list for the usual reason and one extra: unstubbed
     // it opens a Redis client at import, which outlives the server this suite closes.
     'oauth.route',
+    // Same reason: it reaches Redis and the mailer at import.
+    'shopro.route',
 ]) {
     vi.doMock(`@/routes/${m}`, () => ({ default: express.Router() }));
 }

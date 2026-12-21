@@ -40,6 +40,7 @@ import {
     issueCode, redeemCode, hasConsent, grantConsent, loadSubject, claimsFor, CODE_TTL_SECONDS,
 } from '@/services/oauth.service';
 import type { JwtPayload } from '@/types';
+import { shoproSessionActive } from '@/services/shopro.service';
 
 const router = Router();
 
@@ -81,6 +82,8 @@ async function currentUser(req: Request): Promise<JwtPayload | null> {
     try {
         const payload = jwt.verify(token, config.JWT_SECRET) as JwtPayload;
         if (await isRevoked(payload)) return null;
+        // A session SHOPRO sign-in opened is only good while SHOPRO still stands behind it.
+        if (payload.sso && !await shoproSessionActive(payload)) return null;
         return payload;
     } catch {
         return null;
