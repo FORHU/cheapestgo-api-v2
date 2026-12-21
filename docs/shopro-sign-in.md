@@ -46,6 +46,30 @@ SHOPRO's QA client goes on the `staging` environment as `STAGING_AIRANGGO_SHOPRO
 the AirangGo container receives them. The callback is fixed to
 `https://dev.airanggo.com/api/v2/auth/shopro/callback`.
 
+## The other direction: signing in to SHOPRO with AirangGo (QA)
+
+SHOPRO's QA realm brokers to our OpenID provider (`routes/oauth.route.ts`) on dev.airanggo.com:
+
+| What | QA |
+|---|---|
+| Issuer | `https://dev.airanggo.com/api/v2` |
+| Discovery | `https://dev.airanggo.com/api/v2/.well-known/openid-configuration` |
+| SHOPRO's callback, registered on our client | `https://auth-qa.shopro.co.kr/realms/shopro/broker/airanggo/endpoint` |
+
+Their broker must send PKCE (S256): the authorize endpoint refuses a request without it.
+
+Partners live in the `oauth_clients` table of the database that container uses (dev's), and only a
+bcrypt hash of the secret is stored. Register SHOPRO's QA client from the dev host:
+
+```sh
+docker exec -it airanggo-v2-api-dev node dist/scripts/mint-oauth-client.js \
+  shopro-qa "SHOPRO" https://auth-qa.shopro.co.kr/realms/shopro/broker/airanggo/endpoint
+```
+
+It prints the client ID and the secret once, in that terminal. The secret cannot be read back
+later; running the same command again replaces it, and the old one stops working. `name` is
+what the consent screen shows the customer.
+
 ## How it works
 
 1. **Start** (`GET /auth/shopro/start`): state, nonce and a PKCE verifier are made and sealed into

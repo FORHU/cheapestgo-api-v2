@@ -6,6 +6,9 @@
  * read back out of the database is one a database dump hands to whoever took it.
  *
  *   npm run oidc:client -- shopro "Shopro" https://shopro.co.kr/auth/callback
+ *
+ * In a deployed container, where there is no source tree, the same script is bundled:
+ *   docker exec -it <api container> node dist/scripts/mint-oauth-client.js <client_id> <name> <uri...>
  */
 
 import { randomBytes } from 'crypto';
