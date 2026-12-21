@@ -46,7 +46,7 @@ function price(raw: LoungePrice | null | undefined): LoungePrice | null {
         : null;
 }
 
-/** One airport's lounges share a currency, so their amounts compare as they are. */
+/** A provider answers in one currency (LoungeProvider), so the amounts compare as they are. */
 function cheapestFirst(a: Lounge, b: Lounge): number {
     if (a.price && b.price) return a.price.amount - b.price.amount;
     if (a.price) return -1;
@@ -74,6 +74,7 @@ export function safeLounges(raw: Lounge[]): Lounge[] {
             location: words(lounge.location),
             image: httpsUrl(lounge.image)?.toString() ?? null,
             price: price(lounge.price),
+            serves: lounge.serves === 'international' || lounge.serves === 'domestic' ? lounge.serves : null,
             url,
         });
     }

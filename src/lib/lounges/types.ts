@@ -11,9 +11,14 @@ import { z } from 'zod';
 
 const iata = z.string().trim().toUpperCase().pipe(z.string().regex(/^[A-Z]{3}$/, 'expected a three-letter IATA code'));
 
-/** POST /api/v2/referrals/lounges: the airports a trip leaves from, in the order it leaves them. */
+/**
+ * POST /api/v2/referrals/lounges: the airports a trip leaves from, in the order it leaves them, and
+ * the trip's two ends (`route`), which say whether it is a domestic or an international flight.
+ * Without `route` no lounge is left out on that account.
+ */
 export const LoungeSearch = z.object({
     airports: z.array(iata).min(1).max(4).transform(codes => [...new Set(codes)]),
+    route: z.object({ origin: iata, destination: iata }).optional(),
 });
 export type LoungeSearch = z.infer<typeof LoungeSearch>;
 
@@ -21,6 +26,9 @@ export type LoungePartner = 'loungepair';
 
 /** `live`: the partner's own data; `mock`: made up, for local development. */
 export type LoungeMode = 'live' | 'mock';
+
+/** The kind of flight a trip is, and the kind a lounge's part of the airport is for. */
+export type FlightKind = 'international' | 'domestic';
 
 export interface LoungePrice {
     amount: number;
@@ -40,6 +48,8 @@ export interface Lounge {
     image: string | null;
     /** The headline ("from") price of a pass. */
     price: LoungePrice | null;
+    /** The only kind of flight whose travellers can reach the lounge; null: either, or not known. */
+    serves: FlightKind | null;
     /** The lounge's page on the partner's site, without our tag. */
     url: string;
 }
@@ -62,7 +72,10 @@ export interface LoungesAnswer {
     mode: LoungeMode | null;
 }
 
-/** A source of airport lounges: one airport at a time. */
+/**
+ * A source of airport lounges: one airport at a time, every price in one currency (they are sorted
+ * by amount), and only lounges a departing traveller can use.
+ */
 export interface LoungeProvider {
     readonly partner: LoungePartner;
     readonly mode: LoungeMode;

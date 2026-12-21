@@ -3,8 +3,8 @@ import type { Lounge, LoungeProvider } from '@/lib/lounges/types';
 
 /**
  * Made-up lounges for local development (LOUNGE_PROVIDER=mock), so the "Airport lounges" section
- * can be built and looked at before LoungePair's Airport Discovery API is open to us. Never calls
- * anyone; the same airport always gets the same lounges.
+ * can be worked on without LoungePair's credentials. Never calls anyone; the same airport always
+ * gets the same lounges.
  *
  * Manila has five (more than the section's three rows, so "See all" shows), one of them
  * unpriced; Seoul Incheon two; Tokyo Narita one; anywhere else none. No photos: the section's
@@ -42,6 +42,7 @@ export class MockLoungeProvider implements LoungeProvider {
             location,
             image: null,
             price: usd === null ? null : { amount: usd, currency: 'USD' },
+            serves: null,
             url: loungePairAirportUrl(airport),
         }));
     }

@@ -14,6 +14,7 @@ const lounge = (over: Partial<Lounge> = {}): Lounge => ({
     location: 'Airside, level 4',
     image: 'https://images.loungepair.com/l1.jpg',
     price: { amount: 30, currency: 'USD' },
+    serves: null,
     url: 'https://www.loungepair.com/at/MNL/garden-lounge/',
     ...over,
 });
@@ -28,8 +29,14 @@ describe('LoungeSearch', () => {
         ['five airports', { airports: ['MNL', 'ICN', 'NRT', 'KIX', 'SIN'] }],
         ['a city name', { airports: ['Manila'] }],
         ['no list', {}],
+        ['a trip with one end', { airports: ['MNL'], route: { origin: 'MNL' } }],
     ])('refuses %s', (_label, body) => {
         expect(LoungeSearch.safeParse(body).success).toBe(false);
+    });
+
+    it("takes the trip's two ends, upper-cased, when they are given", () => {
+        expect(LoungeSearch.parse({ airports: ['MNL'], route: { origin: 'mnl', destination: 'icn' } }))
+            .toEqual({ airports: ['MNL'], route: { origin: 'MNL', destination: 'ICN' } });
     });
 });
 
@@ -90,6 +97,12 @@ describe('safeLounges', () => {
     it('trims the words, and empties a blank terminal or location', () => {
         const [out] = safeLounges([lounge({ name: '  Garden Lounge ', terminal: ' ', location: ' Airside ' })]);
         expect(out).toMatchObject({ name: 'Garden Lounge', terminal: null, location: 'Airside' });
+    });
+
+    it('keeps whose flights a lounge serves, and takes anything else for not known', () => {
+        expect(safeLounges([lounge({ serves: 'domestic' })])[0].serves).toBe('domestic');
+        expect(safeLounges([lounge({ serves: 'everyone' as never })])[0].serves).toBeNull();
+        expect(safeLounges([lounge({ serves: undefined as never })])[0].serves).toBeNull();
     });
 
     it('keeps one of a repeated lounge', () => {

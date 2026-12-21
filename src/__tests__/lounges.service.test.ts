@@ -20,6 +20,7 @@ const lounge = (airport: string, id: string, amount: number | null): Lounge => (
     location: null,
     image: null,
     price: amount === null ? null : { amount, currency: 'USD' },
+    serves: null,
     url: `https://www.loungepair.com/at/${airport}/lounge-${id}/`,
 });
 
