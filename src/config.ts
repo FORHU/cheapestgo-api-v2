@@ -56,10 +56,14 @@ const schema = z.object({
     // not built yet (lib/referrals/aviasales.ts).
     AVIASALES_MODE: z.enum(['data', 'search']).default('data'),
     // Where the "Airport lounges" under the flight results come from (/api/v2/referrals/lounges,
-    // lib/lounges): `off`, none (the app then shows no section), or `mock`, made up
-    // (lib/lounges/mock.ts). `loungepair` is added once LoungePair's Airport Discovery API is
-    // documented. `off` rather than empty: an empty value is not one of the choices.
-    LOUNGE_PROVIDER: z.enum(['off', 'mock']).default('off'),
+    // lib/lounges): `off`, none (the app then shows no section); `loungepair`, LoungePair's Airport
+    // Discovery API (lib/lounges/loungepair.ts); or `mock`, made up (lib/lounges/mock.ts). `off`
+    // rather than empty: an empty value is not one of the choices.
+    LOUNGE_PROVIDER: z.enum(['off', 'loungepair', 'mock']).default('off'),
+    // For LOUNGE_PROVIDER=loungepair, from loungepair.com → account menu → API Access. The secret is a
+    // credential: servers only, never in app code. With either unset there are no lounges.
+    LOUNGEPAIR_CLIENT_ID: z.string().optional(),
+    LOUNGEPAIR_CLIENT_SECRET: z.string().optional(),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),

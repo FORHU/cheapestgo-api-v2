@@ -1,25 +1,44 @@
 import { config } from '@/config';
 import { logger } from '@/lib/logger';
+import { LoungePairProvider } from '@/lib/lounges/loungepair';
 import { MockLoungeProvider } from '@/lib/lounges/mock';
 import type { LoungeProvider } from '@/lib/lounges/types';
 
+/** One for the life of the process: it holds LoungePair's token between searches. */
+let loungePair: LoungePairProvider | null = null;
 let warned = false;
 
+function warnOnce(message: string): void {
+    if (warned) return;
+    warned = true;
+    logger.warn(message);
+}
+
 /**
- * The provider LOUNGE_PROVIDER names, or null: `off` (the default) answers every airport with no
- * lounges, and the app shows no section. `loungepair`, the real one, joins `mock` once LoungePair
- * has documented its Airport Discovery API.
+ * The provider LOUNGE_PROVIDER names, or null: `off` (the default), and `loungepair` without both
+ * of its credentials, answer every airport with no lounges, and the app shows no section.
  */
 export function loungeProvider(): LoungeProvider | null {
-    if (config.LOUNGE_PROVIDER !== 'mock') return null;
-    if (config.NODE_ENV === 'production' && !warned) {
-        warned = true;
-        logger.warn('[lounges] LOUNGE_PROVIDER=mock in production: the airport lounges are made up');
+    if (config.LOUNGE_PROVIDER === 'mock') {
+        if (config.NODE_ENV === 'production') {
+            warnOnce('[lounges] LOUNGE_PROVIDER=mock in production: the airport lounges are made up');
+        }
+        return new MockLoungeProvider();
     }
-    return new MockLoungeProvider();
+    if (config.LOUNGE_PROVIDER === 'loungepair') {
+        const { LOUNGEPAIR_CLIENT_ID: clientId, LOUNGEPAIR_CLIENT_SECRET: clientSecret } = config;
+        if (!clientId || !clientSecret) {
+            warnOnce('[lounges] LOUNGE_PROVIDER=loungepair without LOUNGEPAIR_CLIENT_ID and LOUNGEPAIR_CLIENT_SECRET: no lounges are shown');
+            return null;
+        }
+        loungePair ??= new LoungePairProvider({ clientId, clientSecret });
+        return loungePair;
+    }
+    return null;
 }
 
 /** For tests. */
-export function resetLoungeProviderWarnings(): void {
+export function resetLoungeProvider(): void {
+    loungePair = null;
     warned = false;
 }

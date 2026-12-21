@@ -2,20 +2,25 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const cfg = vi.hoisted(() => ({
     NODE_ENV: 'development' as string,
-    LOUNGE_PROVIDER: 'off' as 'off' | 'mock',
+    LOUNGE_PROVIDER: 'off' as 'off' | 'loungepair' | 'mock',
+    LOUNGEPAIR_CLIENT_ID: undefined as string | undefined,
+    LOUNGEPAIR_CLIENT_SECRET: undefined as string | undefined,
 }));
 vi.mock('@/config', () => ({ config: cfg }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock('@/lib/logger', () => ({ logger: log }));
 
-import { loungeProvider, resetLoungeProviderWarnings } from '@/lib/lounges/provider';
+import { loungeProvider, resetLoungeProvider } from '@/lib/lounges/provider';
+import { LoungePairProvider } from '@/lib/lounges/loungepair';
 import { MockLoungeProvider } from '@/lib/lounges/mock';
 import { safeLounges } from '@/lib/lounges/normalize';
 
 beforeEach(() => {
-    Object.assign(cfg, { NODE_ENV: 'development', LOUNGE_PROVIDER: 'off' });
+    Object.assign(cfg, {
+        NODE_ENV: 'development', LOUNGE_PROVIDER: 'off', LOUNGEPAIR_CLIENT_ID: undefined, LOUNGEPAIR_CLIENT_SECRET: undefined,
+    });
     log.warn.mockReset();
-    resetLoungeProviderWarnings();
+    resetLoungeProvider();
 });
 
 describe('loungeProvider', () => {
@@ -37,6 +42,28 @@ describe('loungeProvider', () => {
         loungeProvider();
         expect(log.warn).toHaveBeenCalledTimes(1);
         expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('LOUNGE_PROVIDER=mock in production'));
+    });
+});
+
+describe("LoungePair's provider", () => {
+    it('is the same one every time, so its token is kept between searches', () => {
+        Object.assign(cfg, { LOUNGE_PROVIDER: 'loungepair', LOUNGEPAIR_CLIENT_ID: 'id', LOUNGEPAIR_CLIENT_SECRET: 'secret' });
+        const provider = loungeProvider();
+        expect(provider).toBeInstanceOf(LoungePairProvider);
+        expect(provider).toMatchObject({ partner: 'loungepair', mode: 'live' });
+        expect(loungeProvider()).toBe(provider);
+        expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['client ID', { LOUNGEPAIR_CLIENT_SECRET: 'secret' }],
+        ['client secret', { LOUNGEPAIR_CLIENT_ID: 'id' }],
+    ])('is none without the %s, and says so once', (_label, credentials) => {
+        Object.assign(cfg, { LOUNGE_PROVIDER: 'loungepair', ...credentials });
+        expect(loungeProvider()).toBeNull();
+        expect(loungeProvider()).toBeNull();
+        expect(log.warn).toHaveBeenCalledTimes(1);
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('LOUNGEPAIR_CLIENT_ID and LOUNGEPAIR_CLIENT_SECRET'));
     });
 });
 
