@@ -1,0 +1,35 @@
+name: Deploy Staging AirangGo
+
+# AirangGo on the dev host: airanggo-v2-api-dev on 127.0.0.1:4042, served at
+# https://dev.airanggo.com/api/v2 — beside CheapestGo's dev container (cheapestgo-v2-api, 4041),
+# against the same dev database and Redis.
+#
+# Why it exists: staging ran only as CheapestGo, so anything AirangGo-only could not be tried
+# before production. SHOPRO sign-in is the case that made it necessary — every /auth/shopro/*
+# route answers 404 unless the process serves AirangGo, and SHOPRO's QA client needs an AirangGo
+# address to send people back to.
+#
+# Deliberately thin, as deploy-prod.yml is: deploy-dev.yml does the work for the
+# `staging-airanggo` target, which names its own container, port and env file and reads dev's
+# secrets from the `staging` environment. Concurrency there is per target, so this never queues
+# behind, or cancels, CheapestGo's dev deploy. It runs the same branches dev does.
+
+on:
+  push:
+    branches: [main, staging]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to deploy (blank = the branch you ran this from)"
+        required: false
+
+jobs:
+  airanggo:
+    uses: ./.github/workflows/deploy-dev.yml
+    with:
+      environment: staging-airanggo
+      ref: ${{ inputs.ref || '' }}
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
