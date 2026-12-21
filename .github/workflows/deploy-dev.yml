@@ -312,6 +312,15 @@ jobs:
           # refused. The API is served off the storefront host, so for AirangGo that is
           # https://airanggo.com/api/v2, not an api.* subdomain.
           OIDC_ISSUER: ${{ secrets.OIDC_ISSUER || vars.OIDC_ISSUER }}
+          # SHOPRO sign-in (src/lib/auth/shopro.ts). Set these only in AirangGo's environments
+          # (production-airanggo and its QA): the routes also refuse unless BRAND_NAME is
+          # AirangGo, but a CheapestGo environment has no reason to hold SHOPRO's credentials.
+          # The client secret comes from SHOPRO through their approved private channel, and is a
+          # secret, never a variable. The redirect URI is exactly the one registered with SHOPRO.
+          SHOPRO_ISSUER: ${{ secrets.SHOPRO_ISSUER || vars.SHOPRO_ISSUER }}
+          SHOPRO_CLIENT_ID: ${{ secrets.SHOPRO_CLIENT_ID || vars.SHOPRO_CLIENT_ID }}
+          SHOPRO_CLIENT_SECRET: ${{ secrets.SHOPRO_CLIENT_SECRET }}
+          SHOPRO_REDIRECT_URI: ${{ secrets.SHOPRO_REDIRECT_URI || vars.SHOPRO_REDIRECT_URI }}
           # Deliberately absent: OIDC_KEY_ID. Unset, the `kid` is derived from a digest of the
           # key's own SPKI bytes, so it cannot name a key it is not. Setting it by hand only
           # creates something that drifts when the key is rotated.
@@ -508,6 +517,10 @@ jobs:
           add OAUTH_RETURN_ORIGINS             "${OAUTH_RETURN_ORIGINS:-}"
           add OIDC_ISSUER                      "${OIDC_ISSUER:-}"
           add OIDC_PRIVATE_KEY                 "${OIDC_PRIVATE_KEY:-}"
+          add SHOPRO_ISSUER                    "${SHOPRO_ISSUER:-}"
+          add SHOPRO_CLIENT_ID                 "${SHOPRO_CLIENT_ID:-}"
+          add SHOPRO_CLIENT_SECRET             "${SHOPRO_CLIENT_SECRET:-}"
+          add SHOPRO_REDIRECT_URI              "${SHOPRO_REDIRECT_URI:-}"
           add EMAIL_TRANSPORT                  "${EMAIL_TRANSPORT:-}"
           add SMTP_HOST                        "${SMTP_HOST:-}"
           add SMTP_PORT                        "${SMTP_PORT:-}"

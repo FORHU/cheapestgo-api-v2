@@ -4,6 +4,7 @@ import { mount } from '@/lib/observability/request';
 import { Router } from 'express';
 import authRoutes          from './auth.route';
 import oauthRoutes         from './oauth.route';
+import shoproRoutes        from './shopro.route';
 import flightRoutes        from './flights.route';
 import hotelRoutes         from './hotels.route';
 import bookingRoutes       from './bookings.route';
@@ -47,6 +48,8 @@ router.get('/health/ready', async (_req, res) => {
     res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' });
 });
 
+// SHOPRO sign-in (AirangGo only; every route 404s elsewhere). Before `/auth` so its paths are its own.
+mount(router, '/auth/shopro',    shoproRoutes);
 mount(router, '/auth',           authRoutes);
 mount(router, '/auth/staff',     staffInvitationsPublicRouter);
 mount(router, '/flights',        flightRoutes);

@@ -38,6 +38,28 @@ export class AuthRepository {
     }
 
     /**
+     * The account for an address the person has just proved they receive mail at, made if there
+     * is none. For SHOPRO sign-in, which brings no email of its own (src/services/shopro.service.ts).
+     *
+     * `created` says which, because only an account made here is SHOPRO's to clear when the
+     * person later leaves SHOPRO. An account they had before stays theirs.
+     */
+    findOrCreateByVerifiedEmail(email: string) {
+        return prisma.$transaction(async tx => {
+            const existing = await findAccount(tx, email);
+            if (existing) return { user: existing, created: false };
+
+            const user = await tx.users.create({ data: { email: normaliseEmail(email), role: 'user' } });
+            await tx.profiles.upsert({
+                where:  { id: user.id },
+                update: { preferences: initialPreferences() },
+                create: { id: user.id, email: user.email, preferences: initialPreferences() },
+            });
+            return { user, created: true };
+        });
+    }
+
+    /**
      * A new account, with its onboarding start marker written alongside it. See mobile #62.
      *
      * In a transaction rather than two calls, because an account that exists without the marker
