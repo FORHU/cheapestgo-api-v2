@@ -10,9 +10,9 @@ Source: SHOPRO's "SHOPRO × AirangGo Production Integration Guide" (December 202
 
 | What | Production | QA |
 |---|---|---|
-| Callback (exact, no trailing slash) | `https://airanggo.com/api/v2/auth/shopro/callback` | the QA host's same path |
-| Withdrawal event URL | `https://airanggo.com/api/v2/auth/shopro/withdrawal` | the QA host's same path |
-| Sign-in start route (SHOPRO's button opens it) | `https://airanggo.com/api/v2/auth/shopro/start` | the QA host's same path |
+| Callback (exact, no trailing slash) | `https://airanggo.com/api/v2/auth/shopro/callback` | `https://dev.airanggo.com/api/v2/auth/shopro/callback` |
+| Withdrawal event URL | `https://airanggo.com/api/v2/auth/shopro/withdrawal` | `https://dev.airanggo.com/api/v2/auth/shopro/withdrawal` |
+| Sign-in start route (SHOPRO's button opens it) | `https://airanggo.com/api/v2/auth/shopro/start` | `https://dev.airanggo.com/api/v2/auth/shopro/start` |
 
 Also owed to SHOPRO: display name, operator, purpose, and consent copy with its version.
 
@@ -24,6 +24,27 @@ issuer: `https://auth.shopro.co.kr/realms/shopro`. QA has its own issuer, client
 
 Before switching it on, check `https://airanggo.com/api/v2/health` says `"brand":"AirangGo"`:
 if airanggo.com's `/api/v2` still reaches the CheapestGo container, the routes answer 404.
+
+## AirangGo staging (dev.airanggo.com)
+
+Staging used to run only as CheapestGo, where every SHOPRO route answers 404. The
+`staging-airanggo` target runs AirangGo on the dev host beside it:
+
+| | API (this repo) | Storefront (app-v2) |
+|---|---|---|
+| Container | `airanggo-v2-api-dev` | `airanggo-v2-app-dev` |
+| Host port | `127.0.0.1:4042` | `127.0.0.1:4044` |
+| Served at | `https://dev.airanggo.com/api/v2/*` | `https://dev.airanggo.com` |
+
+Deployed by `.github/workflows/deploy-staging-airanggo.yml` on every push to `staging` and
+`main`, through `deploy-dev.yml`. It reads the `staging` GitHub environment, so it has dev's
+secrets, database and Redis; brand and address are fixed in the workflow. It runs no migrations
+and no scheduler: CheapestGo's dev container owns both.
+
+SHOPRO's QA client goes on the `staging` environment as `STAGING_AIRANGGO_SHOPRO_ISSUER`,
+`STAGING_AIRANGGO_SHOPRO_CLIENT_ID` and `STAGING_AIRANGGO_SHOPRO_CLIENT_SECRET` (secret). Only
+the AirangGo container receives them. The callback is fixed to
+`https://dev.airanggo.com/api/v2/auth/shopro/callback`.
 
 ## How it works
 

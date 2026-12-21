@@ -48,7 +48,9 @@ on:
         # A push to main has no input and therefore always means dev.
         description: "Target environment"
         type: choice
-        options: [dev, production, production-airanggo]
+        # staging-airanggo is AirangGo on the dev host (dev.airanggo.com), beside CheapestGo's dev
+        # container, so AirangGo-only features — SHOPRO sign-in — can be tried before production.
+        options: [dev, staging-airanggo, production, production-airanggo]
         default: dev
       ref:
         # No default on purpose: a hardcoded branch fetches something that may not
@@ -155,6 +157,23 @@ jobs:
             *)            IS_PROD=0; TAG_PREFIX=dev ;;
           esac
 
+          # AirangGo on the dev host. It reads the same `staging` GitHub environment as dev, so
+          # it has dev's secrets without copying them — which also means the variables that
+          # name dev's container, port and env file are CheapestGo's. So none of them is read
+          # here: every name below is fixed, and none can equal one of dev's. Reusing dev's
+          # container name would replace CheapestGo's dev API; reusing its cron name would
+          # delete CheapestGo's scheduler, which the "disabled" branch below removes by name.
+          if [ "$TARGET" = staging-airanggo ]; then
+            TAG_PREFIX=dev-airanggo
+            V_CONTAINER=airanggo-v2-api-dev
+            V_CRON_CONTAINER=airanggo-v2-cron-dev
+            # 4042 is AirangGo's API port on the production box as well; on this host it is
+            # free beside CheapestGo's 4040 (app), 4041 (API) and 4043 (staff desk).
+            V_HOST_PORT=4042
+            V_ENV_PARAM=/forhu-dev/airanggo-v2-api/env
+            V_MERGED_ENV=/opt/forhu-dev/airanggo-v2-api.env
+          fi
+
           if [ "$IS_PROD" = 1 ]; then
             missing=""
             for v in V_INSTANCE_ID V_NETWORK V_CONTAINER V_CRON_CONTAINER \
@@ -188,7 +207,11 @@ jobs:
           out cron_container "${V_CRON_CONTAINER:-cheapestgo-v2-cron}"
           # Opt-in, and deliberately NOT in the production required-vars list above: an
           # unset value must mean "do not run the scheduler", never a failed deploy.
-          if [ "$TARGET" != production-airanggo ] && [ "$V_START_CRON" = true ]; then
+          # AirangGo on the dev host never schedules: it shares dev's database, and dev runs
+          # the shared jobs, as `production` does for `production-airanggo`.
+          if [ "$TARGET" = staging-airanggo ]; then
+            out cron_schedule disabled
+          elif [ "$TARGET" != production-airanggo ] && [ "$V_START_CRON" = true ]; then
             out cron_schedule full
           elif [ "$V_DISCORD_ACTIVITY" = true ]; then
             out cron_schedule discord-only
@@ -210,7 +233,8 @@ jobs:
           # 2026-12-15: one job applied it, the other hit "relation already exists", and the
           # interrupted build left an index with indisvalid = f that blocked every production
           # deploy until it was dropped and rebuilt by hand. `production` owns the schema.
-          if [ "$TARGET" = production-airanggo ]; then
+          # Likewise on the dev host: dev owns the schema there.
+          if [ "$TARGET" = production-airanggo ] || [ "$TARGET" = staging-airanggo ]; then
             out run_migrations false
           else
             out run_migrations true
@@ -265,6 +289,7 @@ jobs:
       # UK stack.
       - name: Publish project env to Parameter Store
         env:
+          TARGET: ${{ inputs.environment || 'dev' }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || vars.ANTHROPIC_API_KEY }}
           CHAT_WONDER_API_KEY: ${{ secrets.CHAT_WONDER_API_KEY || vars.CHAT_WONDER_API_KEY }}
           COOKIE_SECRET: ${{ secrets.COOKIE_SECRET || vars.COOKIE_SECRET }}
@@ -321,6 +346,12 @@ jobs:
           SHOPRO_CLIENT_ID: ${{ secrets.SHOPRO_CLIENT_ID || vars.SHOPRO_CLIENT_ID }}
           SHOPRO_CLIENT_SECRET: ${{ secrets.SHOPRO_CLIENT_SECRET }}
           SHOPRO_REDIRECT_URI: ${{ secrets.SHOPRO_REDIRECT_URI || vars.SHOPRO_REDIRECT_URI }}
+          # SHOPRO's QA client, for staging-airanggo (dev.airanggo.com). Kept apart from the
+          # SHOPRO_* names because staging-airanggo shares the `staging` environment with
+          # CheapestGo's dev container; see the override block in the script below.
+          STAGING_AIRANGGO_SHOPRO_ISSUER: ${{ secrets.STAGING_AIRANGGO_SHOPRO_ISSUER || vars.STAGING_AIRANGGO_SHOPRO_ISSUER }}
+          STAGING_AIRANGGO_SHOPRO_CLIENT_ID: ${{ secrets.STAGING_AIRANGGO_SHOPRO_CLIENT_ID || vars.STAGING_AIRANGGO_SHOPRO_CLIENT_ID }}
+          STAGING_AIRANGGO_SHOPRO_CLIENT_SECRET: ${{ secrets.STAGING_AIRANGGO_SHOPRO_CLIENT_SECRET }}
           # Deliberately absent: OIDC_KEY_ID. Unset, the `kid` is derived from a digest of the
           # key's own SPKI bytes, so it cannot name a key it is not. Setting it by hand only
           # creates something that drifts when the key is rotated.
@@ -457,6 +488,29 @@ jobs:
           #
           # One of the two before handing this URL to anyone. See ADR-0002.
           #
+          # AirangGo on the dev host: dev's secrets, AirangGo's name and address. Everything
+          # that names the brand or the host is overridden here rather than read from the
+          # `staging` environment, which describes CheapestGo's dev container.
+          #
+          # SHOPRO_* are written only for AirangGo targets. On staging-airanggo they are read
+          # from the STAGING_AIRANGGO_SHOPRO_* secrets on the `staging` environment (SHOPRO's
+          # QA client), so CheapestGo's dev container never holds them. The callback is fixed:
+          # it is the address registered with SHOPRO's QA client, byte for byte.
+          if [ "$TARGET" = staging-airanggo ]; then
+            BRAND_NAME=AirangGo
+            NEXT_PUBLIC_BRAND_NAME=AirangGo
+            SITE_URL=https://dev.airanggo.com
+            API_URL=https://dev.airanggo.com
+            OAUTH_RETURN_ORIGINS=https://dev.airanggo.com
+            OIDC_ISSUER=https://dev.airanggo.com/api/v2
+            SHOPRO_ISSUER="${STAGING_AIRANGGO_SHOPRO_ISSUER:-}"
+            SHOPRO_CLIENT_ID="${STAGING_AIRANGGO_SHOPRO_CLIENT_ID:-}"
+            SHOPRO_CLIENT_SECRET="${STAGING_AIRANGGO_SHOPRO_CLIENT_SECRET:-}"
+            SHOPRO_REDIRECT_URI=https://dev.airanggo.com/api/v2/auth/shopro/callback
+          elif [[ "$TARGET" != *airanggo ]]; then
+            SHOPRO_ISSUER=; SHOPRO_CLIENT_ID=; SHOPRO_CLIENT_SECRET=; SHOPRO_REDIRECT_URI=
+          fi
+
           # Written only when set. `add` returns 0 on purpose: under `set -e` a
           # bare `[ -n "$x" ] && printf ...` aborts on the first empty value.
           add() { [ -n "${2:-}" ] && printf '%s=%s\n' "$1" "$2" >> env.tmp; return 0; }
