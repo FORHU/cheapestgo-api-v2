@@ -132,6 +132,23 @@ const schema = z.object({
     // Optional: derived from the key itself when absent, which is safer than a value that can
     // drift out of step with the key it names.
     OIDC_KEY_ID: z.string().optional(),
+
+    // ── SHOPRO sign-in (AirangGo only) ───────────────────────────────────────
+    //
+    // The other direction from the provider above: here SHOPRO's central sign-in is the
+    // provider and AirangGo is the client (src/lib/auth/shopro.ts). All four must be set, and the
+    // process must be serving AirangGo, or every /auth/shopro/* route answers 404 — so CheapestGo
+    // gains nothing, whatever its environment holds.
+    //
+    // SHOPRO_ISSUER is compared byte for byte with the discovery document's `issuer` and every ID
+    // token's `iss`. QA and production each have their own issuer, client and callback.
+    SHOPRO_ISSUER: z.string().url().optional(),
+    SHOPRO_CLIENT_ID: z.string().optional(),
+    // Secret only, never a repository variable.
+    SHOPRO_CLIENT_SECRET: z.string().optional(),
+    // Exactly as registered with SHOPRO, trailing slash and all: it is sent to both the
+    // authorize and token endpoints and SHOPRO refuses anything else.
+    SHOPRO_REDIRECT_URI: z.string().url().optional(),
 });
 
 const parsed = schema.safeParse(process.env);
