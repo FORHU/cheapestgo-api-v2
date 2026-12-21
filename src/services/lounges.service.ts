@@ -2,12 +2,17 @@ import { getAirportByCode } from '@/lib/airports';
 import { logger } from '@/lib/logger';
 import { loungePairAirportUrl, safeLounges } from '@/lib/lounges/normalize';
 import { loungeProvider } from '@/lib/lounges/provider';
-import type { AirportLounges, Lounge, LoungeProvider, LoungeSearch, LoungesAnswer } from '@/lib/lounges/types';
+import type { AirportLounges, FlightKind, Lounge, LoungeProvider, LoungeSearch, LoungesAnswer } from '@/lib/lounges/types';
 import { cacheGetJson, cacheSetJson } from '@/lib/referrals/cache';
 
 /**
  * The "Airport lounges" under the flight results (POST /api/v2/referrals/lounges): for each
- * airport the trip leaves from, the provider's lounges, cleaned (safeLounges), cheapest first.
+ * airport the trip leaves from, the provider's lounges, cleaned (safeLounges), cheapest first, and
+ * without those only the other kind of flight can reach: a lounge past domestic security is no use
+ * on the way abroad, and LoungePair pays only for a pass that gets used.
+ *
+ * Only airports on our own list (lib/airports.ts) are asked about. This route is public, and
+ * LoungePair's terms forbid finding airports by guessing codes, whoever does it with our token.
  *
  * One airport at a time, each kept CACHE_TTL_SECONDS (an empty answer too: an airport with no
  * lounges is not asked about again for a while), and the same airport asked twice at once makes
@@ -15,8 +20,11 @@ import { cacheGetJson, cacheSetJson } from '@/lib/referrals/cache';
  * (logged, not kept); the other airports still answer, and the page never waits on it.
  */
 export const TIMEOUT_MS = 5_000;
-/** Lounges open and close rarely; their "from" prices move slowly. */
-export const CACHE_TTL_SECONDS = 6 * 60 * 60;
+/**
+ * LoungePair lets an answer be kept, and its prices and photos shown, for 15 minutes in all. Ten
+ * here, and four in the traveller's browser (app-v2, useLounges.ts): change both together.
+ */
+export const CACHE_TTL_SECONDS = 10 * 60;
 
 const NONE: LoungesAnswer = { airports: [], partner: null, mode: null };
 const inFlight = new Map<string, Promise<Lounge[]>>();
@@ -24,13 +32,26 @@ const inFlight = new Map<string, Promise<Lounge[]>>();
 export async function airportLounges(search: LoungeSearch): Promise<LoungesAnswer> {
     const provider = loungeProvider();
     if (!provider) return NONE;
-    const airports = await Promise.all(search.airports.map(async (airport): Promise<AirportLounges> => ({
-        airport,
-        city: getAirportByCode(airport)?.city ?? null,
-        airportUrl: loungePairAirportUrl(airport),
-        lounges: await loungesAt(provider, airport),
-    })));
+    const flight = flightKind(search.route);
+    const airports = await Promise.all(search.airports.map(async (airport): Promise<AirportLounges> => {
+        const listed = getAirportByCode(airport);
+        const lounges = listed ? await loungesAt(provider, airport) : [];
+        return {
+            airport,
+            city: listed?.city ?? null,
+            airportUrl: loungePairAirportUrl(airport),
+            lounges: lounges.filter(l => !flight || !l.serves || l.serves === flight),
+        };
+    }));
     return { airports, partner: provider.partner, mode: provider.mode };
+}
+
+/** Domestic or international, by the countries of the trip's two ends; null when either is not known. */
+function flightKind(route: LoungeSearch['route']): FlightKind | null {
+    const from = route && getAirportByCode(route.origin)?.countryCode;
+    const to = route && getAirportByCode(route.destination)?.countryCode;
+    if (!from || !to) return null;
+    return from === to ? 'domestic' : 'international';
 }
 
 async function loungesAt(provider: LoungeProvider, airport: string): Promise<Lounge[]> {

@@ -63,9 +63,36 @@ describe('airportLounges', () => {
         });
     });
 
-    it('names no city for an airport not on our list', async () => {
-        providerMock.current = provider();
-        expect((await airportLounges(search(['ZZZ']))).airports[0].city).toBeNull();
+    it('never asks about an airport not on our list: codes are not guessed at with our token', async () => {
+        const p = provider();
+        providerMock.current = p;
+        expect((await airportLounges(search(['ZZZ', 'MNL']))).airports.map(a => [a.airport, a.city, a.lounges.length]))
+            .toEqual([['ZZZ', null, 0], ['MNL', 'Manila', 2]]);
+        expect(p.airportLounges).toHaveBeenCalledTimes(1);
+        expect(p.airportLounges).toHaveBeenCalledWith('MNL', expect.any(AbortSignal));
+    });
+
+    it.each([
+        ['an international trip', { origin: 'MNL', destination: 'ICN' }, ['either', 'abroad']],
+        ['a domestic trip', { origin: 'MNL', destination: 'CEB' }, ['either', 'home']],
+        ['a trip to an airport not on our list', { origin: 'MNL', destination: 'ZZZ' }, ['either', 'home', 'abroad']],
+        ['a trip not said', undefined, ['either', 'home', 'abroad']],
+    ])('leaves out the lounges %s cannot reach', async (_label, route, kept) => {
+        providerMock.current = provider({
+            airportLounges: vi.fn(async () => [
+                lounge('MNL', 'either', 10),
+                { ...lounge('MNL', 'home', 20), serves: 'domestic' as const },
+                { ...lounge('MNL', 'abroad', 30), serves: 'international' as const },
+            ]),
+        });
+        const answer = await airportLounges(LoungeSearch.parse({ airports: ['MNL'], route }));
+        expect(answer.airports[0].lounges.map(l => l.id)).toEqual(kept);
+        // Kept whole: the next traveller's trip may be the other kind.
+        expect(cache.store.get('lounges:v1:loungepair:live:MNL')).toHaveLength(3);
+    });
+
+    it("keeps an answer ten minutes: with the browser's four, inside the 15 LoungePair allows", () => {
+        expect(CACHE_TTL_SECONDS).toBe(600);
     });
 
     it("cleans the provider's lounges: one that opens elsewhere never reaches the page", async () => {

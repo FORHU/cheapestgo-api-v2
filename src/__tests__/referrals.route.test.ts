@@ -127,11 +127,19 @@ describe('POST /referrals/lounges', () => {
         expect(airportLounges).toHaveBeenCalledWith({ airports: ['MNL', 'ICN'] });
     });
 
+    it("passes on the trip's two ends", async () => {
+        airportLounges.mockResolvedValue({ airports: [], partner: 'loungepair', mode: 'live' });
+        const res = await postLounges({ airports: ['MNL'], route: { origin: 'mnl', destination: 'icn' } });
+        expect(res.status).toBe(200);
+        expect(airportLounges).toHaveBeenCalledWith({ airports: ['MNL'], route: { origin: 'MNL', destination: 'ICN' } });
+    });
+
     it.each([
         ['no airports', { airports: [] }],
         ['five airports', { airports: ['MNL', 'ICN', 'NRT', 'KIX', 'SIN'] }],
         ['a city name', { airports: ['Manila'] }],
         ['no body to speak of', {}],
+        ['a trip with one end', { airports: ['MNL'], route: { origin: 'MNL' } }],
     ])('refuses %s with 422 and asks no provider', async (_label, body) => {
         const res = await postLounges(body);
         expect(res.status).toBe(422);
