@@ -1,31 +1,43 @@
 import { loungePairAirportUrl } from '@/lib/lounges/normalize';
-import type { Lounge, LoungeProvider } from '@/lib/lounges/types';
+import type { Lounge, LoungeAccess, LoungeKind, LoungeProvider } from '@/lib/lounges/types';
 
 /**
- * Made-up lounges for local development (LOUNGE_PROVIDER=mock), so the "Airport lounges" section
+ * Made-up offers for local development (LOUNGE_PROVIDER=mock), so the "Airport lounges" section
  * can be worked on without LoungePair's credentials. Never calls anyone; the same airport always
- * gets the same lounges.
+ * gets the same offers.
  *
- * Manila has five (more than one row of cards), one of them
- * unpriced; Seoul Incheon two; Tokyo Narita one; anywhere else none. No photos: the section's
- * sofa stands in. Every link is the airport's real LoungePair page, so a click lands somewhere.
+ * Manila has five lounges (more than one row of cards), one of them unpriced, a spa and a sleep pod;
+ * Seoul Incheon two lounges, one for arrivals only and one for arrivals and departures alike; Tokyo
+ * Narita one lounge; anywhere else nothing. No photos: the kind's icon stands in. Every link is the
+ * airport's real LoungePair page, so a click lands somewhere.
  */
-type Made = [name: string, terminal: string | null, location: string | null, usd: number | null];
+type Made = {
+    name: string;
+    kind?: LoungeKind;
+    terminal: string | null;
+    location: string | null;
+    usd: number | null;
+    access?: LoungeAccess;
+};
 
 const MADE_UP: Record<string, Made[]> = {
     MNL: [
-        ['Garden Lounge', 'Terminal 3', 'Airside, level 4', 30],
-        ['Skyline Lounge', 'Terminal 1', null, 35],
-        ['Runway Lounge', 'Terminal 1', 'Near gate 7', null],
-        ['Harbour Lounge', 'Terminal 3', 'Airside, near gate 112', 42],
-        ['Terrace Lounge', 'Terminal 2', null, 28],
+        { name: 'Garden Lounge', terminal: 'Terminal 3', location: 'Airside, level 4', usd: 30 },
+        { name: 'Skyline Lounge', terminal: 'Terminal 1', location: null, usd: 35 },
+        { name: 'Runway Lounge', terminal: 'Terminal 1', location: 'Near gate 7', usd: null },
+        { name: 'Harbour Lounge', terminal: 'Terminal 3', location: 'Airside, near gate 112', usd: 42 },
+        { name: 'Terrace Lounge', terminal: 'Terminal 2', location: null, usd: 28 },
+        { name: 'Wellness Spa', kind: 'spa', terminal: 'Terminal 3', location: 'Airside, level 3', usd: 40 },
+        { name: 'Nap Pods', kind: 'sleep', terminal: 'Terminal 3', location: 'Airside, near gate 104', usd: 22 },
     ],
     ICN: [
-        ['Harbour Lounge', 'Terminal 1', 'Airside, near gate 11', 39],
-        ['Skyline Lounge', 'Terminal 2', null, 45],
+        { name: 'Harbour Lounge', terminal: 'Terminal 1', location: 'Airside, near gate 11', usd: 39 },
+        { name: 'Skyline Lounge', terminal: 'Terminal 2', location: null, usd: 45 },
+        { name: 'Arrivals Lounge', terminal: 'Terminal 1', location: 'Arrivals hall (landside)', usd: 25, access: 'arrivals' },
+        { name: 'Plaza Lounge', terminal: 'Terminal 2', location: 'Landside (before security)', usd: 33, access: 'both' },
     ],
     NRT: [
-        ['Garden Lounge', 'Terminal 1', 'Airside, near gate 21', 28],
+        { name: 'Garden Lounge', terminal: 'Terminal 1', location: 'Airside, near gate 21', usd: 28 },
     ],
 };
 
@@ -35,16 +47,16 @@ export class MockLoungeProvider implements LoungeProvider {
 
     /** Answers at once, so the deadline the service gives it never comes into play. */
     async airportLounges(airport: string, _signal?: AbortSignal): Promise<Lounge[]> {
-        return (MADE_UP[airport] ?? []).map(([name, terminal, location, usd], i) => ({
+        return (MADE_UP[airport] ?? []).map((m, i) => ({
             id: `mock-${airport}-${i + 1}`,
-            name,
-            kind: 'lounge',
-            terminal,
-            location,
+            name: m.name,
+            kind: m.kind ?? 'lounge',
+            terminal: m.terminal,
+            location: m.location,
             image: null,
-            price: usd === null ? null : { amount: usd, currency: 'USD' },
+            price: m.usd === null ? null : { amount: m.usd, currency: 'USD' },
             serves: null,
-            access: 'departures',
+            access: m.access ?? 'departures',
             url: loungePairAirportUrl(airport),
         }));
     }

@@ -156,19 +156,31 @@ describe('what LoungePair answers, as our lounges', () => {
         expect(await answered()).toEqual([]);
     });
 
-    it.each(['DINING', 'SPA', 'SLEEP', 'ACTIVITY'])('leaves out a %s: the section says lounges', async type => {
-        expect(await answered(experience({ type }))).toEqual([]);
+    it.each([['LOUNGE', 'lounge'], ['SPA', 'spa'], ['SLEEP', 'sleep'], ['DINING', 'dining'], ['ACTIVITY', 'activity']])(
+        'keeps a %s, as a %s',
+        async (type, kind) => {
+            expect((await answered(experience({ type })))[0].kind).toBe(kind);
+        },
+    );
+
+    it('leaves out a kind we cannot name', async () => {
+        expect(await answered(experience({ type: 'PARKING' }), experience({ slug: 'b', type: 'constructor' }))).toEqual([]);
     });
 
     it.each([
-        ['Terminal 1 · Arrivals hall (landside), after exiting baggage claim · International Arrivals', 0],
-        ['Terminal 3 · Arrivals hall (landside), after exiting baggage claim · Arrivals', 0],
-        ['Terminal 2 · Landside (before security) · Departures & Arrivals', 1],
-    ])('keeps only what a departing traveller can use: %s', async (location, kept) => {
-        expect(await answered(experience({ location }))).toHaveLength(kept);
+        ['Terminal 1 · Arrivals hall (landside), after exiting baggage claim · International Arrivals', 'arrivals'],
+        ['Terminal 3 · Arrivals hall (landside), after exiting baggage claim · Arrivals', 'arrivals'],
+        ['Terminal 2 · Landside (before security) · Departures & Arrivals', 'both'],
+        ['Terminal 1 · Airside (after security) · International Departures', 'departures'],
+        ['Main Terminal · After security control · Schengen Departures', 'departures'],
+        ['Main building', 'departures'],
+        [null, 'departures'],
+    ])('says who can get to it: %s', async (location, access) => {
+        expect((await answered(experience({ location })))[0].access).toBe(access);
     });
 
     it.each([
+        ['Terminal 1 · Arrivals hall (landside), after exiting baggage claim · International Arrivals', 'international'],
         ['Terminal 1 · Airside (after security) · International Departures', 'international'],
         ['Domestic - Concourse A · Airside (after security) · Domestic Departures', 'domestic'],
         ['Terminal 5 · After the security checkpoint · Departures', null],

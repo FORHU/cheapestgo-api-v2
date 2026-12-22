@@ -87,6 +87,13 @@ describe('the made-up lounges', () => {
         expect(safeLounges(lounges)).toHaveLength(lounges.length);
     });
 
+    it('has every row the pages show: a spa and a sleep pod at Manila, arrivals and both at Seoul', async () => {
+        const kinds = (await mock.airportLounges('MNL', signal)).map(l => l.kind);
+        expect(kinds).toEqual(expect.arrayContaining(['lounge', 'spa', 'sleep']));
+        const access = (await mock.airportLounges('ICN', signal)).map(l => l.access);
+        expect(access).toEqual(expect.arrayContaining(['departures', 'arrivals', 'both']));
+    });
+
     it('gives the same lounges every time', async () => {
         expect(await mock.airportLounges('ICN', signal)).toEqual(await mock.airportLounges('ICN', signal));
     });

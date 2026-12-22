@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
-import type { FlightKind, Lounge, LoungeAccess, LoungeProvider } from '@/lib/lounges/types';
+import type { FlightKind, Lounge, LoungeAccess, LoungeKind, LoungeProvider } from '@/lib/lounges/types';
 
 /**
- * LoungePair's Airport Discovery API (LOUNGE_PROVIDER=loungepair): what it sells at one airport,
- * mapped onto our `Lounge`. Server to server only: the client secret never leaves this process,
- * and neither it nor a token is ever logged.
+ * LoungePair's Airport Discovery API (LOUNGE_PROVIDER=loungepair): everything it sells at one
+ * airport that we can name (lounges, spas, sleep pods, dining, activities), mapped onto our
+ * `Lounge`, with who can get to each. Server to server only: the client secret never leaves this
+ * process, and neither it nor a token is ever logged.
  *
  *   POST /auth/token   client credentials for a one-hour bearer token
  *   GET  /at/{IATA}    { iata, name, city, country, lounges: Experience[] }; [] when it sells none
@@ -125,17 +126,21 @@ export class LoungePairProvider implements LoungeProvider {
     }
 }
 
-/** A lounge a departing traveller can use, as ours; null for anything else LoungePair sells there. */
+/** LoungePair's types, as ours. Anything else it sells is left out: we cannot name it on a page. */
+const KINDS = new Map<string, LoungeKind>([
+    ['LOUNGE', 'lounge'], ['SPA', 'spa'], ['SLEEP', 'sleep'], ['DINING', 'dining'], ['ACTIVITY', 'activity'],
+]);
+
+/** What LoungePair sells there, as ours, with who can get to it; null for a kind we cannot name. */
 function toLounge(raw: Experience): Lounge | null {
-    if (raw.type !== 'LOUNGE') return null;
+    const kind = KINDS.get(raw.type);
+    if (!kind) return null;
     const parts = (raw.location ?? '').split(' · ').map(p => p.trim()).filter(Boolean);
     const traffic = parts[parts.length - 1] ?? '';
-    // Past baggage claim: nobody flying out of the airport can get to it.
-    if (/\barrivals?\b/i.test(traffic) && !/\bdepartures?\b/i.test(traffic)) return null;
     return {
         id: raw.slug,
         name: raw.name,
-        kind: 'lounge',
+        kind,
         terminal: parts.length > 1 ? parts[0] : null,
         location: (parts.length > 1 ? parts.slice(1) : parts).join(' · ') || null,
         image: raw.image ?? null,

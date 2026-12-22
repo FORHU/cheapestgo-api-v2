@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
 /**
- * Airport lounges: passes LoungePair sells, shown under the flight search results for the airports
- * the trip leaves from. CheapestGo sells none of them; each opens LoungePair, which credits the
+ * Airport lounges: passes LoungePair sells (lounges, and its spas, sleep pods, dining and
+ * activities), shown under the flight search results for the airports the trip leaves from and
+ * lands at, and for a booked trip. CheapestGo sells none of them; each opens LoungePair, which credits the
  * pass to the brand whose `ref` tag the visit carried (app-v2 adds the tag as the visitor leaves).
  *
  * `Lounge` is our shape, not LoungePair's: a provider (`LoungeProvider`) maps its partner's answer
@@ -92,8 +93,8 @@ export interface LoungesAnswer {
 }
 
 /**
- * A source of airport lounges: one airport at a time, every price in one currency (they are sorted
- * by amount), and only lounges a departing traveller can use.
+ * A source of airport lounges and the rest the partner sells there: one airport at a time, every
+ * price in one currency (they are sorted by amount), each offer with its kind and who can get to it.
  */
 export interface LoungeProvider {
     readonly partner: LoungePartner;
