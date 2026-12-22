@@ -28,6 +28,8 @@ import { Prisma, type users as UserRow } from '@prisma/client';
 import { normaliseEmail } from '@/repositories/auth.repository';
 import { validateRoleChange } from '@/lib/auth/roleChange';
 import { suspendUser } from '@/lib/auth/suspension';
+import { customerProfile } from '@/services/customerProfile.service';
+import { createVoucher, deleteVoucher, updateVoucher, voucherInput, voucherUpdate } from '@/services/vouchers.service';
 import { orAccountNotFound, orAccountReferenced } from '@/lib/admin/accountNotFound';
 import { roleLabel } from '@/lib/auth/roles';
 import { logAdminAction } from '@/lib/admin/audit';
@@ -572,6 +574,30 @@ router.get('/customers', requirePermission('users.view'), async (req: Request, r
     }
 });
 
+/** One customer: profile, bookings, support chats, price alerts, saved trips and promo codes used. */
+router.get('/customers/:id/profile', requirePermission('users.view'), async (req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await customerProfile(z.string().uuid().parse(req.params.id))); }
+    catch (err) { next(err); }
+});
+
+// ── Promo codes ────────────────────────────────────────────────────────────────
+const voucherActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.post('/vouchers', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.status(201).json(await createVoucher(voucherInput.parse(req.body ?? {}), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
+router.patch('/vouchers/:id', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.json(await updateVoucher(z.string().uuid().parse(req.params.id), voucherUpdate.parse(req.body ?? {}), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
+router.delete('/vouchers/:id', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.json(await deleteVoucher(z.string().uuid().parse(req.params.id), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
 // ── POST /api/admin/customers ─────────────────────────────────────────────────
 
 router.post('/customers', requirePermission('users.manage'), async (req: Request, res: Response, next: NextFunction) => {
@@ -673,19 +699,15 @@ router.post('/deals', requirePermission('content.manage'), async (req: Request, 
         const { action, id, ...body } = req.body as any;
         if (!action) throw new AppError(400, 'action is required', 'VALIDATION_ERROR');
 
+        // The legacy back office's actions, now through the validated voucher service.
+        const actor = { id: req.user?.sub, email: req.user?.email, role: req.user?.role };
         if (action === 'create_voucher') {
-            const row = await prisma.vouchers.create({
-                data: {
-                    code:               String(body.code).toUpperCase().trim(),
-                    description:        body.description ?? '',
-                    discount_type:      body.discount_type ?? 'percent',
-                    discount_value:     Number(body.discount_value),
-                    min_booking_amount: body.min_booking_amount ? Number(body.min_booking_amount) : null,
-                    usage_limit:        body.usage_limit ? Number(body.usage_limit) : null,
-                    valid_until:        new Date(body.valid_until),
-                    active:             true,
-                },
-            });
+            const row = await createVoucher(voucherInput.parse({
+                code: body.code, description: body.description ?? '', discountType: body.discount_type ?? 'percent',
+                discountValue: Number(body.discount_value),
+                minBookingAmount: body.min_booking_amount ? Number(body.min_booking_amount) : null,
+                usageLimit: body.usage_limit ? Number(body.usage_limit) : null, validUntil: body.valid_until,
+            }), actor);
             return res.json({ success: true, item: row });
         }
 
@@ -693,13 +715,13 @@ router.post('/deals', requirePermission('content.manage'), async (req: Request, 
             if (!id) throw new AppError(400, 'id is required', 'VALIDATION_ERROR');
             const current = await prisma.vouchers.findUnique({ where: { id }, select: { active: true } });
             if (!current) throw new AppError(404, 'Voucher not found', 'NOT_FOUND');
-            await prisma.vouchers.update({ where: { id }, data: { active: !current.active } });
-            return res.json({ success: true, active: !current.active });
+            const row = await updateVoucher(id, { active: !current.active }, actor);
+            return res.json({ success: true, active: row.active });
         }
 
         if (action === 'delete_voucher') {
             if (!id) throw new AppError(400, 'id is required', 'VALIDATION_ERROR');
-            await prisma.vouchers.delete({ where: { id } });
+            await deleteVoucher(id, actor);
             return res.json({ success: true });
         }
 
