@@ -497,7 +497,7 @@ export class FlightBookingLifecycleService {
         let amount: number | null = null;
         if (finalCurrency.toLowerCase() === base && finalBase < bookedBase) {
             // The terms the hold was priced with — a staff rule's, if one applied — not today's.
-            const spec = storedSpec(a.session) ?? FLIGHT_MARKUP_SPEC;
+            const spec = storedSpec(a.session as Record<string, unknown>) ?? FLIGHT_MARKUP_SPEC;
             const captureMinor = captureAmountMinor(a.authorisedMinor, bookedBase, finalBase, await this.flatInBase(base, spec.flat), spec);
             if (captureMinor < a.authorisedMinor) amount = captureMinor;
         } else if (finalBase > bookedBase) {
