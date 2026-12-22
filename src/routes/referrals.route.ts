@@ -50,13 +50,15 @@ router.post('/link', referralsRateLimit, async (req: Request, res: Response, nex
 });
 
 /**
- * POST /api/v2/referrals/lounges — the "Airport lounges" section under the flight search results.
- * The body is `{ airports, route? }`: the IATA codes the trip leaves from (1 to 4), and its two ends,
- * `{ origin, destination }`, which leave out the lounges the other kind of flight, domestic or
- * international, is for. The answer is `{ airports, partner, mode }`, one entry per airport in the
- * order asked, each with its lounges cheapest first. Links carry no tag: the app adds its brand's as
- * the visitor leaves. A provider that fails or is not configured answers 200 with no lounges: the
- * page hides the section.
+ * POST /api/v2/referrals/lounges — the "Airport lounges" section under the flight search results,
+ * and the pages that show lounges for a booked trip. The body is `{ airports, arrivals?, route? }`:
+ * the IATA codes the trip leaves from (1 to 4), those it lands at (0 to 4, the flight search page
+ * only), and its two ends, `{ origin, destination }`, which leave out what the other kind of flight,
+ * domestic or international, is for. The answer is `{ airports, arrivals, partner, mode }`, one entry
+ * per airport in the order asked, each with its offers cheapest first: what serves departures in
+ * `airports`, what serves arrivals in `arrivals`. Links carry no tag: the app adds its brand's as the
+ * visitor leaves. A provider that fails or is not configured answers 200 with nothing: the page
+ * hides the section.
  */
 router.post('/lounges', referralsRateLimit, async (req: Request, res: Response, next: NextFunction) => {
     try {

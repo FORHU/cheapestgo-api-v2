@@ -11,13 +11,18 @@ import { z } from 'zod';
 
 const iata = z.string().trim().toUpperCase().pipe(z.string().regex(/^[A-Z]{3}$/, 'expected a three-letter IATA code'));
 
+/** IATA codes, from `least` to 4 of them, upper-cased, repeats dropped, in the order given. */
+const codes = (least: number) => z.array(iata).min(least).max(4).transform(list => [...new Set(list)]);
+
 /**
- * POST /api/v2/referrals/lounges: the airports a trip leaves from, in the order it leaves them, and
- * the trip's two ends (`route`), which say whether it is a domestic or an international flight.
- * Without `route` no lounge is left out on that account.
+ * POST /api/v2/referrals/lounges: the airports a trip leaves from (`airports`), in the order it
+ * leaves them; the airports it lands at (`arrivals`), asked only by the flight search page; and the
+ * trip's two ends (`route`), which say whether it is a domestic or an international flight. Without
+ * `route` no lounge is left out on that account.
  */
 export const LoungeSearch = z.object({
-    airports: z.array(iata).min(1).max(4).transform(codes => [...new Set(codes)]),
+    airports: codes(1),
+    arrivals: codes(0).optional(),
     route: z.object({ origin: iata, destination: iata }).optional(),
 });
 export type LoungeSearch = z.infer<typeof LoungeSearch>;
@@ -77,8 +82,10 @@ export interface AirportLounges {
 }
 
 export interface LoungesAnswer {
-    /** One per airport asked, in the order asked. */
+    /** One per airport the trip leaves from, in the order asked: what serves departures. */
     airports: AirportLounges[];
+    /** One per airport the trip lands at, in the order asked; [] when none were asked about. */
+    arrivals: AirportLounges[];
     /** Null when no provider is configured: every airport is then left out. */
     partner: LoungePartner | null;
     mode: LoungeMode | null;

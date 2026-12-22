@@ -6,18 +6,19 @@ import type { AirportLounges, FlightKind, Lounge, LoungeProvider, LoungeSearch, 
 import { cacheGetJson, cacheSetJson } from '@/lib/referrals/cache';
 
 /**
- * The "Airport lounges" under the flight results (POST /api/v2/referrals/lounges): for each
- * airport the trip leaves from, the provider's lounges, cleaned (safeLounges), cheapest first, and
- * without those only the other kind of flight can reach: a lounge past domestic security is no use
- * on the way abroad, and LoungePair pays only for a pass that gets used.
+ * The "Airport lounges" under the flight results (POST /api/v2/referrals/lounges): for each airport
+ * the trip leaves from, the provider's offers a departing traveller can reach (`airports`), and for
+ * each airport it lands at, those an arriving one can (`arrivals`), cleaned (safeLounges), cheapest
+ * first, and without those only the other kind of flight can reach: a lounge past domestic security
+ * is no use on the way abroad, and LoungePair pays only for a pass that gets used.
  *
  * Only airports on our own list (lib/airports.ts) are asked about. This route is public, and
  * LoungePair's terms forbid finding airports by guessing codes, whoever does it with our token.
  *
- * One airport at a time, each kept CACHE_TTL_SECONDS (an empty answer too: an airport with no
- * lounges is not asked about again for a while), and the same airport asked twice at once makes
- * one call. A provider that fails or takes longer than TIMEOUT_MS gives that airport no lounges
- * (logged, not kept); the other airports still answer, and the page never waits on it.
+ * One airport at a time, whichever list it is in, each kept CACHE_TTL_SECONDS (an empty answer too:
+ * an airport with no offers is not asked about again for a while), and the same airport asked twice
+ * at once makes one call. A provider that fails or takes longer than TIMEOUT_MS gives that airport
+ * nothing (logged, not kept); the other airports still answer, and the page never waits on it.
  */
 export const TIMEOUT_MS = 5_000;
 /**
@@ -26,24 +27,32 @@ export const TIMEOUT_MS = 5_000;
  */
 export const CACHE_TTL_SECONDS = 10 * 60;
 
-const NONE: LoungesAnswer = { airports: [], partner: null, mode: null };
+const NONE: LoungesAnswer = { airports: [], arrivals: [], partner: null, mode: null };
 const inFlight = new Map<string, Promise<Lounge[]>>();
 
 export async function airportLounges(search: LoungeSearch): Promise<LoungesAnswer> {
     const provider = loungeProvider();
     if (!provider) return NONE;
     const flight = flightKind(search.route);
-    const airports = await Promise.all(search.airports.map(async (airport): Promise<AirportLounges> => {
+    const reachable = (l: Lounge) => !flight || !l.serves || l.serves === flight;
+
+    /** One airport's offers that `wanted` keeps and the trip's kind of flight can reach. */
+    const answer = async (airport: string, wanted: (l: Lounge) => boolean): Promise<AirportLounges> => {
         const listed = getAirportByCode(airport);
         const lounges = listed ? await loungesAt(provider, airport) : [];
         return {
             airport,
             city: listed?.city ?? null,
             airportUrl: loungePairAirportUrl(airport),
-            lounges: lounges.filter(l => !flight || !l.serves || l.serves === flight),
+            lounges: lounges.filter(l => wanted(l) && reachable(l)),
         };
-    }));
-    return { airports, partner: provider.partner, mode: provider.mode };
+    };
+
+    const [airports, arrivals] = await Promise.all([
+        Promise.all(search.airports.map(a => answer(a, l => l.access !== 'arrivals'))),
+        Promise.all((search.arrivals ?? []).map(a => answer(a, l => l.access !== 'departures'))),
+    ]);
+    return { airports, arrivals, partner: provider.partner, mode: provider.mode };
 }
 
 /** Domestic or international, by the countries of the trip's two ends; null when either is not known. */
@@ -56,7 +65,8 @@ function flightKind(route: LoungeSearch['route']): FlightKind | null {
 
 async function loungesAt(provider: LoungeProvider, airport: string): Promise<Lounge[]> {
     // Made-up lounges are not worth keeping: a change to the mock should show on the next search.
-    const key = provider.mode === 'mock' ? null : `lounges:v1:${provider.partner}:${provider.mode}:${airport}`;
+    // v2: lists kept before then hold no other kinds and no arrival lounges.
+    const key = provider.mode === 'mock' ? null : `lounges:v2:${provider.partner}:${provider.mode}:${airport}`;
     if (key) {
         const cached = await cacheGetJson<Lounge[]>(key);
         if (cached) return cached;

@@ -49,7 +49,7 @@ beforeEach(() => {
 describe('airportLounges', () => {
     it('answers no airports, and touches nothing, when no provider is configured', async () => {
         providerMock.current = null;
-        expect(await airportLounges(search(['MNL']))).toEqual({ airports: [], partner: null, mode: null });
+        expect(await airportLounges(search(['MNL']))).toEqual({ airports: [], arrivals: [], partner: null, mode: null });
         expect(cache.get).not.toHaveBeenCalled();
     });
 
@@ -62,6 +62,7 @@ describe('airportLounges', () => {
                 { airport: 'MNL', city: 'Manila', airportUrl: 'https://www.loungepair.com/at/MNL/', lounges: [lounge('MNL', 'a', 30), lounge('MNL', 'b', 42)] },
                 { airport: 'ICN', city: 'Seoul', airportUrl: 'https://www.loungepair.com/at/ICN/', lounges: [] },
             ],
+            arrivals: [],
         });
     });
 
@@ -90,7 +91,7 @@ describe('airportLounges', () => {
         const answer = await airportLounges(LoungeSearch.parse({ airports: ['MNL'], route }));
         expect(answer.airports[0].lounges.map(l => l.id)).toEqual(kept);
         // Kept whole: the next traveller's trip may be the other kind.
-        expect(cache.store.get('lounges:v1:loungepair:live:MNL')).toHaveLength(3);
+        expect(cache.store.get('lounges:v2:loungepair:live:MNL')).toHaveLength(3);
     });
 
     it("keeps an answer ten minutes: with the browser's four, inside the 15 LoungePair allows", () => {
@@ -113,8 +114,8 @@ describe('airportLounges', () => {
         const p = provider();
         providerMock.current = p;
         await airportLounges(search(['MNL', 'ICN']));
-        expect(cache.set).toHaveBeenCalledWith('lounges:v1:loungepair:live:MNL', expect.any(Array), CACHE_TTL_SECONDS);
-        expect(cache.set).toHaveBeenCalledWith('lounges:v1:loungepair:live:ICN', [], CACHE_TTL_SECONDS);
+        expect(cache.set).toHaveBeenCalledWith('lounges:v2:loungepair:live:MNL', expect.any(Array), CACHE_TTL_SECONDS);
+        expect(cache.set).toHaveBeenCalledWith('lounges:v2:loungepair:live:ICN', [], CACHE_TTL_SECONDS);
         await airportLounges(search(['MNL', 'ICN']));
         expect(p.airportLounges).toHaveBeenCalledTimes(2);
     });
@@ -136,7 +137,7 @@ describe('airportLounges', () => {
         const answer = await airportLounges(search(['MNL', 'ICN']));
         expect(answer.airports.map(a => [a.airport, a.lounges.length])).toEqual([['MNL', 1], ['ICN', 0]]);
         expect(log.warn).toHaveBeenCalledWith('[lounges] airport failed', expect.objectContaining({ airport: 'ICN' }));
-        expect(cache.store.has('lounges:v1:loungepair:live:ICN')).toBe(false);
+        expect(cache.store.has('lounges:v2:loungepair:live:ICN')).toBe(false);
     });
 
     it('never keeps made-up lounges: a change to them shows on the next search', async () => {
@@ -144,5 +145,41 @@ describe('airportLounges', () => {
         await airportLounges(search(['MNL']));
         expect(cache.get).not.toHaveBeenCalled();
         expect(cache.set).not.toHaveBeenCalled();
+    });
+
+    it('answers the airports the trip lands at apart, with what serves arrivals, and asks once for an airport in both', async () => {
+        const p = provider({
+            airportLounges: vi.fn(async () => [
+                { ...lounge('ICN', 'out', 10), access: 'departures' as const },
+                { ...lounge('ICN', 'in', 20), access: 'arrivals' as const },
+                { ...lounge('ICN', 'either', 30), access: 'both' as const },
+            ]),
+        });
+        providerMock.current = p;
+        const answer = await airportLounges(LoungeSearch.parse({ airports: ['ICN'], arrivals: ['ICN'] }));
+        expect(answer.airports.map(a => [a.airport, a.lounges.map(l => l.id)])).toEqual([['ICN', ['out', 'either']]]);
+        expect(answer.arrivals.map(a => [a.airport, a.city, a.lounges.map(l => l.id)])).toEqual([['ICN', 'Seoul', ['in', 'either']]]);
+        expect(p.airportLounges).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves out the arrival lounges the other kind of flight lands at', async () => {
+        providerMock.current = provider({
+            airportLounges: vi.fn(async () => [
+                { ...lounge('ICN', 'abroad', 10), access: 'arrivals' as const, serves: 'international' as const },
+                { ...lounge('ICN', 'home', 20), access: 'arrivals' as const, serves: 'domestic' as const },
+            ]),
+        });
+        const answer = await airportLounges(LoungeSearch.parse({
+            airports: ['MNL'], arrivals: ['ICN'], route: { origin: 'MNL', destination: 'ICN' },
+        }));
+        expect(answer.arrivals[0].lounges.map(l => l.id)).toEqual(['abroad']);
+    });
+
+    it('never asks about a landing airport not on our list', async () => {
+        const p = provider();
+        providerMock.current = p;
+        const answer = await airportLounges(LoungeSearch.parse({ airports: ['MNL'], arrivals: ['ZZZ'] }));
+        expect(answer.arrivals).toEqual([{ airport: 'ZZZ', city: null, airportUrl: 'https://www.loungepair.com/at/ZZZ/', lounges: [] }]);
+        expect(p.airportLounges).toHaveBeenCalledTimes(1);
     });
 });

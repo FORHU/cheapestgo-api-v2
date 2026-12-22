@@ -36,6 +36,13 @@ describe('LoungeSearch', () => {
         expect(LoungeSearch.safeParse(body).success).toBe(false);
     });
 
+    it('takes the airports the trip lands at, checked as the others are', () => {
+        expect(LoungeSearch.parse({ airports: ['MNL'], arrivals: ['icn', 'ICN'] })).toEqual({ airports: ['MNL'], arrivals: ['ICN'] });
+        expect(LoungeSearch.parse({ airports: ['MNL'], arrivals: [] })).toEqual({ airports: ['MNL'], arrivals: [] });
+        expect(LoungeSearch.safeParse({ airports: ['MNL'], arrivals: ['Seoul'] }).success).toBe(false);
+        expect(LoungeSearch.safeParse({ airports: ['MNL'], arrivals: ['MNL', 'ICN', 'NRT', 'KIX', 'SIN'] }).success).toBe(false);
+    });
+
     it("takes the trip's two ends, upper-cased, when they are given", () => {
         expect(LoungeSearch.parse({ airports: ['MNL'], route: { origin: 'mnl', destination: 'icn' } }))
             .toEqual({ airports: ['MNL'], route: { origin: 'MNL', destination: 'ICN' } });
