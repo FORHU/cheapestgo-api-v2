@@ -58,6 +58,13 @@ vi.mock('@/routes/admin-audit.route', () => {
     return { default: r };
 });
 
+// The lounge log guards itself with `suppliers.view`, which more roles than `admin` hold.
+vi.mock('@/routes/admin-lounges.route', () => {
+    const r = express.Router();
+    r.get('/log', named('adminLounges:log'));
+    return { default: r };
+});
+
 // Two routers from one module (#105/#125): the admin half under `/admin/staff/invitations`,
 // which is subject to the same ordering rule as everything else here, and the public half under
 // `/auth/staff`, which is how an invited person accepts before they have an account at all.
@@ -138,6 +145,12 @@ describe('/admin mount order', () => {
         const res = await call('/admin/staff/invitations', 'admin');
         expect(res.status).toBe(200);
         expect(res.body.handler).toBe('staffInvitations:list');
+    });
+
+    it('reaches the lounge log, rather than /admin answering for a path it does not define', async () => {
+        const res = await call('/admin/lounges/log', 'finance_manager');
+        expect(res.status).toBe(200);
+        expect(res.body.handler).toBe('adminLounges:log');
     });
 
     it('keeps /admin/golf reachable, as its own mount already ensured', async () => {

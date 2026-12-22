@@ -42,3 +42,19 @@ export function resetLoungeProvider(): void {
     loungePair = null;
     warned = false;
 }
+
+export interface LoungeProviderState {
+    /** LOUNGE_PROVIDER as set. */
+    setting: 'off' | 'mock' | 'loungepair';
+    /** Whether lounges are being asked for at all: loungepair needs both credentials, mock always is, off never. */
+    configured: boolean;
+    /** LoungePair refused us (401, 403 or 429) and is not asked until then; ISO, or null. */
+    pausedUntil: string | null;
+}
+
+/** For the back office: what LOUNGE_PROVIDER says, and whether it can work. Never the credentials themselves. */
+export function loungeProviderState(): LoungeProviderState {
+    const provider = loungeProvider();
+    const paused = provider instanceof LoungePairProvider ? provider.pausedUntilDate() : null;
+    return { setting: config.LOUNGE_PROVIDER, configured: provider !== null, pausedUntil: paused?.toISOString() ?? null };
+}

@@ -10,7 +10,7 @@ vi.mock('@/config', () => ({ config: cfg }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock('@/lib/logger', () => ({ logger: log }));
 
-import { loungeProvider, resetLoungeProvider } from '@/lib/lounges/provider';
+import { loungeProvider, loungeProviderState, resetLoungeProvider } from '@/lib/lounges/provider';
 import { LoungePairProvider } from '@/lib/lounges/loungepair';
 import { MockLoungeProvider } from '@/lib/lounges/mock';
 import { safeLounges, sortOutLounges } from '@/lib/lounges/normalize';
@@ -102,5 +102,33 @@ describe('the made-up lounges', () => {
 
     it('gives the same lounges every time', async () => {
         expect(await mock.airportLounges('ICN', signal)).toEqual(await mock.airportLounges('ICN', signal));
+    });
+});
+
+describe('loungeProviderState', () => {
+    it('says off, and not configured, by default', () => {
+        expect(loungeProviderState()).toEqual({ setting: 'off', configured: false, pausedUntil: null });
+    });
+
+    it('says mock', () => {
+        cfg.LOUNGE_PROVIDER = 'mock';
+        expect(loungeProviderState()).toEqual({ setting: 'mock', configured: true, pausedUntil: null });
+    });
+
+    it('says whether LoungePair has its credentials, never what they are', () => {
+        Object.assign(cfg, { LOUNGE_PROVIDER: 'loungepair', LOUNGEPAIR_CLIENT_ID: 'id-1' });
+        expect(loungeProviderState()).toEqual({ setting: 'loungepair', configured: false, pausedUntil: null });
+        resetLoungeProvider();
+        cfg.LOUNGEPAIR_CLIENT_SECRET = 'secret-1';
+        const state = loungeProviderState();
+        expect(state).toEqual({ setting: 'loungepair', configured: true, pausedUntil: null });
+        expect(JSON.stringify(state)).not.toMatch(/id-1|secret-1/);
+    });
+
+    it('says until when LoungePair is not asked', () => {
+        Object.assign(cfg, { LOUNGE_PROVIDER: 'loungepair', LOUNGEPAIR_CLIENT_ID: 'id', LOUNGEPAIR_CLIENT_SECRET: 'secret' });
+        const until = new Date('2026-12-22T06:05:00.000Z');
+        vi.spyOn(loungeProvider() as LoungePairProvider, 'pausedUntilDate').mockReturnValue(until);
+        expect(loungeProviderState().pausedUntil).toBe('2026-12-22T06:05:00.000Z');
     });
 });

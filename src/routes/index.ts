@@ -26,6 +26,7 @@ import emailRoutes         from './email.route';
 import golfRoutes          from './golf.route';
 import adminGolfRoutes     from './admin-golf.route';
 import adminAuditRoutes    from './admin-audit.route';
+import adminLoungesRoutes  from './admin-lounges.route';
 import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './staff-invitations.route';
 
 const router: Router = Router();
@@ -60,6 +61,7 @@ router.use('/golf',           golfRoutes);
 router.use('/admin/golf',              adminGolfRoutes);
 router.use('/admin/support',           adminSupportRoutes);
 router.use('/admin/audit-logs',        adminAuditRoutes);
+router.use('/admin/lounges',           adminLoungesRoutes);
 router.use('/admin/staff/invitations', staffInvitationsAdminRouter);
 router.use('/admin',                   adminRoutes);
 router.use('/photos',         photosRoutes);
