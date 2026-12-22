@@ -31,7 +31,6 @@ import { suspendUser } from '@/lib/auth/suspension';
 import { orAccountNotFound, orAccountReferenced } from '@/lib/admin/accountNotFound';
 import { roleLabel } from '@/lib/auth/roles';
 import { logAdminAction } from '@/lib/admin/audit';
-import { sendFlightConfirmationEmail } from '@/lib/email/flightConfirmation';
 import { createNotification } from '@/lib/admin/notify';
 import { adminPaymentsService } from '@/services/adminPayments.service';
 import { z } from 'zod';
@@ -141,6 +140,8 @@ router.post('/bookings/:source/:id/notes', requirePermission('bookings.view'), a
 router.post('/bookings/flight_bookings/:id/resend-confirmation', requirePermission('bookings.modify'), async (req, res, next) => {
     try {
         const id = z.string().uuid().parse(req.params.id);
+        // Loaded late: the mailer pulls in the PDF renderer, which this router has no other use for.
+        const { sendFlightConfirmationEmail } = await import('@/lib/email/flightConfirmation');
         const result = await sendFlightConfirmationEmail(id, { resend: true });
         if (!result.success) throw new AppError(422, result.error ?? 'The email could not be sent.', 'EMAIL_NOT_SENT');
         await logAdminAction({ action: 'confirmation_resent', adminId: req.user?.sub, adminEmail: req.user?.email,
