@@ -3,6 +3,7 @@
 
 import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
 import { hotelMarkupEnabled, markupBrands } from '@/lib/hotels/markupPolicy';
+import { platformConnections, setOauthClientActive } from '@/services/platformConnections.service';
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { adminContentService } from '@/services/adminContent.service';
@@ -875,6 +876,20 @@ router.patch('/settings/hotel-markup', managePricing, async (req, res, next) => 
             }, tx);
         });
         res.json({ brand, enabled });
+    } catch (err) { next(err); }
+});
+
+// ── Partner sign-ins: OAuth apps and linked partner accounts ─────────────────
+router.get('/platform/connections', managePricing, async (_req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await platformConnections()); }
+    catch (err) { next(err); }
+});
+
+router.patch('/platform/oauth-clients/:clientId', managePricing, async (req, res, next) => {
+    try {
+        const clientId = z.string().trim().min(1).max(200).parse(req.params.clientId);
+        const { active } = z.object({ active: z.boolean() }).strict().parse(req.body ?? {});
+        res.json(await setOauthClientActive(clientId, active, { id: req.user?.sub, email: req.user?.email, role: req.user?.role }));
     } catch (err) { next(err); }
 });
 
