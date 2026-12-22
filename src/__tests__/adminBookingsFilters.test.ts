@@ -62,3 +62,24 @@ describe('the staff bookings index', () => {
         expect(everyBrand.values).not.toContain('All');
     });
 });
+
+describe('the needs-attention view', () => {
+    it('narrows to rows with a reason, together with the other filters', async () => {
+        const { sql, values } = await query(1, 'manila', 'All', 'flight', 'attention');
+        expect(sql).toMatch(/a ILIKE \?\)\) AND r\.type = \? AND r\.attention IS NOT NULL/);
+        expect(values).toContain('flight');
+    });
+
+    it('leaves the full list alone when no view is asked for', async () => {
+        const { sql } = await query(1, '', 'All', 'all');
+        expect(sql).not.toMatch(/r\.attention IS NOT NULL/);
+        // The reason is still computed, so a row in the full list can say why it is stuck.
+        expect(sql).toMatch(/AS attention/);
+    });
+
+    it('only flags a missing ticket for a flight still to depart', async () => {
+        const { sql } = await query(1, '', 'All', 'all');
+        expect(sql).toMatch(/No ticket two hours after booking/);
+        expect(sql).toMatch(/s\.departure > now\(\)/);
+    });
+});

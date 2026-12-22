@@ -29,7 +29,7 @@ import {
 // helpers this file used to carry charged a flat 0% and knew eight zero-decimal currencies
 // against that module's sixteen — so a flight was sold at cost, and a fare in a currency
 // only the module knew about would have been charged a hundred times over.
-import { fromStripeAmount, FLIGHT_MARKUP_SPEC, getFlightPriceTolerance } from '@/lib/pricing';
+import { fromStripeAmount, getFlightPriceTolerance } from '@/lib/pricing';
 import { orderPhoneNumber } from '@/lib/flights/orderPassengers';
 import { priceFlightCharge } from '@/lib/flights/flightCharge';
 import { needsRates, withDisplayPrices } from '@/lib/flights/displayPrice';
@@ -420,8 +420,9 @@ export class FlightsService {
         console.log(
             `[book] Pricing: original=${pricing.originalPrice} ${baseCurrency}, charged=${pricing.chargedPrice}, `
             + `markup=${(pricing.markupRate * 100).toFixed(1)}% effective `
-            + `(${(FLIGHT_MARKUP_SPEC.rate * 100).toFixed(1)}% + ${pricing.markupFlat} ${baseCurrency}`
-            + `${pricing.capped ? `, CAPPED at ${(FLIGHT_MARKUP_SPEC.cap * 100).toFixed(0)}%` : ''}) `
+            + `(${(charge.spec.rate * 100).toFixed(1)}% + ${pricing.markupFlat} ${baseCurrency}`
+            + `${pricing.capped ? `, CAPPED at ${(charge.spec.cap * 100).toFixed(0)}%` : ''}`
+            + `${charge.ruleId ? `, rule ${charge.ruleId}` : ''}) `
             + `→ ${chargePrice} ${chargeInCurrency}`,
         );
 
@@ -526,6 +527,8 @@ export class FlightsService {
             chargedPrice: chargePrice,
             markupPct: pricing.markupRate,
             paymentCurrency: chargeInCurrency.toUpperCase(),
+            markupRuleId: charge.ruleId,
+            markupSpec: charge.spec,
         });
 
         await this.lifecycle.open(sessionId);

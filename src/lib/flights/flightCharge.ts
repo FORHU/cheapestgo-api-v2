@@ -10,7 +10,9 @@
  */
 
 import { AppError } from '@/middleware/error.middleware';
-import { applyMarkup, toStripeAmount, FLIGHT_MARKUP_SPEC } from '@/lib/pricing';
+import { applyMarkup, toStripeAmount, type MarkupSpec } from '@/lib/pricing';
+import { resolveMarkup, routeOf } from '@/lib/markupRules';
+import { hotelPricingBrand } from '@/lib/hotels/quoteReference';
 import { orderTotal } from '@/lib/flights/orderTotal';
 import { makeStrictConverter } from '@/lib/payments/convertStrict';
 import { ExchangeRatesService } from '@/services/exchange-rates.service';
@@ -30,6 +32,10 @@ export interface FlightCharge {
     total:          number;
     /** `total` in Stripe's smallest unit. */
     stripeAmount:   number;
+    /** The markup terms used — the default, or a staff rule's. Stored on the attempt for capture. */
+    spec:           MarkupSpec;
+    /** The staff rule that set `spec`, or null for the default. */
+    ruleId:         string | null;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -56,9 +62,10 @@ export async function priceFlightCharge(
     // has to be converted first — adding 4.40 to a PHP fare would charge ₱4.40, about
     // eight US cents. Falling back to zero under-recovers one booking by ~$4.40 rather
     // than refusing it.
-    let flatInBaseCurrency = FLIGHT_MARKUP_SPEC.flat;
+    const { spec, ruleId } = await resolveMarkup({ product: 'flight', brand: hotelPricingBrand(), ...routeOf(rawOffer) });
+    let flatInBaseCurrency = spec.flat;
     try {
-        flatInBaseCurrency = convert(FLIGHT_MARKUP_SPEC.flat, 'usd', baseCurrency);
+        flatInBaseCurrency = convert(spec.flat, 'usd', baseCurrency);
     } catch (fxErr: any) {
         flatInBaseCurrency = 0;
         console.error(
@@ -67,7 +74,7 @@ export async function priceFlightCharge(
         );
     }
 
-    const pricing = applyMarkup(stripeBase, FLIGHT_MARKUP_SPEC, flatInBaseCurrency);
+    const pricing = applyMarkup(stripeBase, spec, flatInBaseCurrency);
 
     // Charge in the customer's own currency, so a refund matches what they paid with no
     // FX drift. Strictly converted: a silent passthrough charges the fare's numeric
@@ -93,5 +100,6 @@ export async function priceFlightCharge(
         serviceFee: round2(total - fare),
         total,
         stripeAmount: toStripeAmount(total, chargeCurrency),
+        spec, ruleId,
     };
 }

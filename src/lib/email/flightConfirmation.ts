@@ -22,7 +22,11 @@ import { buildFlightConfirmationHtml } from '@/lib/email/templates';
 /** Statuses that mean the ticket itself exists, as opposed to just the airline booking. */
 const TICKETED_STATUSES = new Set(['ticketed', 'confirmed']);
 
-export async function sendFlightConfirmationEmail(bookingId: string): Promise<SendEmailResult> {
+/**
+ * `resend` is a member of staff sending the same email again on the traveller's request: it
+ * skips the duplicate suppression that protects the automatic senders, and nothing else.
+ */
+export async function sendFlightConfirmationEmail(bookingId: string, options: { resend?: boolean } = {}): Promise<SendEmailResult> {
     const booking = await prisma.flight_bookings.findUnique({
         where:   { id: bookingId },
         include: {
@@ -60,6 +64,7 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
         to:        email,
         subject:   awaitingTicket ? `Flight booked — ${booking.pnr}` : `Flight ticketed — ${booking.pnr}`,
         emailType: awaitingTicket ? 'awaiting_ticket' : 'ticketed',
+        allowDuplicate: options.resend === true,
         receipt: { bookingId, type: 'flight' },
         html: buildFlightConfirmationHtml({
             brand:         booking.source_brand,

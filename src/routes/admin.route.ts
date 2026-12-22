@@ -3,6 +3,10 @@
 
 import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
 import { hotelMarkupEnabled, markupBrands } from '@/lib/hotels/markupPolicy';
+import {
+    createMarkupRule, listMarkupRules, previewInput, previewMarkup, ruleInput, updateMarkupRule,
+} from '@/services/markupRules.service';
+import { platformConnections, setOauthClientActive } from '@/services/platformConnections.service';
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { adminContentService } from '@/services/adminContent.service';
@@ -16,7 +20,10 @@ import { brandSalesTotals, readReport, reportQuery } from '@/repositories/manage
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
-import { bookingHistory, listAdminBookings, bookingSources, bookingProducts } from '@/repositories/adminBookings.repository';
+import {
+    acceptScheduleChange, changeStates, listScheduleChanges, resolveScheduleChange, syncChangesForBooking,
+} from '@/services/scheduleChanges.service';
+import { addStaffBookingNote, bookingHistory, listAdminBookings, bookingSources, bookingProducts, bookingViews } from '@/repositories/adminBookings.repository';
 import { readHotelEarnings } from '@/services/hotelEarnings.service';
 import { readStaffDuffelOrder } from '@/services/staffDuffelOrder.service';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
@@ -25,9 +32,12 @@ import { Prisma, type users as UserRow } from '@prisma/client';
 import { normaliseEmail } from '@/repositories/auth.repository';
 import { validateRoleChange } from '@/lib/auth/roleChange';
 import { suspendUser } from '@/lib/auth/suspension';
+import { customerProfile } from '@/services/customerProfile.service';
+import { createVoucher, deleteVoucher, updateVoucher, voucherInput, voucherUpdate } from '@/services/vouchers.service';
 import { orAccountNotFound, orAccountReferenced } from '@/lib/admin/accountNotFound';
 import { roleLabel } from '@/lib/auth/roles';
 import { logAdminAction } from '@/lib/admin/audit';
+import { RUNNABLE_CRONS } from '@/lib/admin/runnableCrons';
 import { createNotification } from '@/lib/admin/notify';
 import { adminPaymentsService } from '@/services/adminPayments.service';
 import { z } from 'zod';
@@ -110,13 +120,80 @@ router.post('/refunds/:id/execute', executePermission, async (req, res, next) =>
 
 router.get('/bookings', requirePermission('bookings.view'), async (req, res, next) => {
     try {
-        const { page, q, brand, product } = z.object({
+        const { page, q, brand, product, view } = z.object({
             page: z.coerce.number().int().min(1).max(10000000).default(1),
             q: z.string().trim().max(200).default(''),
             brand: staffBrand.default('All'),
             product: z.enum(bookingProducts).default('all'),
+            view: z.enum(bookingViews).default('all'),
         }).parse(req.query);
-        res.json(await listAdminBookings(page, q, brand, product));
+        res.json(await listAdminBookings(page, q, brand, product, view));
+    } catch (err) { next(err); }
+});
+
+// ── Booking desk: staff notes and resent confirmations ─────────────────────────
+router.post('/bookings/:source/:id/notes', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
+        const { note } = z.object({ note: z.string().trim().min(1).max(2000) }).strict().parse(req.body ?? {});
+        res.status(201).json(await addStaffBookingNote(source, id, note, { id: req.user?.sub, email: req.user?.email }));
+    } catch (err) { next(err); }
+});
+
+/**
+ * Send a flight's confirmation (or e-ticket) email again, to the contact address the booking
+ * was made with. Staff cannot redirect it to another address from here.
+ */
+router.post('/bookings/flight_bookings/:id/resend-confirmation', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        // Loaded late: the mailer pulls in the PDF renderer, which this router has no other use for.
+        const { sendFlightConfirmationEmail } = await import('@/lib/email/flightConfirmation');
+        const result = await sendFlightConfirmationEmail(id, { resend: true });
+        if (!result.success) throw new AppError(422, result.error ?? 'The email could not be sent.', 'EMAIL_NOT_SENT');
+        await logAdminAction({ action: 'confirmation_resent', adminId: req.user?.sub, adminEmail: req.user?.email,
+            actorRole: req.user?.role, targetId: id }).catch(() => undefined);
+        res.json({ sent: true });
+    } catch (err) { next(err); }
+});
+
+// ── Airline schedule changes (Duffel airline-initiated changes) ───────────────
+const staffActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.get('/schedule-changes', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { state, brand, page } = z.object({
+            state: z.enum(changeStates).default('open'),
+            brand: staffBrand.default('All'),
+            page: z.coerce.number().int().min(1).max(100000).default(1),
+        }).parse(req.query);
+        res.set('Cache-Control', 'no-store').json(await listScheduleChanges(state, brand, page));
+    } catch (err) { next(err); }
+});
+
+/** Ask Duffel for one booking's changes — for when the webhook never arrived. Reads only. */
+router.post('/schedule-changes/sync', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { flightBookingId } = z.object({ flightBookingId: z.string().uuid() }).strict().parse(req.body ?? {});
+        res.json(await syncChangesForBooking(flightBookingId, staffActor(req)));
+    } catch (err) { next(err); }
+});
+
+/** Accept the airline's new itinerary. Irreversible at the airline. */
+router.post('/schedule-changes/:id/accept', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { note } = z.object({ note: z.string().trim().max(500).optional() }).strict().parse(req.body ?? {});
+        res.json(await acceptScheduleChange(id, staffActor(req), note));
+    } catch (err) { next(err); }
+});
+
+/** Close a change that was handled another way. A note is required so the next person knows how. */
+router.post('/schedule-changes/:id/resolve', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { note } = z.object({ note: z.string().trim().min(3).max(500) }).strict().parse(req.body ?? {});
+        res.json(await resolveScheduleChange(id, staffActor(req), note));
     } catch (err) { next(err); }
 });
 
@@ -502,6 +579,30 @@ router.get('/customers', requirePermission('users.view'), async (req: Request, r
     }
 });
 
+/** One customer: profile, bookings, support chats, price alerts, saved trips and promo codes used. */
+router.get('/customers/:id/profile', requirePermission('users.view'), async (req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await customerProfile(z.string().uuid().parse(req.params.id))); }
+    catch (err) { next(err); }
+});
+
+// ── Promo codes ────────────────────────────────────────────────────────────────
+const voucherActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.post('/vouchers', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.status(201).json(await createVoucher(voucherInput.parse(req.body ?? {}), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
+router.patch('/vouchers/:id', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.json(await updateVoucher(z.string().uuid().parse(req.params.id), voucherUpdate.parse(req.body ?? {}), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
+router.delete('/vouchers/:id', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.json(await deleteVoucher(z.string().uuid().parse(req.params.id), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
 // ── POST /api/admin/customers ─────────────────────────────────────────────────
 
 router.post('/customers', requirePermission('users.manage'), async (req: Request, res: Response, next: NextFunction) => {
@@ -603,19 +704,15 @@ router.post('/deals', requirePermission('content.manage'), async (req: Request, 
         const { action, id, ...body } = req.body as any;
         if (!action) throw new AppError(400, 'action is required', 'VALIDATION_ERROR');
 
+        // The legacy back office's actions, now through the validated voucher service.
+        const actor = { id: req.user?.sub, email: req.user?.email, role: req.user?.role };
         if (action === 'create_voucher') {
-            const row = await prisma.vouchers.create({
-                data: {
-                    code:               String(body.code).toUpperCase().trim(),
-                    description:        body.description ?? '',
-                    discount_type:      body.discount_type ?? 'percent',
-                    discount_value:     Number(body.discount_value),
-                    min_booking_amount: body.min_booking_amount ? Number(body.min_booking_amount) : null,
-                    usage_limit:        body.usage_limit ? Number(body.usage_limit) : null,
-                    valid_until:        new Date(body.valid_until),
-                    active:             true,
-                },
-            });
+            const row = await createVoucher(voucherInput.parse({
+                code: body.code, description: body.description ?? '', discountType: body.discount_type ?? 'percent',
+                discountValue: Number(body.discount_value),
+                minBookingAmount: body.min_booking_amount ? Number(body.min_booking_amount) : null,
+                usageLimit: body.usage_limit ? Number(body.usage_limit) : null, validUntil: body.valid_until,
+            }), actor);
             return res.json({ success: true, item: row });
         }
 
@@ -623,13 +720,13 @@ router.post('/deals', requirePermission('content.manage'), async (req: Request, 
             if (!id) throw new AppError(400, 'id is required', 'VALIDATION_ERROR');
             const current = await prisma.vouchers.findUnique({ where: { id }, select: { active: true } });
             if (!current) throw new AppError(404, 'Voucher not found', 'NOT_FOUND');
-            await prisma.vouchers.update({ where: { id }, data: { active: !current.active } });
-            return res.json({ success: true, active: !current.active });
+            const row = await updateVoucher(id, { active: !current.active }, actor);
+            return res.json({ success: true, active: row.active });
         }
 
         if (action === 'delete_voucher') {
             if (!id) throw new AppError(400, 'id is required', 'VALIDATION_ERROR');
-            await prisma.vouchers.delete({ where: { id } });
+            await deleteVoucher(id, actor);
             return res.json({ success: true });
         }
 
@@ -785,6 +882,51 @@ router.patch('/settings/hotel-markup', managePricing, async (req, res, next) => 
     } catch (err) { next(err); }
 });
 
+// ── Markup rules ───────────────────────────────────────────────────────────────
+// Who may change prices: the same people who may switch the hotel markup.
+const pricingActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.get('/pricing/markup-rules', managePricing, async (_req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await listMarkupRules()); }
+    catch (err) { next(err); }
+});
+
+router.post('/pricing/markup-rules', managePricing, async (req, res, next) => {
+    try {
+        const { enabled, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+        const input = ruleInput.parse(rest);
+        res.status(201).json(await createMarkupRule({ ...input, enabled: z.boolean().optional().parse(enabled) }, pricingActor(req)));
+    } catch (err) { next(err); }
+});
+
+router.patch('/pricing/markup-rules/:id', managePricing, async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { enabled, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+        const input = ruleInput.innerType().partial().parse(rest);
+        res.json(await updateMarkupRule(id, { ...input, enabled: z.boolean().optional().parse(enabled) }, pricingActor(req)));
+    } catch (err) { next(err); }
+});
+
+router.post('/pricing/markup-preview', managePricing, async (req, res, next) => {
+    try { res.json(await previewMarkup(previewInput.parse(req.body ?? {}))); }
+    catch (err) { next(err); }
+});
+
+// ── Partner sign-ins: OAuth apps and linked partner accounts ─────────────────
+router.get('/platform/connections', managePricing, async (_req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await platformConnections()); }
+    catch (err) { next(err); }
+});
+
+router.patch('/platform/oauth-clients/:clientId', managePricing, async (req, res, next) => {
+    try {
+        const clientId = z.string().trim().min(1).max(200).parse(req.params.clientId);
+        const { active } = z.object({ active: z.boolean() }).strict().parse(req.body ?? {});
+        res.json(await setOauthClientActive(clientId, active, { id: req.user?.sub, email: req.user?.email, role: req.user?.role }));
+    } catch (err) { next(err); }
+});
+
 router.get('/settings', requirePermission('system_settings.manage'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, settings: await adminSettingsService.getSettings() }); }
     catch (err) { next(err); }
@@ -880,29 +1022,7 @@ router.post('/brand', requirePermission('system_settings.manage'), async (req: R
  * Called over HTTP against this same process rather than by importing the handler, so the job
  * runs through its own auth, rate limit and error handling exactly as the scheduler runs it.
  */
-const RUNNABLE_CRONS = new Set([
-    'cache-cleanup',
-    'check-price-alerts',
-    'cleanup-sessions',
-    'cleanup-orphaned-duffel-orders',
-    'etg-reviews-sync',
-    'fill-dest-cache',
-    'geocode-hotels',
-    // Moves only bookings already past their deadline, so running it early changes nothing.
-    'golf-booking-sweep',
-    // Adds missing tee times only; never changes or removes one, so a second run is a no-op.
-    'golf-generate-tee-times',
-    // Both read-only reporters — they notify and stop, never repair, so running one by hand
-    // is safe and is often exactly what is wanted after a suspected discrepancy.
-    'hotel-reconciliation',
-    'otv-credit-check',
-    'platform-cost-reconciliation',
-    'poll-pending-tickets',
-    'refresh-hotel-content',
-    'seed-room-groups',
-    'sync-dest-cache',
-    'sync-flight-deals',
-]);
+
 
 router.post('/run-cron', requirePermission('system_settings.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
