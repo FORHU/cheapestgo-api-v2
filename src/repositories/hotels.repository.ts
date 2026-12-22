@@ -400,6 +400,9 @@ export class HotelsRepository {
      */
     async savePrebookQuote(quote: {
         markupEnabled: boolean;
+        /** The markup terms the quote was shown with; a staff rule's id when one applied. */
+        markupSpec?:   { rate: number; flat: number; cap: number };
+        markupRuleId?: string | null;
         prebookId: string;
         net:       number;
         gross:     number;
@@ -423,6 +426,12 @@ export class HotelsRepository {
 
         const row = {
             markup_enabled: quote.markupEnabled,
+            ...(quote.markupSpec ? {
+                markup_rule_id:  quote.markupRuleId ?? null,
+                markup_rate:     new Prisma.Decimal(quote.markupSpec.rate),
+                markup_flat_usd: new Prisma.Decimal(quote.markupSpec.flat),
+                markup_cap:      new Prisma.Decimal(quote.markupSpec.cap),
+            } : {}),
             net:        new Prisma.Decimal(quote.net),
             gross:      new Prisma.Decimal(quote.gross),
             currency:   quote.currency.toUpperCase(),
@@ -561,15 +570,22 @@ export class HotelsRepository {
         gross:      number;
         currency:   string;
         expires_at: Date;
+        /** The markup terms the quote was shown with. Null on a quote taken before markup rules. */
+        markup_rate:     number | null;
+        markup_flat_usd: number | null;
+        markup_cap:      number | null;
     } | null> {
         const row = await prisma.hotel_prebook_quotes.findUnique({
             where:  { prebook_id: prebookId },
-            select: { gross: true, currency: true, expires_at: true, markup_enabled: true },
+            select: { gross: true, currency: true, expires_at: true, markup_enabled: true,
+                markup_rate: true, markup_flat_usd: true, markup_cap: true },
         });
         if (!row) return null;
 
         // Prisma hands back a Decimal; the charge rule works in plain numbers, and
         // converting here keeps Prisma's types at the repository boundary.
-        return { markup_enabled: row.markup_enabled, gross: row.gross.toNumber(), currency: row.currency, expires_at: row.expires_at };
+        const num = (d: { toNumber(): number } | null) => (d == null ? null : d.toNumber());
+        return { markup_enabled: row.markup_enabled, gross: row.gross.toNumber(), currency: row.currency, expires_at: row.expires_at,
+            markup_rate: num(row.markup_rate), markup_flat_usd: num(row.markup_flat_usd), markup_cap: num(row.markup_cap) };
     }
 }

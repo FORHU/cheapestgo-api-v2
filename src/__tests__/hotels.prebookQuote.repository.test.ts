@@ -127,6 +127,19 @@ describe('reading a prebook quote back', () => {
 
         expect(found).toEqual({
             markup_enabled: false, gross: 145728, currency: 'KRW', expires_at: new Date('2026-11-10T03:00:00.000Z'),
+            markup_rate: null, markup_flat_usd: null, markup_cap: null,
+        });
+    });
+
+    it('hands back the markup terms a staff rule priced the quote with', async () => {
+        const dec = (n: number) => ({ toNumber: () => n });
+        db.findUnique.mockResolvedValue({
+            markup_enabled: true, gross: dec(100), currency: 'USD', expires_at: new Date('2026-11-10T03:00:00.000Z'),
+            markup_rate: dec(0.05), markup_flat_usd: dec(1.5), markup_cap: dec(0.2),
+        });
+
+        await expect(repo.findPrebookQuote('MOCK:abc')).resolves.toMatchObject({
+            markup_rate: 0.05, markup_flat_usd: 1.5, markup_cap: 0.2,
         });
     });
 
