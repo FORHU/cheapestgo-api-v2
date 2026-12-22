@@ -400,6 +400,7 @@ model flight_bookings {
   booking_sessions          booking_sessions?          @relation(fields: [session_id], references: [id], onUpdate: NoAction)
   flight_segments           flight_segments[]
   passengers                passengers[]
+  flight_schedule_changes   flight_schedule_changes[]
 
   @@index([pnr], map: "idx_flight_bookings_pnr")
   @@index([status], map: "idx_flight_bookings_status")
@@ -483,6 +484,44 @@ model flight_searches {
   @@index([departure_date], map: "idx_flight_searches_date")
   @@index([origin, destination], map: "idx_flight_searches_route")
   @@index([user_id], map: "idx_flight_searches_user_id")
+}
+
+/// Airline-initiated changes Duffel reported on an order. See db/migrations/20261222000001_flight_schedule_changes.sql.
+model flight_schedule_changes {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  duffel_change_id  String           @unique
+  duffel_order_id   String
+  flight_booking_id String?          @db.Uuid
+  brand             String?
+  available_actions String[]         @default([])
+  action_taken      String?
+  action_taken_at   DateTime?        @db.Timestamptz(6)
+  added             Json             @default("[]")
+  removed           Json             @default("[]")
+  detected_at       DateTime         @db.Timestamptz(6)
+  resolved_at       DateTime?        @db.Timestamptz(6)
+  resolved_by       String?
+  resolution_note   String?
+  created_at        DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime         @default(now()) @db.Timestamptz(6)
+  flight_bookings   flight_bookings? @relation(fields: [flight_booking_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([resolved_at, detected_at(sort: Desc)], map: "flight_schedule_changes_open_idx")
+  @@index([flight_booking_id], map: "flight_schedule_changes_booking_idx")
+  @@index([duffel_order_id], map: "flight_schedule_changes_order_idx")
+}
+
+/// Notes staff leave on any booking. Never shown to the traveller.
+model staff_booking_notes {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  booking_source String
+  booking_id     String   @db.Uuid
+  note           String
+  author_id      String?  @db.Uuid
+  author_email   String?
+  created_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([booking_source, booking_id, created_at], map: "staff_booking_notes_booking_idx")
 }
 
 model flight_segments {

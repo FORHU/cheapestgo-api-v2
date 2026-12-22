@@ -188,6 +188,16 @@ router.post(
                     break;
                 }
 
+                // The airline retimed, renumbered or cancelled a flight we sold. Recorded for staff
+                // to decide on with the traveller; nothing is accepted automatically.
+                case 'order.airline_initiated_change_detected': {
+                    const change = event?.data?.object ?? event?.data;
+                    const { recordAirlineChange } = await import('@/services/scheduleChanges.service');
+                    const row = await recordAirlineChange(change);
+                    logger.info('[webhooks/duffel] Airline change recorded', { orderId: change?.order_id, changeId: change?.id, recorded: !!row });
+                    break;
+                }
+
                 default:
                     logger.info('[webhooks/duffel] Unhandled event', { type: eventType });
             }
