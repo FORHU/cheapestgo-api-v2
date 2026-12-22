@@ -88,6 +88,8 @@ export class FlightsRepository {
         chargedPrice?: number;
         markupPct?: number;
         paymentCurrency?: string;
+        markupRuleId?: string | null;
+        markupSpec?: { rate: number; flat: number; cap: number };
     }) {
         return prisma.booking_sessions.update({
             where: { id: sessionId },
@@ -96,6 +98,12 @@ export class FlightsRepository {
                 original_price: data.originalPrice,
                 charged_price: data.chargedPrice,
                 markup_pct: data.markupPct,
+                ...(data.markupSpec ? {
+                    markup_rule_id:  data.markupRuleId ?? null,
+                    markup_rate:     data.markupSpec.rate,
+                    markup_flat_usd: data.markupSpec.flat,
+                    markup_cap:      data.markupSpec.cap,
+                } : {}),
             },
         }).catch(err => {
             console.warn('[Repository] Audit fields update failed (run migration):', err.message);

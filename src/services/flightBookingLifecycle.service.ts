@@ -38,7 +38,8 @@ import { buildOrderPassengers, orderPhoneNumber } from '@/lib/flights/orderPasse
 import { orderTotal } from '@/lib/flights/orderTotal';
 import { startSupplierAttempt, finishSupplierAttempt } from '@/lib/hotels/supplierAttempt';
 import { makeStrictConverter } from '@/lib/payments/convertStrict';
-import { applyMarkup, FLIGHT_MARKUP_SPEC, getFlightPriceTolerance } from '@/lib/pricing';
+import { applyMarkup, FLIGHT_MARKUP_SPEC, getFlightPriceTolerance, type MarkupSpec } from '@/lib/pricing';
+import { storedSpec } from '@/lib/markupRules';
 import type { FlightBookingStatus, LifecycleActor } from '@/lib/flights/lifecycle/stateMachine';
 import { isSameAttempt, type AttemptTerms } from '@/lib/flights/lifecycle/sameAttempt';
 import { FlightBookingLifecycleRepository, type FlightLifecycleRecord } from '@/repositories/flightBookingLifecycle.repository';
@@ -145,10 +146,11 @@ function termsOf(session: Record<string, any>, intent: { amount: number; currenc
  * authorised. A fare that went up is not this function's to charge — the hold can be captured
  * for less, never for more.
  */
-export function captureAmountMinor(authorisedMinor: number, bookedBase: number, finalBase: number, flatInBase: number): number {
+export function captureAmountMinor(authorisedMinor: number, bookedBase: number, finalBase: number, flatInBase: number,
+    spec: MarkupSpec = FLIGHT_MARKUP_SPEC): number {
     if (!(bookedBase > 0) || !(finalBase > 0) || finalBase >= bookedBase) return authorisedMinor;
-    const before = applyMarkup(bookedBase, FLIGHT_MARKUP_SPEC, flatInBase).chargedPrice;
-    const after  = applyMarkup(finalBase, FLIGHT_MARKUP_SPEC, flatInBase).chargedPrice;
+    const before = applyMarkup(bookedBase, spec, flatInBase).chargedPrice;
+    const after  = applyMarkup(finalBase, spec, flatInBase).chargedPrice;
     if (!(before > 0)) return authorisedMinor;
     return Math.min(authorisedMinor, Math.round((authorisedMinor * after) / before));
 }
@@ -494,7 +496,9 @@ export class FlightBookingLifecycleService {
         const base = String(a.session.currency ?? '').toLowerCase();
         let amount: number | null = null;
         if (finalCurrency.toLowerCase() === base && finalBase < bookedBase) {
-            const captureMinor = captureAmountMinor(a.authorisedMinor, bookedBase, finalBase, await this.flatInBase(base));
+            // The terms the hold was priced with — a staff rule's, if one applied — not today's.
+            const spec = storedSpec(a.session) ?? FLIGHT_MARKUP_SPEC;
+            const captureMinor = captureAmountMinor(a.authorisedMinor, bookedBase, finalBase, await this.flatInBase(base, spec.flat), spec);
             if (captureMinor < a.authorisedMinor) amount = captureMinor;
         } else if (finalBase > bookedBase) {
             console.warn(`[flight-lifecycle] ${a.sessionId}: airline charged ${finalBase} against ${bookedBase} booked — capturing the authorisation, not more`);
@@ -712,11 +716,11 @@ export class FlightBookingLifecycleService {
     }
 
     /** The flat part of the markup in the fare's currency, as `book` computes it. */
-    private async flatInBase(base: string): Promise<number> {
-        if (base === 'usd') return FLIGHT_MARKUP_SPEC.flat;
+    private async flatInBase(base: string, flatUsd = FLIGHT_MARKUP_SPEC.flat): Promise<number> {
+        if (base === 'usd') return flatUsd;
         try {
             const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
-            return convert(FLIGHT_MARKUP_SPEC.flat, 'usd', base);
+            return convert(flatUsd, 'usd', base);
         } catch {
             return 0;
         }

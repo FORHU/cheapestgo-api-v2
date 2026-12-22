@@ -15,7 +15,8 @@ import { toAppError } from '@/services/hotelProviderErrors';
 import { HotelBookingLifecycleService } from '@/services/hotelBookingLifecycle.service';
 import { projectLegacyStatus, type LifecycleActor } from '@/lib/hotels/lifecycle/stateMachine';
 import { computePriceChange } from '@/lib/hotels/priceChange';
-import { hotelQuoteReference, supplierQuoteReference, quoteBelongsToStorefront } from '@/lib/hotels/quoteReference';
+import { hotelPricingBrand, hotelQuoteReference, supplierQuoteReference, quoteBelongsToStorefront } from '@/lib/hotels/quoteReference';
+import { resolveMarkup, storedSpec } from '@/lib/markupRules';
 import { hotelMarkupEnabled } from '@/lib/hotels/markupPolicy';
 import { attachStayTotals, hotelDisplayPrices } from '@/lib/hotels/stayTotal';
 import { buildCancelPreview } from '@/lib/policies/cancelPreview';
@@ -671,10 +672,11 @@ export class HotelsService {
         // browser. Failing to record must not fail the prebook: checkout rejects a prebookId it
         // has no quote for, so the worst case is the customer retrying.
         const markupEnabled = await hotelMarkupEnabled();
+        const markup = await resolveMarkup({ product: 'hotel', brand: hotelPricingBrand() });
         const prebookId = hotelQuoteReference(quote.prebookRef, markupEnabled);
         try {
             await this.repo.savePrebookQuote({
-                prebookId, markupEnabled,
+                prebookId, markupEnabled, markupSpec: markup.spec, markupRuleId: markup.ruleId,
                 net:       quote.price.net,
                 gross:     quote.price.gross,
                 currency:  quote.price.currency,
@@ -701,7 +703,7 @@ export class HotelsService {
             const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
             const to = (n: number) => Math.round(convert(n, quotedCurrency, displayCurrency) * 100) / 100;
             const total = to(quotedTotal);
-            const fee   = hotelServiceFee(total, displayCurrency, convert, markupEnabled);
+            const fee   = hotelServiceFee(total, displayCurrency, convert, markupEnabled, markup.spec);
             display = {
                 currency:     displayCurrency,
                 subtotal:     to(quotedSubtotal),
@@ -878,7 +880,8 @@ export class HotelsService {
         let fee;
         try {
             const priceBase = quote?.markup_enabled === false ? resolved.base : supplierBase;
-            fee = hotelServiceFee(priceBase, params.currency, convert, quote?.markup_enabled);
+            // The terms the quote was shown with; a quote from before rules existed has none stored.
+            fee = hotelServiceFee(priceBase, params.currency, convert, quote?.markup_enabled, storedSpec(quote) ?? undefined);
         } catch (err) {
             if (!(err instanceof ExchangeRateError)) throw err;
             throw new AppError(503, 'Exchange rates are unavailable. Please refresh your quote.', 'FX_UNAVAILABLE');

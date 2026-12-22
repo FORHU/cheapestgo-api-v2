@@ -3,6 +3,9 @@
 
 import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
 import { hotelMarkupEnabled, markupBrands } from '@/lib/hotels/markupPolicy';
+import {
+    createMarkupRule, listMarkupRules, previewInput, previewMarkup, ruleInput, updateMarkupRule,
+} from '@/services/markupRules.service';
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { adminContentService } from '@/services/adminContent.service';
@@ -783,6 +786,37 @@ router.patch('/settings/hotel-markup', managePricing, async (req, res, next) => 
         });
         res.json({ brand, enabled });
     } catch (err) { next(err); }
+});
+
+// ── Markup rules ───────────────────────────────────────────────────────────────
+// Who may change prices: the same people who may switch the hotel markup.
+const pricingActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.get('/pricing/markup-rules', managePricing, async (_req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await listMarkupRules()); }
+    catch (err) { next(err); }
+});
+
+router.post('/pricing/markup-rules', managePricing, async (req, res, next) => {
+    try {
+        const { enabled, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+        const input = ruleInput.parse(rest);
+        res.status(201).json(await createMarkupRule({ ...input, enabled: z.boolean().optional().parse(enabled) }, pricingActor(req)));
+    } catch (err) { next(err); }
+});
+
+router.patch('/pricing/markup-rules/:id', managePricing, async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { enabled, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+        const input = ruleInput.innerType().partial().parse(rest);
+        res.json(await updateMarkupRule(id, { ...input, enabled: z.boolean().optional().parse(enabled) }, pricingActor(req)));
+    } catch (err) { next(err); }
+});
+
+router.post('/pricing/markup-preview', managePricing, async (req, res, next) => {
+    try { res.json(await previewMarkup(previewInput.parse(req.body ?? {}))); }
+    catch (err) { next(err); }
 });
 
 router.get('/settings', requirePermission('system_settings.manage'), async (_req: Request, res: Response, next: NextFunction) => {

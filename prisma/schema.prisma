@@ -207,6 +207,10 @@ model booking_sessions {
   original_price            Decimal?                @db.Decimal
   charged_price             Decimal?                @db.Decimal
   markup_pct                Decimal?                @db.Decimal
+  markup_rule_id            String?                 @db.Uuid
+  markup_rate               Decimal?                @db.Decimal(6, 4)
+  markup_flat_usd           Decimal?                @db.Decimal(6, 2)
+  markup_cap                Decimal?                @db.Decimal(6, 4)
   currency                  String?
   bag_service_ids           String[]
   bag_total                 Decimal?                @default(0) @db.Decimal
@@ -1142,6 +1146,27 @@ model weekend_flight_deals {
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+/// Staff-managed markup rules. See db/migrations/20261222000003_markup_rules.sql.
+model markup_rules {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  product     String
+  brand       String?
+  origin      String?
+  destination String?
+  rate        Decimal   @db.Decimal(6, 4)
+  flat_usd    Decimal   @db.Decimal(6, 2)
+  cap         Decimal   @db.Decimal(6, 4)
+  starts_at   DateTime? @db.Timestamptz(6)
+  ends_at     DateTime? @db.Timestamptz(6)
+  enabled     Boolean   @default(true)
+  note        String?
+  created_by  String?
+  created_at  DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([product, enabled], map: "markup_rules_product_idx")
+}
+
 model hotel_markup_settings {
   brand   String  @id
   enabled Boolean
@@ -1149,6 +1174,10 @@ model hotel_markup_settings {
 
 model hotel_prebook_quotes {
   markup_enabled Boolean @default(true)
+  markup_rule_id  String?  @db.Uuid
+  markup_rate     Decimal? @db.Decimal(6, 4)
+  markup_flat_usd Decimal? @db.Decimal(6, 2)
+  markup_cap      Decimal? @db.Decimal(6, 4)
   prebook_id String    @id
   net        Decimal   @default(0) @db.Decimal(12, 4)
   gross      Decimal   @default(0) @db.Decimal(12, 4)

@@ -94,6 +94,7 @@ jobs:
           sed '/^-- migrate:down/,$d' db/migrations/20261218000001_support_case_updates.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
           sed '/^-- migrate:down/,$d' db/migrations/20261217000001_oauth_provider.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
           sed '/^-- migrate:down/,$d' db/migrations/20261221000001_shopro_sign_in.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
+          sed '/^-- migrate:down/,$d' db/migrations/20261222000003_markup_rules.sql | psql "$STAFF_AUTH_TEST_DATABASE_URL" -Xq -v ON_ERROR_STOP=1
           npm test
 
       - name: Build
