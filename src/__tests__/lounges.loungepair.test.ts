@@ -86,7 +86,7 @@ describe('asking LoungePair', () => {
 
     it('tries once more with a new token when the old one is refused', async () => {
         answerAirports(new Response(null, { status: 401 }), airportAnswer(experience()));
-        expect(await provider.airportLounges('MNL', signal)).toHaveLength(1);
+        expect((await provider.airportLounges('MNL', signal)).lounges).toHaveLength(1);
         expect(calls('/auth/token')).toHaveLength(2);
     });
 });
@@ -102,7 +102,7 @@ describe('when LoungePair says no', () => {
         expect(fetchMock).toHaveBeenCalledTimes(asked);
 
         vi.advanceTimersByTime(30_000);
-        expect(await provider.airportLounges('MNL', signal)).toHaveLength(1);
+        expect((await provider.airportLounges('MNL', signal)).lounges).toHaveLength(1);
     });
 
     it('waits a minute after refused credentials, and never repeats them in the error', async () => {
@@ -121,14 +121,14 @@ describe('when LoungePair says no', () => {
     it('fails, without a pause, when LoungePair is broken', async () => {
         answerAirports(new Response(null, { status: 503 }), airportAnswer(experience()));
         await expect(provider.airportLounges('MNL', signal)).rejects.toThrow('/at/MNL answered 503');
-        expect(await provider.airportLounges('MNL', signal)).toHaveLength(1);
+        expect((await provider.airportLounges('MNL', signal)).lounges).toHaveLength(1);
     });
 });
 
 describe('what LoungePair answers, as our lounges', () => {
     const answered = async (...entries: unknown[]) => {
         answerAirports(airportAnswer(...entries));
-        return provider.airportLounges('MNL', signal);
+        return (await provider.airportLounges('MNL', signal)).lounges;
     };
 
     it('maps a lounge, its terminal taken off the front of its location', async () => {
@@ -208,10 +208,32 @@ describe('what LoungePair answers, as our lounges', () => {
         expect(unpriced.price).toBeNull();
     });
 
-    it('drops an entry it cannot read, says which fields, and keeps the others', async () => {
-        const kept = await answered(experience({ url: undefined }), experience({ slug: 'b' }));
-        expect(kept.map(l => l.id)).toEqual(['b']);
-        expect(log.warn).toHaveBeenCalledWith('[lounges] LoungePair sent an entry we cannot read', { airport: 'MNL', fields: ['url'] });
+    it('drops an entry it cannot read, with the fields that failed and what it could read of it', async () => {
+        answerAirports(airportAnswer(experience({ url: undefined }), experience({ slug: 'b' }), 42));
+        const { lounges, dropped } = await provider.airportLounges('MNL', signal);
+        expect(lounges.map(l => l.id)).toEqual(['b']);
+        expect(dropped).toEqual([
+            { id: 'example-airport-terminal-1-garden-lounge', name: 'Garden Lounge', reason: 'unreadable', detail: 'url' },
+            { id: null, name: null, reason: 'unreadable', detail: expect.any(String) },
+        ]);
+        expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it('drops a kind we cannot name, saying which', async () => {
+        answerAirports(airportAnswer(experience({ type: 'PARKING' })));
+        expect((await provider.airportLounges('MNL', signal)).dropped).toEqual([
+            { id: 'example-airport-terminal-1-garden-lounge', name: 'Garden Lounge', reason: 'unknown_kind', detail: 'PARKING' },
+        ]);
+    });
+
+    it('says until when it is not asking, and nothing once it may ask again', async () => {
+        vi.useFakeTimers();
+        expect(provider.pausedUntilDate()).toBeNull();
+        answerAirports(new Response(null, { status: 429, headers: { 'Retry-After': '30' } }));
+        await expect(provider.airportLounges('MNL', signal)).rejects.toThrow();
+        expect(provider.pausedUntilDate()?.getTime()).toBe(Date.now() + 30_000);
+        vi.advanceTimersByTime(30_000);
+        expect(provider.pausedUntilDate()).toBeNull();
     });
 
     it('fails on an answer that is no list of lounges, so the service keeps nothing', async () => {

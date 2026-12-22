@@ -26,6 +26,9 @@ const lounge = (airport: string, id: string, amount: number | null): Lounge => (
     url: `https://www.loungepair.com/at/${airport}/lounge-${id}/`,
 });
 
+/** What a provider answers: these offers, none dropped. */
+const offers = (...lounges: Lounge[]) => ({ lounges, dropped: [] });
+
 type FakeProvider = LoungeProvider & { airportLounges: ReturnType<typeof vi.fn> };
 
 /** A live provider: Manila has two lounges, dearest first; everywhere else none. */
@@ -33,7 +36,7 @@ function provider(over: Partial<LoungeProvider> = {}): FakeProvider {
     return {
         partner: 'loungepair',
         mode: 'live',
-        airportLounges: vi.fn(async (airport: string) => (airport === 'MNL' ? [lounge('MNL', 'b', 42), lounge('MNL', 'a', 30)] : [])),
+        airportLounges: vi.fn(async (airport: string) => (airport === 'MNL' ? offers(lounge('MNL', 'b', 42), lounge('MNL', 'a', 30)) : offers())),
         ...over,
     } as FakeProvider;
 }
@@ -82,11 +85,11 @@ describe('airportLounges', () => {
         ['a trip not said', undefined, ['either', 'home', 'abroad']],
     ])('leaves out the lounges %s cannot reach', async (_label, route, kept) => {
         providerMock.current = provider({
-            airportLounges: vi.fn(async () => [
+            airportLounges: vi.fn(async () => offers(
                 lounge('MNL', 'either', 10),
                 { ...lounge('MNL', 'home', 20), serves: 'domestic' as const },
                 { ...lounge('MNL', 'abroad', 30), serves: 'international' as const },
-            ]),
+            )),
         });
         const answer = await airportLounges(LoungeSearch.parse({ airports: ['MNL'], route }));
         expect(answer.airports[0].lounges.map(l => l.id)).toEqual(kept);
@@ -99,7 +102,7 @@ describe('airportLounges', () => {
     });
 
     it("cleans the provider's lounges: one that opens elsewhere never reaches the page", async () => {
-        providerMock.current = provider({ airportLounges: vi.fn(async () => [{ ...lounge('MNL', 'x', 10), url: 'https://evil.example/' }]) });
+        providerMock.current = provider({ airportLounges: vi.fn(async () => offers({ ...lounge('MNL', 'x', 10), url: 'https://evil.example/' })) });
         expect((await airportLounges(search(['MNL']))).airports[0].lounges).toEqual([]);
     });
 
@@ -131,7 +134,7 @@ describe('airportLounges', () => {
         providerMock.current = provider({
             airportLounges: vi.fn(async (airport: string) => {
                 if (airport === 'ICN') throw new Error('boom');
-                return [lounge('MNL', 'a', 30)];
+                return offers(lounge('MNL', 'a', 30));
             }),
         });
         const answer = await airportLounges(search(['MNL', 'ICN']));
@@ -149,11 +152,11 @@ describe('airportLounges', () => {
 
     it('answers the airports the trip lands at apart, with what serves arrivals, and asks once for an airport in both', async () => {
         const p = provider({
-            airportLounges: vi.fn(async () => [
+            airportLounges: vi.fn(async () => offers(
                 { ...lounge('ICN', 'out', 10), access: 'departures' as const },
                 { ...lounge('ICN', 'in', 20), access: 'arrivals' as const },
                 { ...lounge('ICN', 'either', 30), access: 'both' as const },
-            ]),
+            )),
         });
         providerMock.current = p;
         const answer = await airportLounges(LoungeSearch.parse({ airports: ['ICN'], arrivals: ['ICN'] }));
@@ -164,10 +167,10 @@ describe('airportLounges', () => {
 
     it('leaves out the arrival lounges the other kind of flight lands at', async () => {
         providerMock.current = provider({
-            airportLounges: vi.fn(async () => [
+            airportLounges: vi.fn(async () => offers(
                 { ...lounge('ICN', 'abroad', 10), access: 'arrivals' as const, serves: 'international' as const },
                 { ...lounge('ICN', 'home', 20), access: 'arrivals' as const, serves: 'domestic' as const },
-            ]),
+            )),
         });
         const answer = await airportLounges(LoungeSearch.parse({
             airports: ['MNL'], arrivals: ['ICN'], route: { origin: 'MNL', destination: 'ICN' },

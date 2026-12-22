@@ -119,5 +119,6 @@ export interface LoungesAnswer {
 export interface LoungeProvider {
     readonly partner: LoungePartner;
     readonly mode: LoungeMode;
-    airportLounges(airport: string, signal: AbortSignal): Promise<Lounge[]>;
+    /** What it sells at one airport, and what it could not map; throws when the airport cannot be asked. */
+    airportLounges(airport: string, signal: AbortSignal): Promise<ProviderLounges>;
 }

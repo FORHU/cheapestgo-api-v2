@@ -13,7 +13,7 @@ vi.mock('@/lib/logger', () => ({ logger: log }));
 import { loungeProvider, resetLoungeProvider } from '@/lib/lounges/provider';
 import { LoungePairProvider } from '@/lib/lounges/loungepair';
 import { MockLoungeProvider } from '@/lib/lounges/mock';
-import { safeLounges } from '@/lib/lounges/normalize';
+import { safeLounges, sortOutLounges } from '@/lib/lounges/normalize';
 
 beforeEach(() => {
     Object.assign(cfg, {
@@ -70,28 +70,34 @@ describe("LoungePair's provider", () => {
 describe('the made-up lounges', () => {
     const mock = new MockLoungeProvider();
     const signal = new AbortController().signal;
+    const at = async (airport: string) => (await mock.airportLounges(airport, signal)).lounges;
 
     it('has more than three at Manila, some at Seoul and Tokyo Narita, and none elsewhere', async () => {
-        expect((await mock.airportLounges('MNL', signal)).length).toBeGreaterThan(3);
-        expect((await mock.airportLounges('ICN', signal)).length).toBeGreaterThan(0);
-        expect((await mock.airportLounges('NRT', signal)).length).toBeGreaterThan(0);
-        expect(await mock.airportLounges('LAX', signal)).toEqual([]);
+        expect((await at('MNL')).length).toBeGreaterThan(3);
+        expect((await at('ICN')).length).toBeGreaterThan(0);
+        expect((await at('NRT')).length).toBeGreaterThan(0);
+        expect(await mock.airportLounges('LAX', signal)).toEqual({ lounges: [], dropped: [] });
     });
 
     it('has one lounge with no price, as a real airport may', async () => {
-        expect((await mock.airportLounges('MNL', signal)).some(l => l.price === null)).toBe(true);
+        expect((await at('MNL')).some(l => l.price === null)).toBe(true);
     });
 
-    it('makes lounges the cleaning keeps, every one', async () => {
-        const lounges = await mock.airportLounges('MNL', signal);
-        expect(safeLounges(lounges)).toHaveLength(lounges.length);
+    it('makes lounges the cleaning keeps, all but the showers made to be dropped', async () => {
+        const lounges = await at('MNL');
+        expect(safeLounges(lounges)).toHaveLength(lounges.length - 1);
+        expect(sortOutLounges(lounges).dropped).toEqual([
+            { id: 'mock-MNL-8', name: 'Transit Showers', reason: 'bad_link', detail: 'showers.example' },
+        ]);
+    });
+
+    it('fails at Hong Kong, so a failed fetch can be seen without LoungePair', async () => {
+        await expect(mock.airportLounges('HKG', signal)).rejects.toThrow('Mock: HKG is made to fail');
     });
 
     it('has every row the pages show: a spa and a sleep pod at Manila, arrivals and both at Seoul', async () => {
-        const kinds = (await mock.airportLounges('MNL', signal)).map(l => l.kind);
-        expect(kinds).toEqual(expect.arrayContaining(['lounge', 'spa', 'sleep']));
-        const access = (await mock.airportLounges('ICN', signal)).map(l => l.access);
-        expect(access).toEqual(expect.arrayContaining(['departures', 'arrivals', 'both']));
+        expect((await at('MNL')).map(l => l.kind)).toEqual(expect.arrayContaining(['lounge', 'spa', 'sleep']));
+        expect((await at('ICN')).map(l => l.access)).toEqual(expect.arrayContaining(['departures', 'arrivals', 'both']));
     });
 
     it('gives the same lounges every time', async () => {

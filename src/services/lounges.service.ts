@@ -1,6 +1,6 @@
 import { getAirportByCode } from '@/lib/airports';
 import { logger } from '@/lib/logger';
-import { loungePairAirportUrl, safeLounges } from '@/lib/lounges/normalize';
+import { loungePairAirportUrl, sortOutLounges } from '@/lib/lounges/normalize';
 import { loungeProvider } from '@/lib/lounges/provider';
 import type { AirportLounges, FlightKind, Lounge, LoungeProvider, LoungeSearch, LoungesAnswer } from '@/lib/lounges/types';
 import { cacheGetJson, cacheSetJson } from '@/lib/referrals/cache';
@@ -85,7 +85,8 @@ async function loungesAt(provider: LoungeProvider, airport: string): Promise<Lou
 async function ask(provider: LoungeProvider, airport: string, key: string | null): Promise<Lounge[]> {
     const started = Date.now();
     try {
-        const lounges = safeLounges(await provider.airportLounges(airport, AbortSignal.timeout(TIMEOUT_MS)));
+        const answer = await provider.airportLounges(airport, AbortSignal.timeout(TIMEOUT_MS));
+        const { lounges } = sortOutLounges(answer.lounges);
         if (key) await cacheSetJson(key, lounges, CACHE_TTL_SECONDS);
         logger.info('[lounges] airport answered', {
             partner: provider.partner, mode: provider.mode, airport, lounges: lounges.length, ms: Date.now() - started,

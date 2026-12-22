@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import type { FlightKind, Lounge, LoungeAccess, LoungeKind, LoungeProvider } from '@/lib/lounges/types';
+import type { DroppedOffer, FlightKind, Lounge, LoungeAccess, LoungeKind, LoungeProvider, ProviderLounges } from '@/lib/lounges/types';
 
 /**
  * LoungePair's Airport Discovery API (LOUNGE_PROVIDER=loungepair): everything it sells at one
  * airport that we can name (lounges, spas, sleep pods, dining, activities), mapped onto our
  * `Lounge`, with who can get to each. Server to server only: the client secret never leaves this
- * process, and neither it nor a token is ever logged.
+ * process, and neither it nor a token is ever logged. What it cannot map comes back in `dropped`, with
+ * the reason (lounges.service.ts logs it).
  *
  *   POST /auth/token   client credentials for a one-hour bearer token
  *   GET  /at/{IATA}    { iata, name, city, country, lounges: Experience[] }; [] when it sells none
@@ -56,7 +56,7 @@ export class LoungePairProvider implements LoungeProvider {
 
     constructor(private readonly credentials: { clientId: string; clientSecret: string }) {}
 
-    async airportLounges(airport: string, signal: AbortSignal): Promise<Lounge[]> {
+    async airportLounges(airport: string, signal: AbortSignal): Promise<ProviderLounges> {
         if (Date.now() < this.pausedUntil) throw new Error('LoungePair refused us a moment ago; not asking yet');
 
         let token = await this.accessToken();
@@ -69,18 +69,25 @@ export class LoungePairProvider implements LoungeProvider {
         }
         if (!res.ok) this.refused(`/at/${airport}`, res);
 
-        const { lounges } = Airport.parse(await res.json());
-        return lounges.flatMap(raw => {
-            const parsed = Experience.safeParse(raw);
+        const { lounges: entries } = Airport.parse(await res.json());
+        const lounges: Lounge[] = [];
+        const dropped: DroppedOffer[] = [];
+        for (const entry of entries) {
+            const parsed = Experience.safeParse(entry);
             if (!parsed.success) {
-                logger.warn('[lounges] LoungePair sent an entry we cannot read', {
-                    airport, fields: parsed.error.issues.map(i => i.path.join('.')),
-                });
-                return [];
+                dropped.push({ ...namedIn(entry), reason: 'unreadable', detail: parsed.error.issues.map(i => i.path.join('.')).join(', ') });
+                continue;
             }
             const lounge = toLounge(parsed.data);
-            return lounge ? [lounge] : [];
-        });
+            if (lounge) lounges.push(lounge);
+            else dropped.push({ id: parsed.data.slug, name: parsed.data.name, reason: 'unknown_kind', detail: parsed.data.type });
+        }
+        return { lounges, dropped };
+    }
+
+    /** When LoungePair last refused us (401, 403, 429), the time it may be asked again; null when it may be now. */
+    pausedUntilDate(): Date | null {
+        return Date.now() < this.pausedUntil ? new Date(this.pausedUntil) : null;
     }
 
     private ask(airport: string, token: string, signal: AbortSignal): Promise<Response> {
@@ -130,6 +137,13 @@ export class LoungePairProvider implements LoungeProvider {
 const KINDS = new Map<string, LoungeKind>([
     ['LOUNGE', 'lounge'], ['SPA', 'spa'], ['SLEEP', 'sleep'], ['DINING', 'dining'], ['ACTIVITY', 'activity'],
 ]);
+
+/** The slug and name of an entry we could not read, when it has them as words. */
+function namedIn(entry: unknown): Pick<DroppedOffer, 'id' | 'name'> {
+    const fields = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>;
+    const text = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+    return { id: text(fields.slug), name: text(fields.name) };
+}
 
 /** What LoungePair sells there, as ours, with who can get to it; null for a kind we cannot name. */
 function toLounge(raw: Experience): Lounge | null {
