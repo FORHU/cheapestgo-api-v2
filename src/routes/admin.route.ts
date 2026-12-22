@@ -16,7 +16,10 @@ import { brandSalesTotals, readReport, reportQuery } from '@/repositories/manage
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
-import { bookingHistory, listAdminBookings, bookingSources, bookingProducts } from '@/repositories/adminBookings.repository';
+import {
+    acceptScheduleChange, changeStates, listScheduleChanges, resolveScheduleChange, syncChangesForBooking,
+} from '@/services/scheduleChanges.service';
+import { addStaffBookingNote, bookingHistory, listAdminBookings, bookingSources, bookingProducts, bookingViews } from '@/repositories/adminBookings.repository';
 import { readHotelEarnings } from '@/services/hotelEarnings.service';
 import { readStaffDuffelOrder } from '@/services/staffDuffelOrder.service';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
@@ -28,6 +31,7 @@ import { suspendUser } from '@/lib/auth/suspension';
 import { orAccountNotFound, orAccountReferenced } from '@/lib/admin/accountNotFound';
 import { roleLabel } from '@/lib/auth/roles';
 import { logAdminAction } from '@/lib/admin/audit';
+import { sendFlightConfirmationEmail } from '@/lib/email/flightConfirmation';
 import { createNotification } from '@/lib/admin/notify';
 import { adminPaymentsService } from '@/services/adminPayments.service';
 import { z } from 'zod';
@@ -110,13 +114,78 @@ router.post('/refunds/:id/execute', executePermission, async (req, res, next) =>
 
 router.get('/bookings', requirePermission('bookings.view'), async (req, res, next) => {
     try {
-        const { page, q, brand, product } = z.object({
+        const { page, q, brand, product, view } = z.object({
             page: z.coerce.number().int().min(1).max(10000000).default(1),
             q: z.string().trim().max(200).default(''),
             brand: staffBrand.default('All'),
             product: z.enum(bookingProducts).default('all'),
+            view: z.enum(bookingViews).default('all'),
         }).parse(req.query);
-        res.json(await listAdminBookings(page, q, brand, product));
+        res.json(await listAdminBookings(page, q, brand, product, view));
+    } catch (err) { next(err); }
+});
+
+// ── Booking desk: staff notes and resent confirmations ─────────────────────────
+router.post('/bookings/:source/:id/notes', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
+        const { note } = z.object({ note: z.string().trim().min(1).max(2000) }).strict().parse(req.body ?? {});
+        res.status(201).json(await addStaffBookingNote(source, id, note, { id: req.user?.sub, email: req.user?.email }));
+    } catch (err) { next(err); }
+});
+
+/**
+ * Send a flight's confirmation (or e-ticket) email again, to the contact address the booking
+ * was made with. Staff cannot redirect it to another address from here.
+ */
+router.post('/bookings/flight_bookings/:id/resend-confirmation', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const result = await sendFlightConfirmationEmail(id, { resend: true });
+        if (!result.success) throw new AppError(422, result.error ?? 'The email could not be sent.', 'EMAIL_NOT_SENT');
+        await logAdminAction({ action: 'confirmation_resent', adminId: req.user?.sub, adminEmail: req.user?.email,
+            actorRole: req.user?.role, targetId: id }).catch(() => undefined);
+        res.json({ sent: true });
+    } catch (err) { next(err); }
+});
+
+// ── Airline schedule changes (Duffel airline-initiated changes) ───────────────
+const staffActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.get('/schedule-changes', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { state, brand, page } = z.object({
+            state: z.enum(changeStates).default('open'),
+            brand: staffBrand.default('All'),
+            page: z.coerce.number().int().min(1).max(100000).default(1),
+        }).parse(req.query);
+        res.set('Cache-Control', 'no-store').json(await listScheduleChanges(state, brand, page));
+    } catch (err) { next(err); }
+});
+
+/** Ask Duffel for one booking's changes — for when the webhook never arrived. Reads only. */
+router.post('/schedule-changes/sync', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { flightBookingId } = z.object({ flightBookingId: z.string().uuid() }).strict().parse(req.body ?? {});
+        res.json(await syncChangesForBooking(flightBookingId, staffActor(req)));
+    } catch (err) { next(err); }
+});
+
+/** Accept the airline's new itinerary. Irreversible at the airline. */
+router.post('/schedule-changes/:id/accept', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { note } = z.object({ note: z.string().trim().max(500).optional() }).strict().parse(req.body ?? {});
+        res.json(await acceptScheduleChange(id, staffActor(req), note));
+    } catch (err) { next(err); }
+});
+
+/** Close a change that was handled another way. A note is required so the next person knows how. */
+router.post('/schedule-changes/:id/resolve', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { note } = z.object({ note: z.string().trim().min(3).max(500) }).strict().parse(req.body ?? {});
+        res.json(await resolveScheduleChange(id, staffActor(req), note));
     } catch (err) { next(err); }
 });
 

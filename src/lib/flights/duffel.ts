@@ -904,3 +904,33 @@ function parseDuffelDuration(duration: string): number {
 function sleep(ms: number) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
+
+// ─── Airline-initiated changes ────────────────────────────────────────────────
+
+/**
+ * The schedule changes an airline made to an order — retimed, renumbered or cancelled flights.
+ * Duffel holds them until someone accepts, cancels or changes the order in response.
+ */
+export async function listDuffelAirlineChanges(orderId: string): Promise<any[]> {
+    const res = await supplierFetch('duffel', 'lookup',
+        `${DUFFEL_BASE}/air/airline_initiated_changes?order_id=${encodeURIComponent(orderId)}`, {
+            headers: duffelHeaders(),
+            signal: AbortSignal.timeout(12_000),
+        });
+    const data: any = await supplierJson(res);
+    if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel changes fetch failed ${res.status}`), { status: res.status });
+    return Array.isArray(data?.data) ? data.data : [];
+}
+
+/** Accept the airline's new itinerary for the traveller. Not reversible at the airline. */
+export async function acceptDuffelAirlineChange(changeId: string): Promise<any> {
+    const res = await supplierFetch('duffel', 'book',
+        `${DUFFEL_BASE}/air/airline_initiated_changes/${encodeURIComponent(changeId)}/actions/accept`, {
+            method: 'POST',
+            headers: duffelHeaders(),
+            signal: AbortSignal.timeout(20_000),
+        });
+    const data: any = await supplierJson(res);
+    if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel change accept failed ${res.status}`), { status: res.status });
+    return data.data;
+}
