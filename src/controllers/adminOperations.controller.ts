@@ -1,3 +1,4 @@
+import { RUNNABLE_CRONS } from '@/lib/admin/runnableCrons';
 import type { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { readBrand } from '@/lib/admin/staffBrand';
@@ -29,7 +30,7 @@ export const adminOperations = {
     travelgatex: read(req => operations.travelgatex(readBrand(req.query.brand))),
     duffel: read(req => operations.duffel(readBrand(req.query.brand))),
     mobile: read(operations.mobile),
-    crons: read(async () => ({ jobs: await operations.scheduledJobs() })),
+    crons: read(async () => ({ jobs: await operations.scheduledJobs(), runnable: [...RUNNABLE_CRONS] })),
     settings: read(operations.settings),
     communication: read((req) => {
         const { template, locale } = preview.parse(req.query);
