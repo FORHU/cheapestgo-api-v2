@@ -88,11 +88,11 @@ export const photosRateLimit = rateLimit({
 });
 
 /**
- * Grokbot recommendations (/recommendations). Each request can call xAI and Travelpayouts, so it is
- * held to what a page needs — a few a minute — and keyed by address, because the route takes no
- * session.
+ * The "Recommended Referrals" flight offers (POST /referrals/flights). A request that misses the
+ * cache calls Travelpayouts, whose token allows 60 calls a minute for the whole API, so one address
+ * gets what a person searching needs: a few a minute. Keyed by address: the route takes no session.
  */
-export const recommendationsRateLimit = rateLimit({
+export const referralsRateLimit = rateLimit({
     windowMs: 60 * 1000,
     max: isDev ? 10_000 : 20,
     standardHeaders: true,
