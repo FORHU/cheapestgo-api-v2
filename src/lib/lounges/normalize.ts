@@ -1,4 +1,7 @@
-import { LOUNGE_ACCESS, LOUNGE_KINDS, type Lounge, type LoungeAccess, type LoungeKind, type LoungePrice } from '@/lib/lounges/types';
+import {
+    LOUNGE_ACCESS, LOUNGE_KINDS,
+    type DropReason, type DroppedOffer, type Lounge, type LoungeAccess, type LoungeKind, type LoungePrice, type ProviderLounges,
+} from '@/lib/lounges/types';
 
 /**
  * What a lounge must be before it reaches our page, whichever provider found it: every link is an
@@ -38,6 +41,21 @@ function loungePairPage(raw: unknown): string | null {
     return url.toString();
 }
 
+/** Why a link is not a LoungePair page, in a few words for the log. */
+function linkTrouble(raw: unknown): string {
+    if (typeof raw !== 'string') return 'no link';
+    let url: URL;
+    try {
+        url = new URL(raw);
+    } catch {
+        return 'not a URL';
+    }
+    if (url.protocol !== 'https:') return 'not https';
+    if (url.username || url.password) return 'a login in the address';
+    if (!LOUNGEPAIR_HOSTS.includes(url.hostname)) return url.hostname;
+    return `another page: ${url.pathname}`;
+}
+
 function price(raw: LoungePrice | null | undefined): LoungePrice | null {
     if (!raw) return null;
     const currency = typeof raw.currency === 'string' ? raw.currency.trim().toUpperCase() : '';
@@ -62,31 +80,44 @@ function cheapestFirst(a: Lounge, b: Lounge): number {
 
 /**
  * A provider's lounges, cleaned: one without an id, a name, a kind we can name or a LoungePair page
- * is dropped, as is a second with the same id; who can get to one is `departures` unless it says
- * otherwise. The rest come back cheapest first, unpriced last.
+ * is dropped, as is a second with the same id, each with the reason; who can get to one is
+ * `departures` unless it says otherwise. The rest come back cheapest first, unpriced last.
  */
-export function safeLounges(raw: Lounge[]): Lounge[] {
+export function sortOutLounges(raw: Lounge[]): ProviderLounges {
     const seen = new Set<string>();
     const kept: Lounge[] = [];
+    const dropped: DroppedOffer[] = [];
     for (const lounge of raw) {
         const id = words(lounge.id);
         const name = words(lounge.name);
         const kind = kindOf(lounge.kind);
         const url = loungePairPage(lounge.url);
-        if (!id || !name || !kind || !url || seen.has(id)) continue;
-        seen.add(id);
-        kept.push({
-            id,
-            name,
-            kind,
-            terminal: words(lounge.terminal),
-            location: words(lounge.location),
-            image: httpsUrl(lounge.image)?.toString() ?? null,
-            price: price(lounge.price),
-            serves: lounge.serves === 'international' || lounge.serves === 'domestic' ? lounge.serves : null,
-            access: accessOf(lounge.access),
-            url,
-        });
+        const drop = (reason: DropReason, detail: string | null = null) => dropped.push({ id, name, reason, detail });
+        if (!id) drop('no_id');
+        else if (!name) drop('no_name');
+        else if (!kind) drop('unknown_kind', typeof lounge.kind === 'string' ? lounge.kind : null);
+        else if (!url) drop('bad_link', linkTrouble(lounge.url));
+        else if (seen.has(id)) drop('duplicate');
+        else {
+            seen.add(id);
+            kept.push({
+                id,
+                name,
+                kind,
+                terminal: words(lounge.terminal),
+                location: words(lounge.location),
+                image: httpsUrl(lounge.image)?.toString() ?? null,
+                price: price(lounge.price),
+                serves: lounge.serves === 'international' || lounge.serves === 'domestic' ? lounge.serves : null,
+                access: accessOf(lounge.access),
+                url,
+            });
+        }
     }
-    return kept.sort(cheapestFirst);
+    return { lounges: kept.sort(cheapestFirst), dropped };
+}
+
+/** The lounges `sortOutLounges` keeps. */
+export function safeLounges(raw: Lounge[]): Lounge[] {
+    return sortOutLounges(raw).lounges;
 }

@@ -72,6 +72,26 @@ export interface Lounge {
     url: string;
 }
 
+/** Why an offer a provider sent never reached our pages (lounges.service.ts logs each one). */
+export const DROP_REASONS = ['unreadable', 'unknown_kind', 'no_id', 'no_name', 'bad_link', 'duplicate'] as const;
+export type DropReason = (typeof DROP_REASONS)[number];
+
+export interface DroppedOffer {
+    /** The partner's id for it, when it sent one we can read. */
+    id: string | null;
+    /** Its name, when it sent one we can read. */
+    name: string | null;
+    reason: DropReason;
+    /** What was wrong, in a few words: the fields that failed, the partner's type, the link's host. */
+    detail: string | null;
+}
+
+/** One airport's offers as a provider answers them: those it could map, and those it could not. */
+export interface ProviderLounges {
+    lounges: Lounge[];
+    dropped: DroppedOffer[];
+}
+
 export interface AirportLounges {
     airport: string;
     /** From api-v2's airport list (lib/airports.ts); null for an airport not on it. */

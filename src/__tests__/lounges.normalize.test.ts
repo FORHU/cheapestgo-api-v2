@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { loungePairAirportUrl, safeLounges } from '@/lib/lounges/normalize';
+import { loungePairAirportUrl, safeLounges, sortOutLounges } from '@/lib/lounges/normalize';
 import { LoungeSearch, type Lounge } from '@/lib/lounges/types';
 
 /**
@@ -129,5 +129,37 @@ describe('safeLounges', () => {
 
     it('keeps one of a repeated lounge', () => {
         expect(safeLounges([lounge(), lounge({ name: 'Garden Lounge (again)' })]).map(l => l.name)).toEqual(['Garden Lounge']);
+    });
+});
+
+describe('sortOutLounges', () => {
+    it('keeps the good ones, cheapest first, and drops none', () => {
+        expect(sortOutLounges([lounge({ id: 'a', price: { amount: 40, currency: 'USD' } }), lounge({ id: 'b' })]))
+            .toEqual({ lounges: [lounge({ id: 'b' }), lounge({ id: 'a', price: { amount: 40, currency: 'USD' } })], dropped: [] });
+    });
+
+    it.each([
+        ['no id', { id: '' }, { id: null, name: 'Garden Lounge', reason: 'no_id', detail: null }],
+        ['no name', { name: ' ' }, { id: 'l1', name: null, reason: 'no_name', detail: null }],
+        ['a kind we cannot name', { kind: 'casino' as never }, { id: 'l1', name: 'Garden Lounge', reason: 'unknown_kind', detail: 'casino' }],
+        ['no kind', { kind: undefined as never }, { id: 'l1', name: 'Garden Lounge', reason: 'unknown_kind', detail: null }],
+        ['plain http', { url: 'http://www.loungepair.com/at/MNL/' }, { id: 'l1', name: 'Garden Lounge', reason: 'bad_link', detail: 'not https' }],
+        ['another host', { url: 'https://evil.example/at/MNL/' }, { id: 'l1', name: 'Garden Lounge', reason: 'bad_link', detail: 'evil.example' }],
+        ['a login in the address', { url: 'https://www.loungepair.com@evil.example/at/MNL/' }, { id: 'l1', name: 'Garden Lounge', reason: 'bad_link', detail: 'a login in the address' }],
+        ['another page of theirs', { url: 'https://www.loungepair.com/account/signup' }, { id: 'l1', name: 'Garden Lounge', reason: 'bad_link', detail: 'another page: /account/signup' }],
+        ['not a URL', { url: 'garden-lounge' }, { id: 'l1', name: 'Garden Lounge', reason: 'bad_link', detail: 'not a URL' }],
+        ['no link', { url: undefined as never }, { id: 'l1', name: 'Garden Lounge', reason: 'bad_link', detail: 'no link' }],
+    ])('says why it dropped one with %s', (_label, over, why) => {
+        expect(sortOutLounges([lounge(over)])).toEqual({ lounges: [], dropped: [why] });
+    });
+
+    it('says a second with the same id is a duplicate', () => {
+        expect(sortOutLounges([lounge(), lounge({ name: 'Garden Lounge (again)' })]).dropped)
+            .toEqual([{ id: 'l1', name: 'Garden Lounge (again)', reason: 'duplicate', detail: null }]);
+    });
+
+    it('is what safeLounges keeps', () => {
+        const raw = [lounge(), lounge({ id: 'x', url: 'https://evil.example/' })];
+        expect(safeLounges(raw)).toEqual(sortOutLounges(raw).lounges);
     });
 });
