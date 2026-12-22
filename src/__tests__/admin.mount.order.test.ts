@@ -58,6 +58,13 @@ vi.mock('@/routes/admin-audit.route', () => {
     return { default: r };
 });
 
+// The lounge log guards itself with `suppliers.view`, which more roles than `admin` hold.
+vi.mock('@/routes/admin-lounges.route', () => {
+    const r = express.Router();
+    r.get('/log', named('adminLounges:log'));
+    return { default: r };
+});
+
 // Two routers from one module (#105/#125): the admin half under `/admin/staff/invitations`,
 // which is subject to the same ordering rule as everything else here, and the public half under
 // `/auth/staff`, which is how an invited person accepts before they have an account at all.
@@ -74,7 +81,7 @@ vi.mock('@/routes/staff-invitations.route', () => {
 for (const m of [
     'auth.route', 'users.route', 'bookings.route', 'hotels.route', 'flights.route',
     'airports.route', 'destinations.route', 'exchange-rates.route', 'internal.route',
-    'vouchers.route', 'golf.route', 'photos.route', 'chat.route', 'mobile.route',
+    'vouchers.route', 'golf.route', 'photos.route', 'chat.route', 'referrals.route', 'mobile.route',
     'weather.route', 'invoices.route', 'price-alerts.route', 'saved-trips.route',
     'support.route', 'autocomplete.route', 'google.route', 'email.route', 'cron.route',
     // Mounted path-less, so it is in this list for the usual reason and one extra: unstubbed
@@ -143,6 +150,12 @@ describe('/admin mount order', () => {
         const res = await call('/admin/staff/invitations', 'admin');
         expect(res.status).toBe(200);
         expect(res.body.handler).toBe('staffInvitations:list');
+    });
+
+    it('reaches the lounge log, rather than /admin answering for a path it does not define', async () => {
+        const res = await call('/admin/lounges/log', 'finance_manager');
+        expect(res.status).toBe(200);
+        expect(res.body.handler).toBe('adminLounges:log');
     });
 
     it('keeps /admin/golf reachable, as its own mount already ensured', async () => {

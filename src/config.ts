@@ -1,7 +1,5 @@
 import { z } from 'zod';
 import { MOCK_SCENARIOS } from '@/lib/hotels/providers/mock/scenarios';
-import { parseDeals } from '@/lib/recommendations/deals';
-import { parseHotelGeos } from '@/lib/recommendations/hotelGeos';
 
 const schema = z.object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -41,30 +39,34 @@ const schema = z.object({
     CHAT_WONDER_API_URL: z.string().default('https://chat-dev.forhu.ai'),
     CHAT_WONDER_API_KEY: z.string().optional(),
     CHAT_WONDER_MODEL: z.string().default('gpt-4o-mini'),
-    // Grokbot recommender (/api/v2/recommendations). It is on once at least one partner program
-    // below is set (all three Travelpayouts values, the Traveloka camref, or the ComfortPass link)
-    // or one RECOMMENDATION_DEAL_* variable parses (read below the schema: their names vary); with
-    // none, the endpoint answers { ranker: 'disabled', picks: [] }. xAI is optional: without
-    // XAI_API_KEY and XAI_MODEL the picks come from the fixed fallback ranking, with no reasons.
-    XAI_API_KEY: z.string().optional(),
-    // No default on purpose: the model is always an explicit choice, never one that quietly retires.
-    XAI_MODEL: z.string().optional(),
+    // Travelpayouts, for the "Recommended Referrals" flight offers (/api/v2/referrals/flights,
+    // lib/referrals). With either unset, REFERRAL_PROVIDER=aviasales answers no offers.
+    // TODO: the API token from Travelpayouts → Profile → API token. A credential: keep it a secret.
     TRAVELPAYOUTS_API_TOKEN: z.string().optional(),
-    // Partner ID (formerly "marker"), bottom-left of the Travelpayouts dashboard.
+    // TODO: the Partner ID (formerly "marker"), bottom-left of the Travelpayouts dashboard. Every
+    // "Book on Aviasales" link carries it, which is how a booking is credited to CheapestGo.
     TRAVELPAYOUTS_MARKER: z.string().regex(/^\d+$/).optional(),
-    // Project id the Links API files conversions under.
+    // TODO: the project ID ("trs") the Links API files clicks under: Travelpayouts → Tools → Links,
+    // or the `trs=` of any link it made. A "Book on Aviasales" click is counted on the dashboard only
+    // through a link the Links API made (lib/referrals/links.ts); without this the click goes straight
+    // to Aviasales with the marker, and the dashboard never sees it.
     TRAVELPAYOUTS_TRS: z.string().regex(/^\d+$/).optional(),
-    // The Travelpayouts programs the account has joined, named as its dashboard lists them and
-    // comma-separated: "Aviasales, Trip.com". Only these are offered (lib/recommendations/configured.ts).
-    // Unset or empty: every program is tried, and a link one refuses costs its pick.
-    TRAVELPAYOUTS_PROGRAMS: z.string().optional(),
-    // ComfortPass runs its own partner program (it is not on Travelpayouts). This is the referral
-    // link it issues; the ComfortPass catalogue entry is skipped while it is unset.
-    COMFORTPASS_REFERRAL_URL: z.string().url().optional(),
-    // Traveloka Indonesia's Partnerize campaign: the `camref:` part of its tracking link
-    // (Partnerize → Tracking). The Traveloka catalogue entries are skipped while it is unset; an
-    // empty value counts as unset.
-    TRAVELOKA_INDONESIA_CAMREF: z.string().trim().regex(/^[A-Za-z0-9]*$/, 'expected the camref only, e.g. 1100lAbc').optional(),
+    // Where the referral flight offers come from: `aviasales`, or `mock` for local development
+    // (lib/referrals/mock.ts; never calls Travelpayouts).
+    REFERRAL_PROVIDER: z.enum(['aviasales', 'mock']).default('aviasales'),
+    // How Aviasales is asked: `data`, its cached prices (Data API, open to every partner), or
+    // `search`, its real-time Flight Search API, which needs Travelpayouts' separate approval and is
+    // not built yet (lib/referrals/aviasales.ts).
+    AVIASALES_MODE: z.enum(['data', 'search']).default('data'),
+    // Where the "Airport lounges" under the flight results come from (/api/v2/referrals/lounges,
+    // lib/lounges): `off`, none (the app then shows no section); `loungepair`, LoungePair's Airport
+    // Discovery API (lib/lounges/loungepair.ts); or `mock`, made up (lib/lounges/mock.ts). `off`
+    // rather than empty: an empty value is not one of the choices.
+    LOUNGE_PROVIDER: z.enum(['off', 'loungepair', 'mock']).default('off'),
+    // For LOUNGE_PROVIDER=loungepair, from loungepair.com → account menu → API Access. The secret is a
+    // credential: servers only, never in app code. With either unset there are no lounges.
+    LOUNGEPAIR_CLIENT_ID: z.string().optional(),
+    LOUNGEPAIR_CLIENT_SECRET: z.string().optional(),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -235,24 +237,6 @@ if (
     process.exit(1);
 }
 
-if (parsed.data.XAI_API_KEY && !parsed.data.XAI_MODEL) {
-    console.error('❌ XAI_API_KEY is set but XAI_MODEL is not. Name the Grok model the recommender should use.');
-    process.exit(1);
-}
-
-// Grokbot deals and other tracking links: one RECOMMENDATION_DEAL_<NAME> variable each
-// (lib/recommendations/deals.ts). One that does not parse is left out with a warning, and the API
-// still starts: the recommender is optional, bookings are not.
-const deals = parseDeals(process.env);
-for (const problem of deals.problems) console.warn(`⚠️  ${problem}`);
-
-// Traveloka's hotel search geo ids: one TRAVELOKA_HOTEL_GEO_<CITY> variable each
-// (lib/recommendations/hotelGeos.ts). Left out with a warning when a value holds no id, like deals.
-const hotelGeos = parseHotelGeos(process.env);
-for (const problem of hotelGeos.problems) console.warn(`⚠️  ${problem}`);
-
 export const config = {
     ...parsed.data,
-    RECOMMENDATION_DEALS: deals.deals,
-    TRAVELOKA_HOTEL_GEOS: hotelGeos.geos as ReadonlyMap<string, string>,
 };

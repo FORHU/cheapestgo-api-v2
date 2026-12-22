@@ -452,6 +452,22 @@ jobs:
           # person using the environment does.
           TRAVELGATEX_API_KEY: ${{ secrets.TRAVELGATEX_API_KEY || vars.TRAVELGATEX_API_KEY }}
           TRAVELGATEX_CODE: ${{ secrets.TRAVELGATEX_CODE || vars.TRAVELGATEX_CODE }}
+          # The "Recommended Referrals" flight offers (POST /api/v2/referrals/flights). Off on a host
+          # without both Travelpayouts values (it answers no offers). The token is a credential: set it
+          # as a secret. The marker appears in every link it makes: a variable. TRAVELPAYOUTS_TRS, the
+          # project the Links API files clicks under, is what puts a click on the Travelpayouts
+          # dashboard. REFERRAL_PROVIDER and AVIASALES_MODE fall back to aviasales and data when unset.
+          TRAVELPAYOUTS_API_TOKEN: ${{ secrets.TRAVELPAYOUTS_API_TOKEN || vars.TRAVELPAYOUTS_API_TOKEN }}
+          TRAVELPAYOUTS_MARKER: ${{ secrets.TRAVELPAYOUTS_MARKER || vars.TRAVELPAYOUTS_MARKER }}
+          TRAVELPAYOUTS_TRS: ${{ secrets.TRAVELPAYOUTS_TRS || vars.TRAVELPAYOUTS_TRS }}
+          REFERRAL_PROVIDER: ${{ vars.REFERRAL_PROVIDER }}
+          AVIASALES_MODE: ${{ vars.AVIASALES_MODE }}
+          # The "Airport lounges" under the flight results (POST /api/v2/referrals/lounges). LOUNGE_PROVIDER
+          # is `loungepair` to show them; unset, it falls back to off. LoungePair's terms keep the client
+          # secret on servers and out of anything shared, so it is read from secrets only, never vars.
+          LOUNGE_PROVIDER: ${{ vars.LOUNGE_PROVIDER }}
+          LOUNGEPAIR_CLIENT_ID: ${{ secrets.LOUNGEPAIR_CLIENT_ID || vars.LOUNGEPAIR_CLIENT_ID }}
+          LOUNGEPAIR_CLIENT_SECRET: ${{ secrets.LOUNGEPAIR_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           umask 077
@@ -597,6 +613,18 @@ jobs:
           add TRANSLATION_BASE_URL             "${TRANSLATION_BASE_URL:-}"
           add TRAVELGATEX_API_KEY              "${TRAVELGATEX_API_KEY:-}"
           add TRAVELGATEX_CODE                 "${TRAVELGATEX_CODE:-}"
+
+          # Referral flight offers (see the env block above).
+          add TRAVELPAYOUTS_API_TOKEN          "${TRAVELPAYOUTS_API_TOKEN:-}"
+          add TRAVELPAYOUTS_MARKER             "${TRAVELPAYOUTS_MARKER:-}"
+          add TRAVELPAYOUTS_TRS                "${TRAVELPAYOUTS_TRS:-}"
+          add REFERRAL_PROVIDER                "${REFERRAL_PROVIDER:-}"
+          add AVIASALES_MODE                   "${AVIASALES_MODE:-}"
+
+          # Airport lounges (see the env block above).
+          add LOUNGE_PROVIDER                  "${LOUNGE_PROVIDER:-}"
+          add LOUNGEPAIR_CLIENT_ID             "${LOUNGEPAIR_CLIENT_ID:-}"
+          add LOUNGEPAIR_CLIENT_SECRET         "${LOUNGEPAIR_CLIENT_SECRET:-}"
 
           # The whole env file is one parameter, and a Standard-tier parameter holds at most
           # 4096 characters. Adding the 1.7 KB OIDC signing key pushed it over, and the deploy

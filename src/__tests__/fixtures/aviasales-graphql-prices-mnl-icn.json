@@ -1,0 +1,246 @@
+{
+  "data": {
+    "fares": [
+      {
+        "value": 164.53,
+        "currency": "usd",
+        "main_airline": "UO",
+        "departure_at": "2027-01-12T20:40:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 470,
+        "ticket_link": "/MNL1201ICN1?t=UO17997864001799818200000470MNLHKGICN_d7d26b974361d955079e690b6ea680d3_13660&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1%7CH0%7CL0%7CCH0%7CR0%7CTBC0&itinerary_key=ZfOsIHWEn1CsK5uSjovMUw&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=165",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T20:40:00+08:00",
+            "arrival_at": "2027-01-13T05:30:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "HKG",
+                "departure_at": "2027-01-12T20:40:00+08:00",
+                "arrival_at": "2027-01-12T23:10:00+08:00",
+                "flight_number": "535",
+                "operating_carrier": "UO"
+              },
+              {
+                "origin": "HKG",
+                "destination": "ICN",
+                "departure_at": "2027-01-13T01:15:00+08:00",
+                "arrival_at": "2027-01-13T05:30:00+09:00",
+                "flight_number": "616",
+                "operating_carrier": "UO"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 164.53,
+        "currency": "usd",
+        "main_airline": "UO",
+        "departure_at": "2027-01-12T20:40:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 840,
+        "ticket_link": "/MNL1201ICN1?t=UO17997864001799840400000840MNLHKGICN_4b9bb73c92e944012f3d71d9fd47a48c_13660&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1%7CH0%7CL0%7CCH0%7CR0%7CTBC0&itinerary_key=20srhHs_XO6wJWo7tdJ7Wg&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=165",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T20:40:00+08:00",
+            "arrival_at": "2027-01-13T11:40:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "HKG",
+                "departure_at": "2027-01-12T20:40:00+08:00",
+                "arrival_at": "2027-01-12T23:10:00+08:00",
+                "flight_number": "535",
+                "operating_carrier": "UO"
+              },
+              {
+                "origin": "HKG",
+                "destination": "ICN",
+                "departure_at": "2027-01-13T07:15:00+08:00",
+                "arrival_at": "2027-01-13T11:40:00+09:00",
+                "flight_number": "618",
+                "operating_carrier": "UO"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 187.87,
+        "currency": "usd",
+        "main_airline": "5J",
+        "departure_at": "2027-01-12T19:40:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 245,
+        "ticket_link": "/MNL1201ICN1?t=5J17997828001799801100000245MNLICN_a6e8a53ea8fbfe3c2af031ac3a5fdff8_15597&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1_JW%7CH1%7CL0%7CCH1%7CR0%7CTBC0&itinerary_key=NVTWKlRDtd_mt4h1I_c9Gw&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=188",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T19:40:00+08:00",
+            "arrival_at": "2027-01-13T00:45:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "ICN",
+                "departure_at": "2027-01-12T19:40:00+08:00",
+                "arrival_at": "2027-01-13T00:45:00+09:00",
+                "flight_number": "188",
+                "operating_carrier": "5J"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 191.03,
+        "currency": "usd",
+        "main_airline": "PR",
+        "departure_at": "2027-01-12T14:15:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 235,
+        "ticket_link": "/MNL1201ICN1?t=PR17997633001799781000000235MNLICN_2de0a635ff57b1b6634fb4b0d0f72548_15860&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1%7CH1%7CL0%7CCH1%7CR0%7CTBC0&itinerary_key=vI7IutY1Ubm85gHWc2VW1A&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=191",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T14:15:00+08:00",
+            "arrival_at": "2027-01-12T19:10:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "ICN",
+                "departure_at": "2027-01-12T14:15:00+08:00",
+                "arrival_at": "2027-01-12T19:10:00+09:00",
+                "flight_number": "402",
+                "operating_carrier": "PR"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 196.18,
+        "currency": "usd",
+        "main_airline": "7C",
+        "departure_at": "2027-01-12T23:20:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 230,
+        "ticket_link": "/MNL1201ICN1?t=7C17997960001799813400000230MNLICN_059df8fc47ce70ffadfcad3376502da1_16287&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1_JW%7CH1%7CL1_1_15%7CCH0%7CR0%7CTBC1&itinerary_key=ttdsAy_hl7rElY6yZR8frg&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=196",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T23:20:00+08:00",
+            "arrival_at": "2027-01-13T04:10:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "ICN",
+                "departure_at": "2027-01-12T23:20:00+08:00",
+                "arrival_at": "2027-01-13T04:10:00+09:00",
+                "flight_number": "2104",
+                "operating_carrier": "7C"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 196.57,
+        "currency": "usd",
+        "main_airline": "7C",
+        "departure_at": "2027-01-12T04:20:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 2975,
+        "ticket_link": "/MNL1201ICN1?t=7C17997276001799909700002975MNLCEBICN_2ed1bd53b62a8f2312e062b478f25ff9_16320&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1%7CH1%7CL1_1_10%7CCH0%7CR0%7CTBC1&itinerary_key=w55xlEHLVH1HBN0vsqE5Aw&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=197",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T04:20:00+08:00",
+            "arrival_at": "2027-01-14T06:55:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "CEB",
+                "departure_at": "2027-01-12T04:20:00+08:00",
+                "arrival_at": "2027-01-12T05:45:00+08:00",
+                "flight_number": "1835",
+                "operating_carrier": "PR"
+              },
+              {
+                "origin": "CEB",
+                "destination": "ICN",
+                "departure_at": "2027-01-14T01:20:00+08:00",
+                "arrival_at": "2027-01-14T06:55:00+09:00",
+                "flight_number": "2114",
+                "operating_carrier": "7C"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 196.61,
+        "currency": "usd",
+        "main_airline": "5J",
+        "departure_at": "2027-01-12T19:40:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 245,
+        "ticket_link": "/MNL1201ICN1?t=5J17997828001799801100000245MNLICN_a6e8a53ea8fbfe3c2af031ac3a5fdff8_16323&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1_JW%7CH0%7CL1_1_20%7CCH0%7CR0%7CTBC1&itinerary_key=NVTWKlRDtd_mt4h1I_c9Gw&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=197",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T19:40:00+08:00",
+            "arrival_at": "2027-01-13T00:45:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "ICN",
+                "departure_at": "2027-01-12T19:40:00+08:00",
+                "arrival_at": "2027-01-13T00:45:00+09:00",
+                "flight_number": "188",
+                "operating_carrier": "5J"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "value": 198.08,
+        "currency": "usd",
+        "main_airline": "CZ",
+        "departure_at": "2027-01-12T12:00:00+08:00",
+        "return_at": null,
+        "found_at": 1797179977,
+        "duration": 530,
+        "ticket_link": "/MNL1201ICN1?t=CZ17997552001799790600000530MNLCANICN_c6c71c77c23034ad108e6baf19ca1c9e_16445&search_date=13122026&expected_price_uuid=01a27046-2d37-8030-2789-350122c739f9&static_fare_key=TY%7CP1%7CH1%7CL1_1_23%7CCH1%7CR1%7CTBC1&itinerary_key=GmIbhEsq7p2S5Wkhg94lxg&destination_airports=0&expected_price_source=share&expected_price_currency=usd&expected_price=198",
+        "segments": [
+          {
+            "departure_at": "2027-01-12T12:00:00+08:00",
+            "arrival_at": "2027-01-12T21:50:00+09:00",
+            "flight_legs": [
+              {
+                "origin": "MNL",
+                "destination": "CAN",
+                "departure_at": "2027-01-12T12:00:00+08:00",
+                "arrival_at": "2027-01-12T14:40:00+08:00",
+                "flight_number": "3092",
+                "operating_carrier": "CZ"
+              },
+              {
+                "origin": "CAN",
+                "destination": "ICN",
+                "departure_at": "2027-01-12T17:30:00+08:00",
+                "arrival_at": "2027-01-12T21:50:00+09:00",
+                "flight_number": "339",
+                "operating_carrier": "CZ"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

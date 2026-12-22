@@ -1,9 +1,0 @@
-{
-  "success": true,
-  "currency": "usd",
-  "data": [
-    { "origin": "MNL", "destination": "SEL", "origin_airport": "MNL", "destination_airport": "ICN", "price": 182, "airline": "5J", "flight_number": "188", "departure_at": "2027-01-10T00:35:00+08:00", "return_at": "2027-01-17T07:00:00+09:00", "transfers": 0, "return_transfers": 0, "duration": 510, "duration_to": 255, "duration_back": 255, "link": "/search/MNL1001SEL17011?t=5J17999" },
-    { "origin": "MNL", "destination": "SEL", "origin_airport": "MNL", "destination_airport": "ICN", "price": 214, "airline": "7C", "flight_number": "2302", "departure_at": "2027-01-10T01:10:00+08:00", "return_at": "2027-01-17T20:15:00+09:00", "transfers": 0, "return_transfers": 0, "duration": 500, "duration_to": 250, "duration_back": 250, "link": "/search/MNL1001SEL17011?t=7C17999" },
-    { "origin": "MNL", "destination": "SEL", "origin_airport": "MNL", "destination_airport": "ICN", "price": 260, "airline": "KE", "flight_number": "624", "departure_at": "2027-01-10T23:35:00+08:00", "return_at": "2027-01-17T18:40:00+09:00", "transfers": 1, "return_transfers": 0, "duration": 720, "duration_to": 470, "duration_back": 250, "link": "/search/MNL1001SEL17011?t=KE17999" }
-  ]
-}
