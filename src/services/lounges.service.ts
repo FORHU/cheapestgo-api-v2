@@ -1,5 +1,6 @@
 import { getAirportByCode } from '@/lib/airports';
 import { logger } from '@/lib/logger';
+import { recordFetch } from '@/lib/lounges/fetchLog';
 import { loungePairAirportUrl, sortOutLounges } from '@/lib/lounges/normalize';
 import { loungeProvider } from '@/lib/lounges/provider';
 import type { AirportLounges, FlightKind, Lounge, LoungeProvider, LoungeSearch, LoungesAnswer } from '@/lib/lounges/types';
@@ -19,6 +20,8 @@ import { cacheGetJson, cacheSetJson } from '@/lib/referrals/cache';
  * an airport with no offers is not asked about again for a while), and the same airport asked twice
  * at once makes one call. A provider that fails or takes longer than TIMEOUT_MS gives that airport
  * nothing (logged, not kept); the other airports still answer, and the page never waits on it.
+ * Every fetch, answered or failed, is logged lounge by lounge and kept 15 minutes for the back office
+ * (fetchLog.ts); an airport answered from the cache is not a fetch.
  */
 export const TIMEOUT_MS = 5_000;
 /**
@@ -82,22 +85,42 @@ async function loungesAt(provider: LoungeProvider, airport: string): Promise<Lou
     return asking;
 }
 
+/**
+ * One fetch: the provider's answer for one airport, cleaned and kept. Each lounge kept and each
+ * offer dropped is a line in the server log, by name, then the airport's line; and the fetch goes to
+ * the back office's 15-minute log (fetchLog.ts) without the search waiting on it.
+ */
 async function ask(provider: LoungeProvider, airport: string, key: string | null): Promise<Lounge[]> {
     const started = Date.now();
+    const at = new Date(started).toISOString();
+    const base = { partner: provider.partner, mode: provider.mode, airport };
+    const record = { at, airport, city: getAirportByCode(airport)?.city ?? null, partner: provider.partner, mode: provider.mode };
     try {
         const answer = await provider.airportLounges(airport, AbortSignal.timeout(TIMEOUT_MS));
-        const { lounges } = sortOutLounges(answer.lounges);
+        const cleaned = sortOutLounges(answer.lounges);
+        const lounges = cleaned.lounges;
+        const dropped = [...answer.dropped, ...cleaned.dropped];
         if (key) await cacheSetJson(key, lounges, CACHE_TTL_SECONDS);
-        logger.info('[lounges] airport answered', {
-            partner: provider.partner, mode: provider.mode, airport, lounges: lounges.length, ms: Date.now() - started,
+        const ms = Date.now() - started;
+        for (const l of lounges) {
+            logger.info('[lounges] fetched', {
+                ...base, id: l.id, name: l.name, kind: l.kind, terminal: l.terminal,
+                price: l.price ? `${l.price.currency} ${l.price.amount}` : null,
+            });
+        }
+        for (const d of dropped) logger.warn('[lounges] dropped', { ...base, ...d });
+        logger.info('[lounges] airport answered', { ...base, lounges: lounges.length, dropped: dropped.length, ms });
+        void recordFetch({
+            ...record, outcome: 'answered', ms, error: null, dropped,
+            lounges: lounges.map(({ id, name, kind, terminal, price }) => ({ id, name, kind, terminal, price })),
         });
         return lounges;
     } catch (err) {
         // Not kept: the next search tries again.
-        logger.warn('[lounges] airport failed', {
-            partner: provider.partner, mode: provider.mode, airport, ms: Date.now() - started,
-            err: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
-        });
+        const ms = Date.now() - started;
+        const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        logger.warn('[lounges] airport failed', { ...base, ms, err: error });
+        void recordFetch({ ...record, outcome: 'failed', ms, error, lounges: [], dropped: [] });
         return [];
     }
 }

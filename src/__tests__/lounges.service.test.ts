@@ -7,6 +7,8 @@ const providerMock = vi.hoisted(() => ({ current: null as LoungeProvider | null 
 vi.mock('@/lib/lounges/provider', () => ({ loungeProvider: () => providerMock.current }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock('@/lib/logger', () => ({ logger: log }));
+const fetchLog = vi.hoisted(() => ({ record: vi.fn() }));
+vi.mock('@/lib/lounges/fetchLog', () => ({ recordFetch: fetchLog.record }));
 
 import { CACHE_TTL_SECONDS, airportLounges, forgetInFlightLounges } from '@/services/lounges.service';
 import { LoungeSearch } from '@/lib/lounges/types';
@@ -46,6 +48,8 @@ beforeEach(() => {
     cache.get.mockReset().mockImplementation(async (k: string) => cache.store.get(k) ?? null);
     cache.set.mockReset().mockImplementation(async (k: string, v: unknown) => { cache.store.set(k, v); });
     log.warn.mockReset();
+    log.info.mockReset();
+    fetchLog.record.mockReset();
     forgetInFlightLounges();
 });
 
@@ -184,5 +188,70 @@ describe('airportLounges', () => {
         const answer = await airportLounges(LoungeSearch.parse({ airports: ['MNL'], arrivals: ['ZZZ'] }));
         expect(answer.arrivals).toEqual([{ airport: 'ZZZ', city: null, airportUrl: 'https://www.loungepair.com/at/ZZZ/', lounges: [] }]);
         expect(p.airportLounges).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs each lounge it fetched and each offer dropped, by name, then the airport', async () => {
+        providerMock.current = provider({
+            airportLounges: vi.fn(async () => ({
+                lounges: [lounge('MNL', 'a', 30), { ...lounge('MNL', 'x', 10), url: 'https://evil.example/' }],
+                dropped: [{ id: 'p', name: 'Parking', reason: 'unknown_kind' as const, detail: 'PARKING' }],
+            })),
+        });
+        await airportLounges(search(['MNL']));
+        const base = { partner: 'loungepair', mode: 'live', airport: 'MNL' };
+        expect(log.info.mock.calls).toEqual([
+            ['[lounges] fetched', { ...base, id: 'a', name: 'Lounge a', kind: 'lounge', terminal: 'Terminal 1', price: 'USD 30' }],
+            ['[lounges] airport answered', { ...base, lounges: 1, dropped: 2, ms: expect.any(Number) }],
+        ]);
+        expect(log.warn.mock.calls).toEqual([
+            ['[lounges] dropped', { ...base, id: 'p', name: 'Parking', reason: 'unknown_kind', detail: 'PARKING' }],
+            ['[lounges] dropped', { ...base, id: 'x', name: 'Lounge x', reason: 'bad_link', detail: 'evil.example' }],
+        ]);
+    });
+
+    it('records the fetch for the back office: what was kept and what was dropped', async () => {
+        providerMock.current = provider({
+            airportLounges: vi.fn(async () => offers(lounge('MNL', 'a', 30), { ...lounge('MNL', 'x', 10), url: 'https://evil.example/' })),
+        });
+        await airportLounges(search(['MNL']));
+        expect(fetchLog.record).toHaveBeenCalledTimes(1);
+        expect(fetchLog.record).toHaveBeenCalledWith({
+            at: expect.any(String),
+            airport: 'MNL',
+            city: 'Manila',
+            partner: 'loungepair',
+            mode: 'live',
+            outcome: 'answered',
+            ms: expect.any(Number),
+            error: null,
+            lounges: [{ id: 'a', name: 'Lounge a', kind: 'lounge', terminal: 'Terminal 1', price: { amount: 30, currency: 'USD' } }],
+            dropped: [{ id: 'x', name: 'Lounge x', reason: 'bad_link', detail: 'evil.example' }],
+        });
+    });
+
+    it('records a failed fetch, with the error', async () => {
+        providerMock.current = provider({ airportLounges: vi.fn(async () => { throw new Error('boom'); }) });
+        await airportLounges(search(['ICN']));
+        expect(fetchLog.record).toHaveBeenCalledWith(expect.objectContaining({
+            airport: 'ICN', city: 'Seoul', outcome: 'failed', error: 'Error: boom', lounges: [], dropped: [],
+        }));
+    });
+
+    it('records nothing for an airport answered from the cache: nothing was fetched', async () => {
+        providerMock.current = provider();
+        await airportLounges(search(['MNL']));
+        fetchLog.record.mockClear();
+        log.info.mockClear();
+        await airportLounges(search(['MNL']));
+        expect(fetchLog.record).not.toHaveBeenCalled();
+        expect(log.info).not.toHaveBeenCalled();
+    });
+
+    it('records made-up fetches too, which are never cached', async () => {
+        providerMock.current = provider({ mode: 'mock' });
+        await airportLounges(search(['MNL']));
+        await airportLounges(search(['MNL']));
+        expect(fetchLog.record).toHaveBeenCalledTimes(2);
+        expect(fetchLog.record).toHaveBeenCalledWith(expect.objectContaining({ mode: 'mock' }));
     });
 });
