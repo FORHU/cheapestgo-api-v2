@@ -38,11 +38,13 @@ export class MockLoungeProvider implements LoungeProvider {
         return (MADE_UP[airport] ?? []).map(([name, terminal, location, usd], i) => ({
             id: `mock-${airport}-${i + 1}`,
             name,
+            kind: 'lounge',
             terminal,
             location,
             image: null,
             price: usd === null ? null : { amount: usd, currency: 'USD' },
             serves: null,
+            access: 'departures',
             url: loungePairAirportUrl(airport),
         }));
     }

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
-import type { FlightKind, Lounge, LoungeProvider } from '@/lib/lounges/types';
+import type { FlightKind, Lounge, LoungeAccess, LoungeProvider } from '@/lib/lounges/types';
 
 /**
  * LoungePair's Airport Discovery API (LOUNGE_PROVIDER=loungepair): what it sells at one airport,
@@ -135,11 +135,13 @@ function toLounge(raw: Experience): Lounge | null {
     return {
         id: raw.slug,
         name: raw.name,
+        kind: 'lounge',
         terminal: parts.length > 1 ? parts[0] : null,
         location: (parts.length > 1 ? parts.slice(1) : parts).join(' · ') || null,
         image: raw.image ?? null,
         price: adultPrice(raw),
         serves: servesOnly(traffic),
+        access: accessFrom(traffic),
         url: raw.url,
     };
 }
@@ -150,6 +152,14 @@ function servesOnly(traffic: string): FlightKind | null {
     const domestic = /\bdomestic\b/i.test(traffic);
     if (international === domestic) return null;
     return international ? 'international' : 'domestic';
+}
+
+/** "Departures & Arrivals" is both; "Arrivals" or "International Arrivals" only arrivals; anything else departures. */
+function accessFrom(traffic: string): LoungeAccess {
+    const arrivals = /\barrivals?\b/i.test(traffic);
+    const departures = /\bdepartures?\b/i.test(traffic);
+    if (arrivals && departures) return 'both';
+    return arrivals ? 'arrivals' : 'departures';
 }
 
 /** The cheapest pass an adult can buy, in the currency asked for. */

@@ -10,11 +10,13 @@ import { LoungeSearch, type Lounge } from '@/lib/lounges/types';
 const lounge = (over: Partial<Lounge> = {}): Lounge => ({
     id: 'l1',
     name: 'Garden Lounge',
+    kind: 'lounge',
     terminal: 'Terminal 3',
     location: 'Airside, level 4',
     image: 'https://images.loungepair.com/l1.jpg',
     price: { amount: 30, currency: 'USD' },
     serves: null,
+    access: 'departures',
     url: 'https://www.loungepair.com/at/MNL/garden-lounge/',
     ...over,
 });
@@ -103,6 +105,19 @@ describe('safeLounges', () => {
         expect(safeLounges([lounge({ serves: 'domestic' })])[0].serves).toBe('domestic');
         expect(safeLounges([lounge({ serves: 'everyone' as never })])[0].serves).toBeNull();
         expect(safeLounges([lounge({ serves: undefined as never })])[0].serves).toBeNull();
+    });
+
+    it('keeps what an offer is, and drops one we cannot name', () => {
+        expect(safeLounges([lounge({ kind: 'spa' })])[0].kind).toBe('spa');
+        expect(safeLounges([lounge({ kind: 'casino' as never })])).toEqual([]);
+        expect(safeLounges([lounge({ kind: undefined as never })])).toEqual([]);
+    });
+
+    it('keeps who can get to it, and takes anything else for departures', () => {
+        expect(safeLounges([lounge({ access: 'arrivals' })])[0].access).toBe('arrivals');
+        expect(safeLounges([lounge({ access: 'both' })])[0].access).toBe('both');
+        expect(safeLounges([lounge({ access: 'nobody' as never })])[0].access).toBe('departures');
+        expect(safeLounges([lounge({ access: undefined as never })])[0].access).toBe('departures');
     });
 
     it('keeps one of a repeated lounge', () => {

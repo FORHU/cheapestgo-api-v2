@@ -30,6 +30,14 @@ export type LoungeMode = 'live' | 'mock';
 /** The kind of flight a trip is, and the kind a lounge's part of the airport is for. */
 export type FlightKind = 'international' | 'domestic';
 
+/** What a partner sells at an airport, as our pages name it, in the order they show it. */
+export const LOUNGE_KINDS = ['lounge', 'spa', 'sleep', 'dining', 'activity'] as const;
+export type LoungeKind = (typeof LOUNGE_KINDS)[number];
+
+/** Who can get to it: travellers flying out, travellers who have landed, or both. */
+export const LOUNGE_ACCESS = ['departures', 'arrivals', 'both'] as const;
+export type LoungeAccess = (typeof LOUNGE_ACCESS)[number];
+
 export interface LoungePrice {
     amount: number;
     /** ISO 4217, upper case. */
@@ -40,6 +48,8 @@ export interface Lounge {
     /** The partner's id for the lounge. */
     id: string;
     name: string;
+    /** What it is: a lounge, a spa, sleep pods, somewhere to eat, something to do. */
+    kind: LoungeKind;
     /** As the partner writes it: "Terminal 1", "T2". */
     terminal: string | null;
     /** Where in the terminal: "Airside, near gate 25". */
@@ -50,6 +60,8 @@ export interface Lounge {
     price: LoungePrice | null;
     /** The only kind of flight whose travellers can reach the lounge; null: either, or not known. */
     serves: FlightKind | null;
+    /** Who can get to it. `departures` when the partner does not say. */
+    access: LoungeAccess;
     /** The lounge's page on the partner's site, without our tag. */
     url: string;
 }

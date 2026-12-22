@@ -1,4 +1,4 @@
-import type { Lounge, LoungePrice } from '@/lib/lounges/types';
+import { LOUNGE_ACCESS, LOUNGE_KINDS, type Lounge, type LoungeAccess, type LoungeKind, type LoungePrice } from '@/lib/lounges/types';
 
 /**
  * What a lounge must be before it reaches our page, whichever provider found it: every link is an
@@ -46,6 +46,12 @@ function price(raw: LoungePrice | null | undefined): LoungePrice | null {
         : null;
 }
 
+const kindOf = (raw: unknown): LoungeKind | null =>
+    (LOUNGE_KINDS as readonly unknown[]).includes(raw) ? (raw as LoungeKind) : null;
+
+const accessOf = (raw: unknown): LoungeAccess =>
+    (LOUNGE_ACCESS as readonly unknown[]).includes(raw) ? (raw as LoungeAccess) : 'departures';
+
 /** A provider answers in one currency (LoungeProvider), so the amounts compare as they are. */
 function cheapestFirst(a: Lounge, b: Lounge): number {
     if (a.price && b.price) return a.price.amount - b.price.amount;
@@ -55,8 +61,9 @@ function cheapestFirst(a: Lounge, b: Lounge): number {
 }
 
 /**
- * A provider's lounges, cleaned: a lounge without an id, a name or a LoungePair page is dropped,
- * as is a second lounge with the same id; the rest come back cheapest first, unpriced last.
+ * A provider's lounges, cleaned: one without an id, a name, a kind we can name or a LoungePair page
+ * is dropped, as is a second with the same id; who can get to one is `departures` unless it says
+ * otherwise. The rest come back cheapest first, unpriced last.
  */
 export function safeLounges(raw: Lounge[]): Lounge[] {
     const seen = new Set<string>();
@@ -64,17 +71,20 @@ export function safeLounges(raw: Lounge[]): Lounge[] {
     for (const lounge of raw) {
         const id = words(lounge.id);
         const name = words(lounge.name);
+        const kind = kindOf(lounge.kind);
         const url = loungePairPage(lounge.url);
-        if (!id || !name || !url || seen.has(id)) continue;
+        if (!id || !name || !kind || !url || seen.has(id)) continue;
         seen.add(id);
         kept.push({
             id,
             name,
+            kind,
             terminal: words(lounge.terminal),
             location: words(lounge.location),
             image: httpsUrl(lounge.image)?.toString() ?? null,
             price: price(lounge.price),
             serves: lounge.serves === 'international' || lounge.serves === 'domestic' ? lounge.serves : null,
+            access: accessOf(lounge.access),
             url,
         });
     }

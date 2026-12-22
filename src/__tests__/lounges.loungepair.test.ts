@@ -135,11 +135,13 @@ describe('what LoungePair answers, as our lounges', () => {
         expect(await answered(experience())).toEqual([{
             id: 'example-airport-terminal-1-garden-lounge',
             name: 'Garden Lounge',
+            kind: 'lounge',
             terminal: 'Terminal 1',
             location: 'Airside (after security) · International Departures',
             image: 'https://is.loungepair.com/images-prod/images/garden/1920x1080 Garden 2.jpg?v=1',
             price: { amount: 28, currency: 'USD' },
             serves: 'international',
+            access: 'departures',
             url: 'https://www.loungepair.com/at/MNL/example-airport-terminal-1-garden-lounge/',
         }]);
     });

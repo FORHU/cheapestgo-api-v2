@@ -16,11 +16,13 @@ const search = (airports: string[]) => LoungeSearch.parse({ airports });
 const lounge = (airport: string, id: string, amount: number | null): Lounge => ({
     id,
     name: `Lounge ${id}`,
+    kind: 'lounge',
     terminal: 'Terminal 1',
     location: null,
     image: null,
     price: amount === null ? null : { amount, currency: 'USD' },
     serves: null,
+    access: 'departures',
     url: `https://www.loungepair.com/at/${airport}/lounge-${id}/`,
 });
 
