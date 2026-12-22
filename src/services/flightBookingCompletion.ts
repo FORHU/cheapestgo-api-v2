@@ -31,6 +31,7 @@ export interface DuffelOrderRef {
 
 /** The parts of a `booking_sessions` row a sale is written from. */
 export interface CompletionSession {
+    locale?:        string | null;
     id:             string;
     user_id:        string;
     flight:         any;
@@ -83,6 +84,7 @@ export async function completeDuffelBooking(input: {
     const fx = await lockFx(confirmedPrice, confirmedCurrency);
 
     const booking = await repo.createDuffelFlightBooking({
+        locale:          session.locale,
         userId:          session.user_id,
         sessionId,
         pnr:             order.pnr,

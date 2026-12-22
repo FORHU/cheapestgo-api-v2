@@ -1,7 +1,9 @@
 // src/__tests__/hotels.service.mockProvider.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@/config', () => ({ config: { HOTEL_PROVIDER: 'mock', RESEND_API_KEY: '', SITE_URL: 'https://cheapestgo.com' } }));
+vi.mock('@/lib/hotels/markupPolicy', () => ({ hotelMarkupEnabled: vi.fn(async () => true) }));
+
+vi.mock('@/config', () => ({ config: { HOTEL_PROVIDER: 'mock', SMTP_HOST: '', SITE_URL: 'https://cheapestgo.com' } }));
 vi.mock('@/lib/hotels/search', () => ({ runTgxSearch: vi.fn() }));
 vi.mock('@/lib/hotels/travelgatex', () => ({ quoteTgx: vi.fn(), bookTgx: vi.fn(), cancelTgx: vi.fn() }));
 vi.mock('@/lib/hotels/etgContent', () => ({ ensureEtgContent: vi.fn() }));
@@ -41,6 +43,7 @@ vi.mock('@/middleware/error.middleware', () => ({
     },
 }));
 
+import { hotelMarkupEnabled } from '@/lib/hotels/markupPolicy';
 import { stripe } from '@/lib/stripe';
 import { prisma } from '@/lib/prisma';
 import { runTgxSearch } from '@/lib/hotels/search';
@@ -100,6 +103,22 @@ describe('HotelsService with the mock provider — search and details', () => {
         expect(property.content).toMatchObject({ hotel_id: HOTEL, name: hotel!.title });
         expect(property.rooms.length).toBeGreaterThan(0);
         expect(property.ratesFailed).toBe(false);
+    });
+
+    it('shows the supplier total in search, room details and prebook when hotel markup is off', async () => {
+        vi.mocked(hotelMarkupEnabled).mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+        const result = await service.search({ ...STAY, destination: 'Manila', adults: 2 });
+        const listing = result.data.find((h: any) => h.id === HOTEL)!;
+        expect(listing.retail?.total).toBe(listing.stayTotal);
+        const property = await service.getProperty(HOTEL, { ...STAY, adults: 2, children: 0 });
+        const rate = property.rooms[0].rates[0];
+        expect(rate.retail.total).toBe(rate.stayTotal);
+        const quote = await preBook();
+        expect(quote.data.display).toMatchObject({ total: 240, chargedTotal: 240, serviceFee: 0 });
+        expect((service as any).repo.savePrebookQuote).toHaveBeenCalledWith(expect.objectContaining({ markupEnabled: false }));
+        const enabledQuote = await preBook();
+        expect(enabledQuote.data.prebookId).not.toBe(quote.data.prebookId);
+        expect(Number(enabledQuote.data.display?.chargedTotal)).toBeGreaterThan(240);
     });
 
     it('searches the mock, never the supplier', async () => {
@@ -191,6 +210,82 @@ describe('HotelsService with the mock provider — confirm', () => {
             data: expect.objectContaining({ booking_id: 'CG-M0CK01', provider: 'mock', status: 'confirmed' }),
         });
         expect(bookTgx).not.toHaveBeenCalled();
+    });
+
+    /**
+     * The price guard, which compares the supplier with itself.
+     *
+     * It used to compare the browser's total, in the Charge Currency, with the supplier's own
+     * figure. On 2026-12-03 that read a ₱20,014 room on a $313.19 card as a 53x price rise
+     * (CG-EK8YNF): the supplier had not moved, the units had. The reservation was confirmed
+     * with the supplier and parked at NEEDS_REVIEW unpaid, hours from the authorisation
+     * expiring. Declining to compare across currencies stopped that, and switched the guard
+     * off for every cross-currency booking — which is the whole of the Korean storefront.
+     *
+     * `quotedPrice` is deliberately absent from these: the browser's number is no longer part
+     * of the decision, and passing it would hide a regression that started reading it again.
+     */
+    const supplierQuoted = (gross: number, currency: string) =>
+        vi.mocked((service as any).repo.findPrebookQuote).mockResolvedValue({ gross, currency, expires_at: new Date(NOW + 9e5) });
+
+    const supplierBooked = (gross: number, currency: string) => {
+        const realBook = mock.book.bind(mock);
+        vi.spyOn(mock, 'book').mockImplementation(async (input: any) => ({
+            ...(await realBook(input)), price: { net: gross, gross, currency },
+        }));
+    };
+
+    it('captures when the supplier held its price, whatever the card is charged in', async () => {
+        authorised();                       // the card is authorised in USD
+        const q: any = await preBook();
+        supplierQuoted(20014, 'PHP');
+        supplierBooked(20014, 'PHP');
+
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
+
+        expect(out.success).toBe(true);
+        expect(stripe.paymentIntents.capture).toHaveBeenCalled();
+    });
+
+    /** The one the old guard could not see: a real move, priced in neither of our currencies. */
+    it('refuses a real price move even when the card is charged in another currency', async () => {
+        authorised();
+        const q: any = await preBook();
+        supplierQuoted(20014, 'PHP');
+        supplierBooked(25000, 'PHP');       // +25%, well past the 5% threshold
+
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
+
+        expect(out).toMatchObject({ errorCode: 'price_changed', oldPrice: 20014, newPrice: 25000 });
+        expect(stripe.paymentIntents.capture).not.toHaveBeenCalled();
+    });
+
+    it('still refuses a price move when everything is in one currency', async () => {
+        authorised();
+        const q: any = await preBook();
+        supplierQuoted(264, 'USD');
+        supplierBooked(500, 'USD');
+
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
+
+        expect(out).toMatchObject({ errorCode: 'price_changed', oldPrice: 264, newPrice: 500 });
+        expect(stripe.paymentIntents.capture).not.toHaveBeenCalled();
+    });
+
+    /**
+     * A supplier that answers in a currency it did not quote in leaves nothing to compare.
+     * Guessing would either wave through a real move or refuse a good booking; the hotel sweep
+     * already watches for the reservation this would otherwise park.
+     */
+    it('lets a booking through when the supplier changed units between quote and book', async () => {
+        authorised();
+        const q: any = await preBook();
+        supplierQuoted(264, 'USD');
+        supplierBooked(20014, 'PHP');
+
+        const out: any = await service.confirmBooking(confirmParams(q.data.prebookId));
+
+        expect(out.success).toBe(true);
     });
 
     it('passes both guests to the supplier with the ages it always used', async () => {

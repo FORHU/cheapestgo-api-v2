@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { bookingHistory, listAdminBookings } from '@/repositories/adminBookings.repository';
+import { bookingHistory, findDuffelOrderId, listAdminBookings, type BookingProduct } from '@/repositories/adminBookings.repository';
 import { bookingsForIntents } from '@/repositories/payments.repository';
 
 const state = vi.hoisted(() => ({ tx: null as Prisma.TransactionClient | null }));
@@ -29,6 +29,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         user_id: user.id,
                         booking_id: ref,
                         property_name: 'Test stay',
+                        provider_metadata: { markupAmount: 0 },
                         room_name: 'Room',
                         check_in: new Date(),
                         check_out: new Date(),
@@ -47,6 +48,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         provider: 'test',
                         prebook_ref: tag,
                         amount_minor: 4200,
+                        draft: { estimatedMarginPhp: 124.56 },
                         currency: 'USD',
                         payment_intent_id: pi,
                         supplier_reference: supplier,
@@ -75,9 +77,11 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                         id: stay.id,
                         reference: ref,
                         supplierReference: supplier,
+                        estimatedMarginPhp: 124.56,
+                        markupAmount: 0,
                     });
                 }
-                expect((await bookingHistory('bookings', stay.id)).map((e) => e.label)).toEqual(
+                expect((await bookingHistory('bookings', stay.id)).events.map((e) => e.label)).toEqual(
                     expect.arrayContaining(['CANCELLED', 'Contact details amended']),
                 );
                 // Imports can contain the provider's metadata double-encoded.
@@ -103,6 +107,20 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                     id: flight.id,
                     ticketingStatus: 'Ticket issued',
                 });
+                expect((await bookingHistory('flight_bookings', flight.id)).events.map((e) => e.label)).toContain('Ticket issued');
+                const legacyOrder = `ord_${tag}`;
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { duffel_order_id: legacyOrder } });
+                expect(await findDuffelOrderId(flight.id)).toBeNull();
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { provider: 'duffel', provider_order_id: null } });
+                expect(await findDuffelOrderId(flight.id)).toBe(legacyOrder);
+                expect((await listAdminBookings(1, legacyOrder)).bookings[0]).toMatchObject({
+                    canCheckDuffelOrder: true, supplierReference: legacyOrder,
+                });
+                const currentOrder = `ord_new_${tag}`;
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { provider_order_id: currentOrder } });
+                expect(await findDuffelOrderId(flight.id)).toBe(currentOrder);
+                await tx.flight_bookings.update({ where: { id: flight.id }, data: { provider_order_id: null, duffel_order_id: null } });
+                expect(await findDuffelOrderId(flight.id)).toBeNull(); // The flight still has an airline PNR.
                 const session = await tx.booking_sessions.create({
                     data: {
                         user_id: user.id,
@@ -160,10 +178,74 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff booking search
                     customerName: 'Golf guest',
                     totalAmount: 25,
                 });
+                // One customer now holds a stay, a flight, a failed flight checkout and a tee
+                // time, so filtering by product is answerable from this fixture alone. The id
+                // is searched rather than a reference because it is the only term every row
+                // shares — which is also what makes the two filters meet rather than replace
+                // each other: a product filter that dropped the search would answer with every
+                // flight in the database.
+                const mine = async (product: BookingProduct) =>
+                    (await listAdminBookings(1, user.id, 'All', product)).bookings.map(b => b.type);
+                expect((await mine('all')).sort()).toEqual(['flight', 'flight', 'golf', 'hotel']);
+                expect(await mine('hotel')).toEqual(['hotel']);
+                expect(await mine('flight')).toEqual(['flight', 'flight']);
+                expect(await mine('golf')).toEqual(['golf']);
+                expect((await listAdminBookings(1, `GOLF-${tag}`, 'All', 'flight')).total).toBe(0);
+
                 const links = await bookingsForIntents([pi, `pi_golf${tag}`, `pi_attempt${tag}`, `pi_absent${tag}`]);
                 expect(links.map((l) => l.id).sort()).toEqual([golf.id, stay.id].sort());
                 throw rollback;
             }),
         ).rejects.toBe(rollback);
+    });
+    it('reads a checkout with the production schema that lacks completed_at', async () => {
+        await db.$transaction(async tx => {
+            state.tx = tx;
+            await tx.$executeRaw`CREATE TEMP TABLE booking_sessions (LIKE public.booking_sessions INCLUDING DEFAULTS) ON COMMIT DROP`;
+            await tx.$executeRaw`ALTER TABLE pg_temp.booking_sessions DROP COLUMN completed_at`;
+            const id = randomUUID();
+            await tx.$executeRaw`INSERT INTO pg_temp.booking_sessions (id,user_id,provider,expires_at,status)
+                VALUES (${id}::uuid,${randomUUID()}::uuid,'duffel',now(),'failed')`;
+            const labels = (await bookingHistory('booking_sessions', id)).events.map(e => e.label);
+            expect(labels).toContain('Checkout started');
+            expect(labels).not.toContain('Checkout completed');
+        });
+    });
+
+    it('keeps undated tickets separate and only joins evidence belonging to this flight', async () => {
+        const rollback = new Error('discard flight fixtures');
+        await expect(db.$transaction(async tx => {
+            state.tx = tx;
+            const tag = randomUUID();
+            const user = await tx.users.create({ data: { email: `${tag}@example.test` } });
+            const intent = `pi_${tag}`;
+            const flight = await tx.flight_bookings.create({ data: {
+                user_id: user.id, pnr: 'HIST01', provider: 'test', total_price: 125,
+                payment_intent_id: intent, ticket_numbers: ['test-document'], status: 'refunded',
+            } });
+            const sessionData = { provider: 'test', user_id: user.id, payment_intent_id: intent, expires_at: new Date() };
+            const checkout = await tx.booking_sessions.create({ data: { ...sessionData, completed_at: new Date() } });
+            await tx.flight_booking_events.create({ data: { session_id: checkout.id, actor: 'system', to_status: 'CONFIRMED' } });
+            await tx.booking_financial_events.create({ data: { booking_id: flight.id, provider: 'test', event_type: 'payment', currency: 'USD', amount: 125 } });
+            await tx.email_logs.createMany({ data: [flight.id, randomUUID()].map(booking_id => ({
+                booking_id, recipient: 'private@example.test', subject: 'Private subject', email_type: 'ticketed', status: 'sent', sent_at: new Date(),
+            })) });
+            const history = await bookingHistory('flight_bookings', flight.id);
+            const labels = history.events.map(e => e.label);
+            expect(labels).toEqual(expect.arrayContaining(['Flight booking created', 'Payment recorded', 'Email sent', 'CONFIRMED', 'Checkout started', 'Checkout completed']));
+            expect(labels.filter(l => l === 'Email sent')).toHaveLength(1);
+            expect(labels).not.toContain('Ticket issued');
+            expect(history.undated.map(e => e.label)).toEqual(['Ticket issued']);
+            expect(JSON.stringify(history)).not.toMatch(/private@example|Private subject|test-document/);
+            expect(history.events.map(e => +new Date(e.at))).toEqual(history.events.map(e => +new Date(e.at)).sort((a, b) => a - b));
+
+            await tx.booking_sessions.create({ data: sessionData });
+            expect((await bookingHistory('flight_bookings', flight.id)).events.map(e => e.label)).not.toContain('Checkout started');
+            await tx.flight_bookings.update({ where: { id: flight.id }, data: { session_id: checkout.id, ticket_numbers: [], status: 'awaiting_ticket' } });
+            const direct = await bookingHistory('flight_bookings', flight.id);
+            expect(direct.events.map(e => e.label)).toContain('CONFIRMED');
+            expect(direct.undated).toEqual([]);
+            throw rollback;
+        })).rejects.toBe(rollback);
     });
 });

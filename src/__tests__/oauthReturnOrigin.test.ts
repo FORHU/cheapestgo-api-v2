@@ -122,3 +122,52 @@ describe('resolveReturnOrigin, when the API and the site are different origins',
         expect(resolve('https://dev.cheapestgo.com')).toBe('https://dev.cheapestgo.com');
     });
 });
+
+/**
+ * Where *inside* an allowlisted origin a sign-in lands.
+ *
+ * The origin above is the security boundary; this is the rest of the Location header. It
+ * exists because the Google flow could previously only ever end at the site root, which is
+ * what broke partner sign-in: `/oauth/authorize` sends someone to /login with a `returnTo`,
+ * the password form honours it, and the Google button dropped them on the home page with the
+ * partner still waiting.
+ *
+ * The allowlisted origin in front of this buys less than it appears to. `https://ours.com`
+ * concatenated with `//evil.example` is a string a browser reads as a protocol-relative URL
+ * aimed at evil.example. So the refusals are the point of the function; the acceptance is
+ * incidental.
+ */
+describe('safeReturnPath', () => {
+    it('keeps the path and query an authorize URL needs', async () => {
+        const { safeReturnPath } = await import('@/lib/auth/returnOrigin');
+        const path = '/api/v2/oauth/authorize?client_id=shopro&state=abc&code_challenge=xyz';
+        expect(safeReturnPath(path)).toBe(path);
+    });
+
+    it.each([
+        ['a protocol-relative path',     '//evil.example/steal'],
+        ['the backslash form a browser folds into a slash', '/\\evil.example/steal'],
+        ['an absolute URL',              'https://evil.example/steal'],
+        ['a javascript URL',             'javascript:alert(1)'],
+        ['anything not rooted at /',     'trips'],
+        ['a relative traversal',         '../admin'],
+        ['a CRLF, which is response splitting', '/trips\r\nSet-Cookie: a=b'],
+        ['a bare newline',               '/trips\nLocation: https://evil.example'],
+        ['a NUL',                        '/trips\u0000'],
+    ])('refuses %s', async (_label, candidate) => {
+        const { safeReturnPath } = await import('@/lib/auth/returnOrigin');
+        expect(safeReturnPath(candidate)).toBe('');
+    });
+
+    it('refuses something too long to be a real destination', async () => {
+        const { safeReturnPath } = await import('@/lib/auth/returnOrigin');
+        expect(safeReturnPath('/' + 'a'.repeat(3000))).toBe('');
+    });
+
+    it('returns the root for nothing at all, which is where this went before', async () => {
+        const { safeReturnPath } = await import('@/lib/auth/returnOrigin');
+        expect(safeReturnPath(null)).toBe('');
+        expect(safeReturnPath(undefined)).toBe('');
+        expect(safeReturnPath('')).toBe('');
+    });
+});

@@ -15,7 +15,38 @@ datasource db {
   extensions = [pg_trgm]
 }
 
+model persona_routing_override {
+  persona          String   @id
+  routing_mode     String
+  pinned_model     String?
+  tool_overrides   Json     @default("{}")
+  updated_by       String   @db.Uuid
+  updated_by_email String
+  updated_at       DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model llm_usage {
+  turn_id           String   @id
+  created_at        DateTime @default(now()) @db.Timestamptz(6)
+  brand             String?
+  persona           String
+  provider          String
+  model_used        String
+  routing_mode      String
+  decision_source   String
+  conversation_id   String
+  booking_id        String?
+  input_tokens      Int
+  output_tokens     Int
+  cached_input_tokens Int    @default(0)
+  estimated_cost_usd Decimal? @db.Decimal(18, 8)
+  success           Boolean
+  @@index([created_at(sort: Desc), turn_id], map: "llm_usage_recent")
+  @@index([brand, created_at(sort: Desc)], map: "llm_usage_brand_recent")
+}
+
 model admin_audit_log {
+  subject_brand   staff_audit_brand?
   id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   action          String
   admin_id        String?  @db.Uuid
@@ -39,6 +70,13 @@ model admin_settings {
   key        String    @id
   value      Json      @default("\"\"")
   updated_at DateTime? @default(now()) @db.Timestamptz(6)
+}
+
+/// Read-only SQL view used to scope existing audit entries without rewriting them.
+model staff_audit_brand {
+  id    String @id @db.Uuid
+  brand String
+  audit admin_audit_log @relation(fields: [id], references: [id])
 }
 
 model api_keys {
@@ -135,6 +173,8 @@ model booking_policy_snapshots {
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
 model booking_sessions {
+  locale                    String?
+  source_brand String?
   id                        String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   user_id                   String                  @db.Uuid
   provider                  String
@@ -167,6 +207,10 @@ model booking_sessions {
   original_price            Decimal?                @db.Decimal
   charged_price             Decimal?                @db.Decimal
   markup_pct                Decimal?                @db.Decimal
+  markup_rule_id            String?                 @db.Uuid
+  markup_rate               Decimal?                @db.Decimal(6, 4)
+  markup_flat_usd           Decimal?                @db.Decimal(6, 2)
+  markup_cap                Decimal?                @db.Decimal(6, 4)
   currency                  String?
   bag_service_ids           String[]
   bag_total                 Decimal?                @default(0) @db.Decimal
@@ -208,6 +252,7 @@ model bookings {
   voucher_code                                                                   String?
   discount_amount                                                                Decimal?                  @default(0) @db.Decimal(10, 2)
   policy_type                                                                    String?                   @default("non_refundable")
+  locale                                                                         String?
   policy_snapshot_id                                                             String?                   @db.Uuid
   bundled_with_flight_id                                                         String?
   payment_intent_id                                                              String?
@@ -332,6 +377,7 @@ model flight_bookings {
   policy_snapshot_at        DateTime?                  @default(now()) @db.Timestamptz(6)
   supplier_cancellation_id  String?
   payment_currency          String?
+  locale                    String?
   supplier_currency         String?
   fx_rate_snapshot          Decimal?                   @db.Decimal
   supplier_cost             Decimal?                   @db.Decimal(12, 2)
@@ -354,6 +400,7 @@ model flight_bookings {
   booking_sessions          booking_sessions?          @relation(fields: [session_id], references: [id], onUpdate: NoAction)
   flight_segments           flight_segments[]
   passengers                passengers[]
+  flight_schedule_changes   flight_schedule_changes[]
 
   @@index([pnr], map: "idx_flight_bookings_pnr")
   @@index([status], map: "idx_flight_bookings_status")
@@ -437,6 +484,44 @@ model flight_searches {
   @@index([departure_date], map: "idx_flight_searches_date")
   @@index([origin, destination], map: "idx_flight_searches_route")
   @@index([user_id], map: "idx_flight_searches_user_id")
+}
+
+/// Airline-initiated changes Duffel reported on an order. See db/migrations/20261222000001_flight_schedule_changes.sql.
+model flight_schedule_changes {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  duffel_change_id  String           @unique
+  duffel_order_id   String
+  flight_booking_id String?          @db.Uuid
+  brand             String?
+  available_actions String[]         @default([])
+  action_taken      String?
+  action_taken_at   DateTime?        @db.Timestamptz(6)
+  added             Json             @default("[]")
+  removed           Json             @default("[]")
+  detected_at       DateTime         @db.Timestamptz(6)
+  resolved_at       DateTime?        @db.Timestamptz(6)
+  resolved_by       String?
+  resolution_note   String?
+  created_at        DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime         @default(now()) @db.Timestamptz(6)
+  flight_bookings   flight_bookings? @relation(fields: [flight_booking_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([resolved_at, detected_at(sort: Desc)], map: "flight_schedule_changes_open_idx")
+  @@index([flight_booking_id], map: "flight_schedule_changes_booking_idx")
+  @@index([duffel_order_id], map: "flight_schedule_changes_order_idx")
+}
+
+/// Notes staff leave on any booking. Never shown to the traveller.
+model staff_booking_notes {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  booking_source String
+  booking_id     String   @db.Uuid
+  note           String
+  author_id      String?  @db.Uuid
+  author_email   String?
+  created_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([booking_source, booking_id, created_at], map: "staff_booking_notes_booking_idx")
 }
 
 model flight_segments {
@@ -1100,7 +1185,38 @@ model weekend_flight_deals {
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+/// Staff-managed markup rules. See db/migrations/20261222000003_markup_rules.sql.
+model markup_rules {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  product     String
+  brand       String?
+  origin      String?
+  destination String?
+  rate        Decimal   @db.Decimal(6, 4)
+  flat_usd    Decimal   @db.Decimal(6, 2)
+  cap         Decimal   @db.Decimal(6, 4)
+  starts_at   DateTime? @db.Timestamptz(6)
+  ends_at     DateTime? @db.Timestamptz(6)
+  enabled     Boolean   @default(true)
+  note        String?
+  created_by  String?
+  created_at  DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([product, enabled], map: "markup_rules_product_idx")
+}
+
+model hotel_markup_settings {
+  brand   String  @id
+  enabled Boolean
+}
+
 model hotel_prebook_quotes {
+  markup_enabled Boolean @default(true)
+  markup_rule_id  String?  @db.Uuid
+  markup_rate     Decimal? @db.Decimal(6, 4)
+  markup_flat_usd Decimal? @db.Decimal(6, 2)
+  markup_cap      Decimal? @db.Decimal(6, 4)
   prebook_id String    @id
   net        Decimal   @default(0) @db.Decimal(12, 4)
   gross      Decimal   @default(0) @db.Decimal(12, 4)
@@ -1208,7 +1324,23 @@ model support_conversation_bookings {
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model support_case_notifications {
+  conversation_id String @db.Uuid
+  kind            String
+  message_id      String? @db.Uuid
+  due_at          DateTime @db.Timestamptz(6)
+  delivery_id     String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversation    support_conversations @relation(fields: [conversation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  message         support_messages? @relation(fields: [message_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  @@id([conversation_id, kind])
+  @@index([due_at], map: "support_case_notifications_due")
+}
+
 model support_conversations {
+  case_notifications support_case_notifications[]
+  waiting_on String @default("team")
+  next_update_at DateTime? @db.Timestamptz(6)
+  discord_guest_turn Boolean @default(false)
   escalations support_escalations[]
   id                                                   String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   user_id                                              String?                         @db.Uuid
@@ -1260,9 +1392,11 @@ model support_message_attachments {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model support_messages {
+  case_notifications support_case_notifications[]
   id                          String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   conversation_id             String                        @db.Uuid
   sender_type                 String
+  source_brand                String?
   sender_admin_id             String?                       @db.Uuid
   body                        String
   created_at                  DateTime                      @default(now()) @db.Timestamptz(6)
@@ -1385,6 +1519,7 @@ model hotel_booking_payments {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model hotel_bookings {
+  source_brand String?
   id                     String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   booking_reference      String                   @unique(map: "hotel_bookings_reference_uniq")
   user_id                String                   @db.Uuid
@@ -1401,6 +1536,7 @@ model hotel_bookings {
   amount_minor           BigInt
   draft                  Json                     @default("{}")
   supplier_reference     String?
+  property_snapshot      Json?
   failure_code           String?
   failure_message        String?
   created_at             DateTime                 @default(now()) @db.Timestamptz(6)
@@ -1450,6 +1586,7 @@ enum voucher_discount_type {
 }
 
 model golf_bookings {
+  source_brand String?
   id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   reference           String                @unique
   user_id             String                @db.Uuid
@@ -1509,4 +1646,49 @@ model golf_course_extras {
   golf_courses golf_courses @relation(fields: [course_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@id([course_id, code])
+}
+
+/// Durable incident record fed by Alertmanager webhooks (#215). The email alert does not
+/// depend on this table; this is the record, not the delivery.
+model monitoring_incidents {
+  source_brand      String?
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fingerprint      String    @unique
+  alertname        String
+  service          String
+  environment      String?
+  severity         String
+  status           String    @default("firing")
+  summary          String?
+  description      String?
+  first_seen       DateTime  @default(now()) @db.Timestamptz(6)
+  last_seen        DateTime  @default(now()) @db.Timestamptz(6)
+  occurrences      Int       @default(1)
+  acknowledged_by  String?
+  acknowledged_at  DateTime? @db.Timestamptz(6)
+  resolution_notes String?
+  resolved_at      DateTime? @db.Timestamptz(6)
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime  @default(now()) @db.Timestamptz(6)
+
+  monitoring_incident_transitions monitoring_incident_transitions[]
+
+  @@index([status, last_seen(sort: Desc)], map: "monitoring_incidents_open_idx")
+  @@index([service, last_seen(sort: Desc)], map: "monitoring_incidents_service_idx")
+}
+
+model monitoring_incident_transitions {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  incident_id String   @db.Uuid
+  at          DateTime @default(now()) @db.Timestamptz(6)
+  from_status String?
+  to_status   String
+  /// 'alertmanager' for an automatic transition, otherwise the staff email. Not a relation:
+  /// the history has to outlive the account that made it.
+  actor       String
+  note        String?
+
+  monitoring_incidents monitoring_incidents @relation(fields: [incident_id], references: [id], onDelete: Cascade)
+
+  @@index([incident_id, at(sort: Desc)], map: "monitoring_incident_transitions_incident_idx")
 }

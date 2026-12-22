@@ -14,6 +14,9 @@
  * free of Prisma so the reader is injected and the rule can be tested without a database.
  */
 
+import { databaseUnavailable } from '@/lib/databaseUnavailable';
+import { AppError } from '@/middleware/error.middleware';
+
 export interface AwaitedBooking {
     id: string;
     pnr: string | null;
@@ -34,7 +37,7 @@ const defaultSleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 /**
  * Poll for this session's booking until a row appears or the attempts run out.
  *
- * Returns null when nothing was written — only then is the failure real.
+ * A final connection failure leaves the booking outcome unknown and safe to retry.
  *
  * @param read  Looks the row up; returning null means "not yet". A throw is treated as
  *              "not yet" too, since a transient database error is not evidence of anything.
@@ -55,6 +58,9 @@ export async function awaitBookingRow(
             // recorded deliberately — return it either way and let the caller read `status`.
             if (row?.id) return row;
         } catch (err: any) {
+            if (i === attempts - 1 && databaseUnavailable(err)) {
+                throw new AppError(503, 'Booking status is temporarily unavailable. Check your trips shortly and do not pay again.', 'DATABASE_UNAVAILABLE');
+            }
             console.warn(`[await-booking-row] lookup failed (attempt ${i + 1}):`, err?.message ?? err);
         }
 

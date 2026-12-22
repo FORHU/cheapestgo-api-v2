@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * ETG room-group content — the source of room-level photos.
  *
@@ -78,14 +79,14 @@ export async function fetchEtgHotelInfo(hid: string): Promise<any | null> {
     const token = etgToken();
     if (!token) return null;
 
-    const res = await fetch(`${ETG_BASE}/hotel/info/`, {
+    const res = await supplierFetch('etg', 'lookup', `${ETG_BASE}/hotel/info/`, {
         method:  'POST',
         headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
         body:    JSON.stringify({ id: hid, language: 'en' }),
         signal:  AbortSignal.timeout(12_000),
     });
     if (!res.ok) throw new Error(`ETG HTTP ${res.status}`);
-    const json = await res.json() as any;
+    const json = await supplierJson(res) as any;
     return json?.data ?? null;
 }
 
@@ -106,7 +107,7 @@ export async function findEtgHidByName(hotelName: string): Promise<string | null
     const token = etgToken();
     if (!token || !hotelName) return null;
 
-    const res = await fetch(`${ETG_BASE}/search/multicomplete/`, {
+    const res = await supplierFetch('etg', 'lookup', `${ETG_BASE}/search/multicomplete/`, {
         method:  'POST',
         headers: { 'Authorization': `Basic ${token}`, 'Content-Type': 'application/json' },
         body:    JSON.stringify({ query: hotelName, language: 'en' }),
@@ -114,7 +115,7 @@ export async function findEtgHidByName(hotelName: string): Promise<string | null
     });
     if (!res.ok) return null;
 
-    const json = await res.json() as any;
+    const json = await supplierJson(res) as any;
     const hotels: any[] = json?.data?.hotels ?? [];
     const normalise = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     const wanted = normalise(hotelName);

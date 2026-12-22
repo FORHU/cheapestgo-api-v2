@@ -19,7 +19,11 @@ vi.mock('@/middleware/error.middleware', () => ({
     },
 }));
 
+const markup = vi.hoisted(() => ({ rules: [] as any[] }));
+vi.mock('@/lib/prisma', () => ({ prisma: { markup_rules: { findMany: vi.fn(async () => markup.rules) } } }));
+
 import { priceFlightCharge } from '@/lib/flights/flightCharge';
+import { forgetMarkupRules } from '@/lib/markupRules';
 import { applyMarkup, toStripeAmount, FLIGHT_MARKUP_SPEC } from '@/lib/pricing';
 
 const offer = (total: string, currency = 'USD', services: Array<{ id: string; total_amount: string }> = []) =>
@@ -90,5 +94,35 @@ describe('priceFlightCharge', () => {
             const charge = await priceFlightCharge(offer(amount, currency));
             expect(Math.round((charge.fare + charge.serviceFee) * 100)).toBe(Math.round(charge.total * 100));
         }
+    });
+});
+
+
+describe('a staff markup rule', () => {
+    beforeEach(() => { forgetMarkupRules(); markup.rules = []; rates.getLiveRates.mockResolvedValue(liveRates()); });
+
+    const routed = (total: string) => ({ ...offer(total), slices: [{
+        origin: { iata_code: 'MNL', iata_country_code: 'PH' }, destination: { iata_code: 'NRT', iata_country_code: 'JP' } }] });
+    const rule = (over: Record<string, unknown> = {}) => ({ id: 'rule-1', product: 'flight', brand: null, origin: 'PH',
+        destination: 'NRT', rate: '0.03', flat_usd: '1.00', cap: '0.12', starts_at: null, ends_at: null, enabled: true,
+        updated_at: new Date('2026-12-01'), ...over });
+
+    it('changes nothing while no rule is enabled', async () => {
+        const charge = await priceFlightCharge(routed('300.00'));
+        expect(charge.ruleId).toBeNull();
+        expect(charge.total).toBe(applyMarkup(300, FLIGHT_MARKUP_SPEC, FLIGHT_MARKUP_SPEC.flat).chargedPrice);
+    });
+
+    it('prices a matching route with the rule and says which rule it was', async () => {
+        markup.rules = [rule()];
+        const charge = await priceFlightCharge(routed('300.00'));
+        expect(charge.ruleId).toBe('rule-1');
+        expect(charge.spec).toEqual({ rate: 0.03, flat: 1, cap: 0.12 });
+        expect(charge.total).toBe(applyMarkup(300, { rate: 0.03, flat: 1, cap: 0.12 }, 1).chargedPrice);
+    });
+
+    it('ignores a rule for another route', async () => {
+        markup.rules = [rule({ destination: 'ICN' })];
+        expect((await priceFlightCharge(routed('300.00'))).ruleId).toBeNull();
     });
 });

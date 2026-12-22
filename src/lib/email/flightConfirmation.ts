@@ -22,11 +22,15 @@ import { buildFlightConfirmationHtml } from '@/lib/email/templates';
 /** Statuses that mean the ticket itself exists, as opposed to just the airline booking. */
 const TICKETED_STATUSES = new Set(['ticketed', 'confirmed']);
 
-export async function sendFlightConfirmationEmail(bookingId: string): Promise<SendEmailResult> {
+/**
+ * `resend` is a member of staff sending the same email again on the traveller's request: it
+ * skips the duplicate suppression that protects the automatic senders, and nothing else.
+ */
+export async function sendFlightConfirmationEmail(bookingId: string, options: { resend?: boolean } = {}): Promise<SendEmailResult> {
     const booking = await prisma.flight_bookings.findUnique({
         where:   { id: bookingId },
         include: {
-            flight_segments: { orderBy: { departure: 'asc' } },
+            flight_segments: { orderBy: [{ itinerary_index: 'asc' }, { segment_index: 'asc' }, { departure: 'asc' }] },
             passengers:      true,
         },
     }).catch(() => null);
@@ -60,8 +64,10 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
         to:        email,
         subject:   awaitingTicket ? `Flight booked — ${booking.pnr}` : `Flight ticketed — ${booking.pnr}`,
         emailType: awaitingTicket ? 'awaiting_ticket' : 'ticketed',
+        allowDuplicate: options.resend === true,
         receipt: { bookingId, type: 'flight' },
         html: buildFlightConfirmationHtml({
+            brand:         booking.source_brand,
             bookingId,
             pnr:           booking.pnr,
             passengerName: `${lead?.first_name ?? ''} ${lead?.last_name ?? ''}`.trim(),
@@ -72,6 +78,7 @@ export async function sendFlightConfirmationEmail(bookingId: string): Promise<Se
                 origin:       s.origin ?? '',
                 destination:  s.destination ?? '',
                 departure:    s.departure,
+                arrival:      s.arrival,
             })),
             // The charged figure, not zero and not the pre-markup supplier price: this is the
             // number the traveller will compare against their card statement.

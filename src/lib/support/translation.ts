@@ -34,6 +34,8 @@
  * in behind `translate()` without touching the stored shape.
  */
 
+import { englishQuickQuestion } from './quickQuestions';
+
 /** A language this storefront serves, as stored on a conversation. */
 export type SupportLang = 'en' | 'ko' | 'ja' | 'zh';
 
@@ -80,13 +82,13 @@ export function detectLang(text: string): SupportLang {
     return 'en';
 }
 
-function baseUrl(): string | null {
-    const raw = process.env.TRANSLATION_BASE_URL ?? process.env.CHAT_WONDER_API_URL;
-    return raw ? raw.trim().replace(/\/$/, '') : null;
+export function sourceScriptOnly(text: string): boolean {
+    return detectLang(text) !== AGENT_LANG && !/[a-z]/i.test(text);
 }
 
-export function translationConfigured(): boolean {
-    return baseUrl() !== null;
+function baseUrl(): string | null {
+    const raw = process.env.TRANSLATION_BASE_URL?.trim() || process.env.CHAT_WONDER_API_URL?.trim();
+    return raw ? raw.replace(/\/$/, '') : null;
 }
 
 /**
@@ -321,7 +323,8 @@ export function guardTranslation(
 
     // Translating into English: the reply should not still be in the source script. An
     // echo of the input, or a half-translation, is not a translation.
-    if (target === 'en' && (SCRIPT.ko.test(out) || /[぀-ヿ]/.test(out))) return null;
+    if (target === 'en' && (SCRIPT.ko.test(out) || /[぀-ヿ]/.test(out)
+        || sourceScriptOnly(out))) return null;
 
     // Translating out of English: the reply must actually be in the target script.
     if (target !== 'en' && !SCRIPT[target].test(out)) return null;
@@ -479,6 +482,10 @@ export function chunkForTranslation(text: string, max = CHUNK_CHARS): Translatio
  * everything the customer said.
  */
 export async function translate(text: string, target: SupportLang): Promise<string | null> {
+    if (target === 'en') {
+        const label = englishQuickQuestion(text);
+        if (label) return label;
+    }
     const base = baseUrl();
     if (!base || !text.trim()) return null;
 
@@ -579,7 +586,7 @@ export function planTranslation(
     body: string,
     customerLang: SupportLang,
 ): SupportLang | null {
-    if (senderType !== 'guest' && senderType !== 'agent') return null;
+    if (senderType !== 'guest' && senderType !== 'customer' && senderType !== 'agent') return null;
 
     const written = detectLang(body);
 
@@ -588,7 +595,7 @@ export function planTranslation(
     if (written !== AGENT_LANG) return AGENT_LANG;
 
     // An English customer message needs nothing.
-    if (senderType === 'guest') return null;
+    if (senderType !== 'agent') return null;
 
     // An English Agent reply goes to the customer's language, if that is not English.
     return customerLang === AGENT_LANG ? null : customerLang;

@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Duffel API client.
  *
@@ -8,7 +9,7 @@
 
 import { config } from '@/config';
 import { FlightResult, FlightSearchParams } from '@/types/flights';
-import { PROVIDER_ATTEMPT_TIMEOUT_MS, PROVIDER_RETRY_BACKOFF_MS } from '@/lib/flights/searchBudget';
+import { BACKGROUND_SEARCH_GAP_MS, PROVIDER_ATTEMPT_TIMEOUT_MS, PROVIDER_RETRY_BACKOFF_MS } from '@/lib/flights/searchBudget';
 import { sameItineraryOffers } from '@/lib/flights/offerItineraryMatch';
 
 import { isOfferGoneError } from '@/lib/flights/duffelErrors';
@@ -20,6 +21,46 @@ const DUFFEL_VERSION = 'v2';
 // derived from it rather than guessed alongside it. One retry, not two: a second only starts
 // after 26 seconds have already gone, and nothing it returns arrives while anyone is watching.
 const MAX_RETRIES = PROVIDER_RETRY_BACKOFF_MS.length;
+let searchLimitedUntil = 0;
+
+/**
+ * When the next background search may go out. See BACKGROUND_SEARCH_GAP_MS.
+ *
+ * Written before the wait rather than after it, so concurrent background callers queue behind
+ * one another instead of all reading the same free slot and firing together — which is the
+ * burst this exists to prevent, and what a naive `lastSearchAt` check would allow.
+ */
+let backgroundGateUntil = 0;
+
+/** Interactive by default: a caller that says nothing is a traveller waiting on a page. */
+export type SearchIntent = 'interactive' | 'background';
+
+async function waitForBackgroundSlot() {
+    const now  = Date.now();
+    const wait = Math.max(0, backgroundGateUntil - now);
+    backgroundGateUntil = Math.max(now, backgroundGateUntil) + BACKGROUND_SEARCH_GAP_MS;
+    if (wait > 0) await sleep(wait);
+}
+
+function searchRetryTime(headers: Headers, now: number) {
+    const retry = headers.get('retry-after')?.trim();
+    if (retry) {
+        const until = /^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry);
+        if (Number.isSafeInteger(until) && until >= now) return until;
+    }
+    const reset = headers.get('ratelimit-reset')?.trim();
+    if (reset) {
+        // Providers use both relative seconds and absolute reset timestamps.
+        let until: number;
+        if (/^\d{1,9}$/.test(reset)) until = now + Number(reset) * 1000;
+        else if (/^\d{10}$/.test(reset)) until = Number(reset) * 1000;
+        else if (/^\d{13}$/.test(reset)) until = Number(reset);
+        else until = Date.parse(reset);
+        if (Number.isSafeInteger(until) && until > now) return until;
+    }
+    // Give a missing or unusable hint one second of breathing room between search bursts.
+    return now + 1000;
+}
 
 // ─── Header factory ───────────────────────────────────────────────────────────
 
@@ -57,7 +98,7 @@ export class DuffelSearchError extends Error {
     }
 }
 
-export async function searchDuffel(params: FlightSearchParams): Promise<FlightResult[]> {
+export async function searchDuffel(params: FlightSearchParams, intent: SearchIntent = 'interactive'): Promise<FlightResult[]> {
     const token = config.DUFFEL_ACCESS_TOKEN;
     if (!token) {
         console.warn('[Duffel] DUFFEL_ACCESS_TOKEN missing — skipping');
@@ -104,9 +145,24 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
     let lastStatus = 0;
     let lastErrMsg = '';
 
+    // The cooldown is a background concern, not a traveller's.
+    //
+    // It exists so a scheduled job stops hammering a limit it has already hit. Applying it to
+    // someone waiting on a results page only converts a request that might have succeeded into
+    // one that certainly did not: the limit is a window that refills continuously, and the cost
+    // of being wrong is a 429 they would have received anyway, a few hundred milliseconds later.
+    // On 2026-12-18 four real searches were refused here in the sixty seconds after a cron job
+    // tripped it, and the next one to actually reach Duffel came back with 94 offers.
+    if (intent === 'background') {
+        if (Date.now() < searchLimitedUntil) {
+            throw new DuffelSearchError('Duffel searches are temporarily rate limited', 429);
+        }
+        await waitForBackgroundSlot();
+    }
+
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
-            const res = await fetch(`${DUFFEL_BASE}/air/offer_requests`, {
+            const res = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests`, {
                 method: 'POST',
                 headers: duffelHeaders(),
                 body: JSON.stringify(body),
@@ -115,7 +171,8 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
             lastStatus = res.status;
 
             if (!res.ok) {
-                const errData: any = await (res.json() as Promise<any>).catch(() => ({}));
+                if (res.status === 429) searchLimitedUntil = Math.max(searchLimitedUntil, searchRetryTime(res.headers, Date.now()));
+                const errData: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
                 const errMsg = `Duffel ${res.status}: ${JSON.stringify(errData)}`;
 
                 lastErrMsg = errMsg;
@@ -135,7 +192,7 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
                 break;
             }
 
-            const json: any = await res.json();
+            const json: any = await supplierJson(res);
             const offers: any[] = json.data?.offers ?? [];
             const durationMs = Date.now() - startMs;
             console.log(`[Duffel] ${offers.length} offers in ${durationMs}ms`);
@@ -165,20 +222,21 @@ export async function searchDuffel(params: FlightSearchParams): Promise<FlightRe
 
 // ─── Balance check ────────────────────────────────────────────────────────────
 
-interface BalanceEntry { currency: string; available: number; }
+export interface BalanceEntry { currency: string; available: number; }
 let _balanceCache: { balances: BalanceEntry[]; fetchedAt: number } | null = null;
 const BALANCE_CACHE_TTL_MS = 5 * 60 * 1000;
 
-export async function getDuffelBalances(token: string, forceRefresh = false): Promise<BalanceEntry[]> {
+export async function getDuffelBalances(token: string, forceRefresh = false, signal?: AbortSignal): Promise<BalanceEntry[]> {
     const now = Date.now();
     if (!forceRefresh && _balanceCache && now - _balanceCache.fetchedAt < BALANCE_CACHE_TTL_MS) {
         return _balanceCache.balances;
     }
-    const res = await fetch(`${DUFFEL_BASE}/air/payments/balances`, {
+    const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_BASE}/air/payments/balances`, {
+        signal,
         headers: { 'Authorization': `Bearer ${token}`, 'Duffel-Version': DUFFEL_VERSION },
     });
     if (!res.ok) throw new Error(`Duffel balance fetch failed: ${res.status}`);
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     const balances: BalanceEntry[] = (json.data ?? []).map((b: any) => ({
         currency: b.currency as string,
         available: parseFloat(b.available),
@@ -194,33 +252,33 @@ export function getAvailableBalance(balances: BalanceEntry[], currency: string):
 // ─── Available services (bags) ────────────────────────────────────────────────
 
 export async function getDuffelAvailableServices(offerId: string): Promise<any[]> {
-    const res = await fetch(
+    const res = await supplierFetch('duffel', 'lookup',
         `${DUFFEL_BASE}/air/offers/${encodeURIComponent(offerId)}/available_services`,
         { headers: duffelHeaders() },
     );
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw Object.assign(new Error(err?.errors?.[0]?.message ?? `Duffel services ${res.status}`), { status: res.status });
     }
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data ?? [];
 }
 
 // ─── Seat maps ────────────────────────────────────────────────────────────────
 
 export async function getDuffelSeatMaps(offerId: string): Promise<any[]> {
-    const res = await fetch(
+    const res = await supplierFetch('duffel', 'lookup',
         `${DUFFEL_BASE}/air/seat_maps?offer_id=${encodeURIComponent(offerId)}`,
         { headers: duffelHeaders() },
     );
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw Object.assign(
             new Error(err?.errors?.[0]?.message ?? `Duffel seat map ${res.status}`),
             { status: res.status },
         );
     }
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data ?? [];
 }
 
@@ -242,7 +300,7 @@ export async function getDuffelSeatMaps(offerId: string): Promise<any[]> {
 export async function getDuffelOffer(offerId: string, options: { withServices?: boolean } = {}): Promise<any | null> {
     // Seats and bags are priced from `available_services`, which Duffel leaves out unless asked.
     const query = options.withServices ? '?return_available_services=true' : '';
-    const res = await fetch(`${DUFFEL_BASE}/air/offers/${encodeURIComponent(offerId)}${query}`, {
+    const res = await supplierFetch('duffel', 'quote', `${DUFFEL_BASE}/air/offers/${encodeURIComponent(offerId)}${query}`, {
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12000),
     });
@@ -250,10 +308,10 @@ export async function getDuffelOffer(offerId: string, options: { withServices?: 
     // re-search — it is not this function's call to make.
     if (res.status === 404 || res.status === 410) return null;
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw new Error(err?.errors?.[0]?.message ?? `offer fetch failed ${res.status}`);
     }
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data ?? null;
 }
 
@@ -272,7 +330,7 @@ export async function refreshDuffelOffer(rawOffer: any): Promise<any[]> {
 
     const cabinClass: string = rawOffer.slices[0]?.segments[0]?.passengers?.[0]?.cabin_class ?? 'economy';
 
-    const res = await fetch(`${DUFFEL_BASE}/air/offer_requests`, {
+    const res = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests`, {
         method: 'POST',
         headers: duffelHeaders(),
         body: JSON.stringify({ data: { slices, passengers, cabin_class: cabinClass, return_offers: true } }),
@@ -280,11 +338,11 @@ export async function refreshDuffelOffer(rawOffer: any): Promise<any[]> {
     });
 
     if (!res.ok) {
-        const err: any = await (res.json() as Promise<any>).catch(() => ({}));
+        const err: any = await (supplierJson(res) as Promise<any>).catch(() => ({}));
         throw new Error(err?.errors?.[0]?.message ?? `offer_request failed ${res.status}`);
     }
 
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     return json.data?.offers ?? [];
 }
 
@@ -405,13 +463,13 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
         let res: Response;
         let data: any;
         try {
-            res = await fetch(`${DUFFEL_BASE}/air/orders`, {
+            res = await supplierFetch('duffel', 'book', `${DUFFEL_BASE}/air/orders`, {
                 method: 'POST',
                 headers: getHdrs(key),
                 body: JSON.stringify({ data: buildOrderBody(offerId, paxList, currentTotal, currentCurrency, includeServices) }),
                 signal: ctrl.signal,
             });
-            data = await res.json();
+            data = await supplierJson(res);
         } catch (fetchErr: any) {
             // Aborted by our timeout, or the connection died after the request went out: the
             // request is gone, the order may well not be.
@@ -436,13 +494,13 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
             let liveRes: Response;
             let liveData: any;
             try {
-                liveRes = await fetch(`${DUFFEL_BASE}/air/offers/${currentId}/actions/price`, {
+                liveRes = await supplierFetch('duffel', 'quote', `${DUFFEL_BASE}/air/offers/${currentId}/actions/price`, {
                     method: 'POST',
                     headers: getHdrs(crypto.randomUUID()),
                     body: JSON.stringify({ data: {} }),
                     signal: pricCtrl.signal,
                 });
-                liveData = await liveRes.json();
+                liveData = await supplierJson(liveRes);
             } catch (e: any) {
                 clearTimeout(pricTmo);
                 console.error(`[Duffel] Price Action failed: ${e.message}`);
@@ -482,13 +540,13 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
             const retCtrl = new AbortController();
             const retTmo = setTimeout(() => retCtrl.abort(), orderTimeoutMs);
             try {
-                res = await fetch(`${DUFFEL_BASE}/air/orders`, {
+                res = await supplierFetch('duffel', 'book', `${DUFFEL_BASE}/air/orders`, {
                     method: 'POST',
                     headers: getHdrs(crypto.randomUUID()),
                     body: JSON.stringify({ data: buildOrderBody(pricedOffer.id, paxList, currentTotal, currentCurrency, includeServices) }),
                     signal: retCtrl.signal,
                 });
-                data = await res.json();
+                data = await supplierJson(res);
             } catch (e: any) {
                 // The re-priced order went out and nothing came back. Stopping here used to
                 // hand back the first attempt's 422, which reads as an expired offer: the
@@ -542,18 +600,18 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
             ?? rawOffer.slices?.[0]?.segments?.[0]?.passengers?.[0]?.cabin_class_marketing_name?.toLowerCase()
             ?? 'economy';
 
-        const orRes = await fetch(`${DUFFEL_BASE}/air/offer_requests?return_offers=true`, {
+        const orRes = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offer_requests?return_offers=true`, {
             method: 'POST',
             headers: getHdrs(crypto.randomUUID()),
             body: JSON.stringify({ data: { slices, passengers: paxTypes, cabin_class: cabinClass } }),
         });
-        const orData: any = await orRes.json();
+        const orData: any = await supplierJson(orRes);
         if (!orRes.ok) return { kind: 'error', status: 422, data: attempt1.data };
 
         let offers: any[] = orData.data?.offers ?? [];
         if (offers.length === 0 && orData.data?.id) {
-            const offersRes = await fetch(`${DUFFEL_BASE}/air/offers?offer_request_id=${orData.data.id}&limit=50`, { headers: getHdrs(crypto.randomUUID()) });
-            const offersData: any = await offersRes.json();
+            const offersRes = await supplierFetch('duffel', 'search', `${DUFFEL_BASE}/air/offers?offer_request_id=${orData.data.id}&limit=50`, { headers: getHdrs(crypto.randomUUID()) });
+            const offersData: any = await supplierJson(offersRes);
             offers = offersData.data ?? [];
         }
         if (offers.length === 0) return { kind: 'error', status: 422, data: attempt1.data };
@@ -626,24 +684,24 @@ export async function placeDuffelOrder(params: PlaceDuffelOrderParams): Promise<
 // ─── Cancellation ─────────────────────────────────────────────────────────────
 
 export async function createDuffelCancellationQuote(orderId: string): Promise<any> {
-    const res = await fetch(`${DUFFEL_BASE}/air/order_cancellations`, {
+    const res = await supplierFetch('duffel', 'cancel', `${DUFFEL_BASE}/air/order_cancellations`, {
         method: 'POST',
         headers: duffelHeaders(),
         body: JSON.stringify({ data: { order_id: orderId } }),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw new Error(data?.errors?.[0]?.message ?? `Duffel cancellation quote failed ${res.status}`);
     return data.data;
 }
 
 export async function confirmDuffelCancellation(cancellationId: string): Promise<any> {
-    const res = await fetch(`${DUFFEL_BASE}/air/order_cancellations/${cancellationId}/actions/confirm`, {
+    const res = await supplierFetch('duffel', 'cancel', `${DUFFEL_BASE}/air/order_cancellations/${cancellationId}/actions/confirm`, {
         method: 'POST',
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw new Error(data?.errors?.[0]?.message ?? `Duffel cancellation confirm failed ${res.status}`);
     return data.data;
 }
@@ -654,21 +712,21 @@ export async function confirmDuffelCancellation(cancellationId: string): Promise
  * asked for it.
  */
 export async function listDuffelOrderCancellations(orderId: string): Promise<any[]> {
-    const res = await fetch(`${DUFFEL_BASE}/air/order_cancellations?order_id=${encodeURIComponent(orderId)}`, {
+    const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_BASE}/air/order_cancellations?order_id=${encodeURIComponent(orderId)}`, {
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel cancellations fetch failed ${res.status}`), { status: res.status });
     return Array.isArray(data?.data) ? data.data : [];
 }
 
 export async function getDuffelOrder(orderId: string): Promise<any> {
-    const res = await fetch(`${DUFFEL_BASE}/air/orders/${orderId}`, {
+    const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_BASE}/air/orders/${orderId}`, {
         headers: duffelHeaders(),
         signal: AbortSignal.timeout(12_000),
     });
-    const data: any = await res.json();
+    const data: any = await supplierJson(res);
     if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel order fetch failed ${res.status}`), { status: res.status });
     return data.data;
 }
@@ -845,4 +903,34 @@ function parseDuffelDuration(duration: string): number {
 
 function sleep(ms: number) {
     return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// ─── Airline-initiated changes ────────────────────────────────────────────────
+
+/**
+ * The schedule changes an airline made to an order — retimed, renumbered or cancelled flights.
+ * Duffel holds them until someone accepts, cancels or changes the order in response.
+ */
+export async function listDuffelAirlineChanges(orderId: string): Promise<any[]> {
+    const res = await supplierFetch('duffel', 'lookup',
+        `${DUFFEL_BASE}/air/airline_initiated_changes?order_id=${encodeURIComponent(orderId)}`, {
+            headers: duffelHeaders(),
+            signal: AbortSignal.timeout(12_000),
+        });
+    const data: any = await supplierJson(res);
+    if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel changes fetch failed ${res.status}`), { status: res.status });
+    return Array.isArray(data?.data) ? data.data : [];
+}
+
+/** Accept the airline's new itinerary for the traveller. Not reversible at the airline. */
+export async function acceptDuffelAirlineChange(changeId: string): Promise<any> {
+    const res = await supplierFetch('duffel', 'book',
+        `${DUFFEL_BASE}/air/airline_initiated_changes/${encodeURIComponent(changeId)}/actions/accept`, {
+            method: 'POST',
+            headers: duffelHeaders(),
+            signal: AbortSignal.timeout(20_000),
+        });
+    const data: any = await supplierJson(res);
+    if (!res.ok) throw Object.assign(new Error(data?.errors?.[0]?.message ?? `Duffel change accept failed ${res.status}`), { status: res.status });
+    return data.data;
 }

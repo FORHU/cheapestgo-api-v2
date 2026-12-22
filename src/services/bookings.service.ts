@@ -1,3 +1,5 @@
+import { prisma } from '@/lib/prisma';
+import { propertyContact } from '@/lib/hotels/propertyContact';
 import { BookingsRepository } from '@/repositories/bookings.repository';
 import { AppError } from '@/middleware/error.middleware';
 import { checkName } from '@/lib/users/names';
@@ -5,6 +7,7 @@ import { canonicalBrandName, fromNoReply } from '@/lib/brand';
 import { escapeHtml } from '@/lib/html';
 import { sendTransactionalEmail } from '@/lib/email/send';
 import { mailConfigured, sendMail } from '@/lib/email/mailer';
+import { bookedHotelPhoto } from '@/lib/receipts/bookingPhotos';
 import { buildHotelConfirmationHtml } from '@/lib/email/templates';
 import { policyEmailText } from '@/lib/email/policyText';
 
@@ -260,19 +263,51 @@ export class BookingsService {
             (new Date(booking.check_out).getTime() - new Date(booking.check_in).getTime()) / 86_400_000,
         ));
 
+        // The same property details and reservation number the original confirmation carries.
+        // A forwarded copy that drops them is worse than the original at the one job it has:
+        // telling whoever is travelling where to go and what the hotel knows it as.
+        const meta = (booking.provider_metadata ?? {}) as { hotelCode?: string | null; supplierRef?: string | null; board?: string | null };
+        const property = await propertyContact(meta.hotelCode);
+
+        // The deadline was hardcoded to null here, so a shared copy of a refundable booking
+        // printed the vaguer sentence with no date on it while the original named one.
+        // try/catch, not .catch: reaching a model the generated client does not have throws
+        // synchronously, and a shared copy must not fail over a missing deadline.
+        let freeCancelDeadline: Date | null = null;
+        try {
+            const snapshot = booking.booking_id
+                ? await prisma.booking_policy_snapshots.findUnique({
+                    where:  { booking_id: booking.booking_id },
+                    select: { free_cancel_deadline: true },
+                })
+                : null;
+            freeCancelDeadline = snapshot?.free_cancel_deadline ?? null;
+        } catch (err: any) {
+            console.error('[share] could not read the policy snapshot:', err?.message);
+        }
+
         const result = await sendTransactionalEmail({
             bookingId: booking.booking_id,
             to,
             subject:   `Booking Confirmation — ${booking.property_name || 'your stay'}`,
             emailType: 'confirmation',
             metadata:  { shared: true, byUserId: userId },
+            allowDuplicate: true,
             receipt:   { bookingId: booking.id, type: 'hotel' },
             html: buildHotelConfirmationHtml({
+                brand:           booking.source_brand,
                 bookingRef:      booking.booking_id ?? booking.id,
                 bookingDbId:     booking.id,
                 guestName:       `${booking.holder_first_name ?? ''} ${booking.holder_last_name ?? ''}`.trim(),
                 propertyName:    booking.property_name ?? '',
-                propertyImage:   booking.property_image,
+                propertyImage:   await bookedHotelPhoto(booking.property_image, meta.hotelCode ?? booking.hotel_id),
+                locale:            booking.locale,
+                propertyAddress:   property.address,
+                propertyPhone:     property.phone,
+                checkInTime:       property.checkInTime,
+                checkOutTime:      property.checkOutTime,
+                supplierReference: meta.supplierRef ?? null,
+                board:             meta.board ?? null,
                 roomName:        booking.room_name ?? '',
                 checkIn:         booking.check_in.toISOString().slice(0, 10),
                 checkOut:        booking.check_out.toISOString().slice(0, 10),
@@ -284,8 +319,8 @@ export class BookingsService {
                 discountAmount:  Number(booking.discount_amount ?? 0),
                 policyText:      policyEmailText({
                     policyType:         (booking.policy_type as never) ?? 'non_refundable',
-                    freeCancelDeadline: null,
-                }),
+                    freeCancelDeadline,
+                }, booking.locale),
                 specialRequests: booking.special_requests,
             }),
         });

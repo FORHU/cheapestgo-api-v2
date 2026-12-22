@@ -47,6 +47,16 @@ export interface SendEmailParams {
     emailType: EmailType;
     metadata?: Record<string, unknown>;
     receipt?: { bookingId: string; type: InvoiceBookingType };
+    /**
+     * Send even though this booking has had this type of mail already.
+     *
+     * For a copy someone asked for, which is not the booking's own notification. The
+     * dedup guard exists to survive a retry, not to stop a guest forwarding their
+     * confirmation to whoever they are travelling with. Without this, a shared copy
+     * sent before the real confirmation would mark the booking as already told and
+     * suppress it - which is exactly how CG-EK8YNF would have lost its only email.
+     */
+    allowDuplicate?: boolean;
 }
 
 export interface SendEmailResult {
@@ -116,7 +126,7 @@ async function logEmail(p: {
 export async function sendTransactionalEmail(p: SendEmailParams): Promise<SendEmailResult> {
     if (!p.to) return { success: false, error: 'No recipient' };
 
-    if (p.bookingId && await alreadySent(p.bookingId, p.emailType)) {
+    if (p.bookingId && !p.allowDuplicate && await alreadySent(p.bookingId, p.emailType)) {
         console.warn(`[email] Suppressed duplicate ${p.emailType} for ${p.bookingId}`);
         return { success: true, duplicate: true };
     }

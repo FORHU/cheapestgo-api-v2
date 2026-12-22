@@ -30,6 +30,7 @@ import { HotelsRepository } from '@/repositories/hotels.repository';
 const repo = new HotelsRepository();
 
 const quote = (over: Record<string, unknown> = {}) => ({
+    markupEnabled: false,
     prebookId: 'MOCK:abc',
     net:       131155,
     gross:     145728,
@@ -102,6 +103,7 @@ describe('saving a prebook quote', () => {
         await repo.savePrebookQuote(quote());
 
         expect(written().currency).toBe('KRW');
+        expect(written().markup_enabled).toBe(false);
     });
 
     /** Re-quoting the same token must replace the figure, not leave a stale one to charge from. */
@@ -117,14 +119,27 @@ describe('saving a prebook quote', () => {
 describe('reading a prebook quote back', () => {
     it('hands back plain numbers, keeping Prisma Decimals at the boundary', async () => {
         db.findUnique.mockResolvedValue({
-            gross: { toNumber: () => 145728 }, currency: 'KRW',
+            markup_enabled: false, gross: { toNumber: () => 145728 }, currency: 'KRW',
             expires_at: new Date('2026-11-10T03:00:00.000Z'),
         });
 
         const found = await repo.findPrebookQuote('MOCK:abc');
 
         expect(found).toEqual({
-            gross: 145728, currency: 'KRW', expires_at: new Date('2026-11-10T03:00:00.000Z'),
+            markup_enabled: false, gross: 145728, currency: 'KRW', expires_at: new Date('2026-11-10T03:00:00.000Z'),
+            markup_rate: null, markup_flat_usd: null, markup_cap: null,
+        });
+    });
+
+    it('hands back the markup terms a staff rule priced the quote with', async () => {
+        const dec = (n: number) => ({ toNumber: () => n });
+        db.findUnique.mockResolvedValue({
+            markup_enabled: true, gross: dec(100), currency: 'USD', expires_at: new Date('2026-11-10T03:00:00.000Z'),
+            markup_rate: dec(0.05), markup_flat_usd: dec(1.5), markup_cap: dec(0.2),
+        });
+
+        await expect(repo.findPrebookQuote('MOCK:abc')).resolves.toMatchObject({
+            markup_rate: 0.05, markup_flat_usd: 1.5, markup_cap: 0.2,
         });
     });
 

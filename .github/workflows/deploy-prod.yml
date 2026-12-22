@@ -64,8 +64,8 @@ jobs:
   # prefix for stale code, which is the worse of the two.
   #
   # `START_CRON=false` in that environment is deliberate and must stay false: the two brands
-  # share one database, so a second scheduler would run every job twice. Only `production`
-  # runs the cron sidecar.
+  # share one database, so only `production` runs shared jobs. AirangGo's optional
+  # Discord-only schedule calls its own API to drain its brand's queue.
   #
   # Runs beside `production`, not after it. deploy-dev.yml groups concurrency per
   # environment, so neither brand queues behind or cancels the other, and a brand that fails

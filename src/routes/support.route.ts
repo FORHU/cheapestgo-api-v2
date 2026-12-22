@@ -8,6 +8,8 @@ import { AppError } from '@/middleware/error.middleware';
 import { openEventStream } from '@/lib/support/stream';
 import multer from 'multer';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/support/attachments';
+import { privateAttachmentResponse, sendAttachment } from '@/lib/support/sendAttachment';
+import { issueAttachmentTicket, redeemAttachmentTicket } from '@/lib/support/attachmentTicket';
 import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
 
 /**
@@ -21,6 +23,7 @@ import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1 } });
 import { searchRateLimit } from '@/middleware/rate-limit.middleware';
 import { getSupportAvailability } from '@/lib/support/availability';
+import { typicalReplyMinutes } from '@/lib/support/replyTimes';
 import { nextOpening } from '@/lib/support/hours';
 
 /**
@@ -44,12 +47,31 @@ const svc = new SupportService();
 router.get('/availability', searchRateLimit, async (_req: Request, res: Response, next: NextFunction) => {
     try {
         const { humanAvailable, hours } = await getSupportAvailability();
+        const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: hours.timezone })
+            .format(new Date()).toLowerCase() as keyof typeof hours.days;
+        const window = hours.days[day];
         return res.json({ success: true, data: {
+            hoursToday: window ? `${window.open}–${window.close} (${hours.timezone})` : null,
+            typicalMinutes: humanAvailable ? await typicalReplyMinutes(canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME)).catch(() => null) : null,
             humanAvailable, hours, nextOpening: nextOpening(hours, new Date()),
             // So the widget can hide the paperclip rather than offer an upload that would be
             // refused: a bucket is deployment configuration, not something a customer can fix.
             attachments: attachmentsConfigured(),
         } });
+    } catch (err) { next(err); }
+});
+
+router.use('/attachments', privateAttachmentResponse);
+
+// Installed mobile apps open the file in a separate browser that has no app session.
+router.get('/attachments/:id/open', async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        // A link preview performing HEAD must not spend the customer's ticket.
+        if (req.method === 'HEAD') return res.set('Allow', 'GET').sendStatus(405);
+        const userId = await redeemAttachmentTicket(id, req.query.ticket);
+        if (!userId) throw new AppError(404, 'Attachment link expired. Reopen the file from your chat.', 'NOT_FOUND');
+        await sendAttachment(res, await svc.readableAttachment({ id: userId }, id));
     } catch (err) { next(err); }
 });
 
@@ -71,7 +93,7 @@ router.post('/conversation', async (req: Request, res: Response, next: NextFunct
 /** The caller's conversation and its transcript. `null` when they have never opened one. */
 router.get('/conversation', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const found = await svc.getConversation(req.user!.sub);
+        const found = await svc.getConversation(req.user!.sub, z.string().uuid().optional().parse(req.query.case));
         return res.json({ success: true, data: found });
     } catch (err) { next(err); }
 });
@@ -85,16 +107,15 @@ router.get('/conversation', async (req: Request, res: Response, next: NextFuncti
  */
 router.get('/stream', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const found = await svc.getConversation(req.user!.sub);
+        const found = await svc.getConversation(req.user!.sub, z.string().uuid().optional().parse(req.query.case));
         if (!found) {
             // Nothing to follow yet. Said plainly so the widget can wait rather than retry.
             return res.status(204).end();
         }
         await openEventStream(res, {
             conversationId: found.conversation.id,
-            // A conversation-scoped stream already only hears its own, but the customer has no
-            // use for assignment events either — they name staff movements, not their chat.
-            relay: (e) => e.messageId !== null,
+            // The customer sees messages and resolution. Staff assignments and notes stay internal.
+            relay: (event) => event.messageId !== null || event.status === 'resolved' || event.status === 'case_updated',
         });
     } catch (err) { next(err); }
 });
@@ -144,35 +165,43 @@ router.post('/conversation/:id/attachments', upload.single('file'), async (req: 
 
         const stored = await svc.uploadAttachment({
             actor: { id: req.user!.sub }, conversationId: id,
-            fileName: file.originalname, bytes: file.buffer, as: 'guest',
+            fileName: file.originalname, bytes: file.buffer, as: 'guest', followUp: req.query.followUp === '1',
         });
         return res.status(201).json({ success: true, data: stored });
     } catch (err) { next(err); }
 });
 
-/**
- * The bytes, by way of a redirect to a five-minute signed URL (ADR-0040).
- *
- * Nothing is served from the bucket directly and no URL is ever stored: what is in the
- * transcript is an id, and whether this caller may read it is decided here, now — so a
- * conversation reassigned later changes what can be fetched immediately.
- */
 router.get('/attachments/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        const url = await svc.attachmentUrl({ id: req.user!.sub }, id);
-        return res.redirect(302, url);
+        const userId = req.user!.sub;
+        const attachment = await svc.readableAttachment({ id: userId }, id);
+        // Native redirectTarget sends this header. Customer and staff browser links are plain navigations.
+        if (req.method === 'GET' && req.get('X-Requested-By') === 'cheapestgo-client' && !req.get('Sec-Fetch-Mode')) {
+            const ticket = await issueAttachmentTicket(id, userId);
+            return res.redirect(302, `${req.baseUrl}/attachments/${id}/open?ticket=${ticket}`);
+        }
+        await sendAttachment(res, attachment);
+    } catch (err) { next(err); }
+});
+
+router.post('/conversation/:id/read', async (req, res, next) => {
+    try {
+        await new SupportRepository().markReplyRead(z.string().uuid().parse(req.params.id), req.user!.sub,
+            z.string().uuid().parse(req.body?.messageId));
+        res.json({ success: true });
     } catch (err) { next(err); }
 });
 
 router.post('/conversation/:id/messages', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id }   = z.object({ id: z.string().uuid() }).parse(req.params);
-        const { body, attachmentIds } = z.object({
+        const { body, attachmentIds, followUp } = z.object({
+            followUp: z.boolean().optional(),
             body:          z.string().min(1).max(4000),
             attachmentIds: z.array(z.string().uuid()).max(5).optional(),
         }).parse(req.body ?? {});
-        const message = await svc.sendMessage(req.user!.sub, id, body, attachmentIds ?? []);
+        const message = await svc.sendMessage(req.user!.sub, id, body, attachmentIds ?? [], followUp);
         return res.status(201).json({ success: true, data: message });
     } catch (err) { next(err); }
 });

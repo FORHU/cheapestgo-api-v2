@@ -25,6 +25,7 @@ vi.mock('@/services/hotels.service', () => ({
 }));
 
 import router from '@/routes/webhooks.route';
+import { prisma } from '@/lib/prisma';
 
 /** The last handler on POST /stripe, past the raw-body parser. */
 function stripeHandler() {
@@ -59,6 +60,32 @@ beforeEach(() => {
 });
 
 describe('POST /stripe — payment_intent.amount_capturable_updated', () => {
+    it('requests redelivery when the database is down, before completing any booking', async () => {
+        vi.mocked(prisma.stripe_processed_events.create).mockRejectedValueOnce({ code: 'P1017' });
+        expect(await deliver({ type: 'hotel' })).toMatchObject({ statusCode: 503, body: { code: 'DATABASE_UNAVAILABLE' } });
+        expect(completeFromPayment).not.toHaveBeenCalled();
+        expect((await deliver({ type: 'hotel' })).statusCode).toBe(200);
+        expect(completeFromPayment).toHaveBeenCalledOnce();
+    });
+
+    it('preserves a completed event across an unavailable duplicate lookup', async () => {
+        vi.mocked(prisma.stripe_processed_events.create)
+            .mockRejectedValueOnce({ code: 'P2002' })
+            .mockRejectedValueOnce({ code: 'P2002' });
+        vi.mocked(prisma.stripe_processed_events.findUnique)
+            .mockRejectedValueOnce({ code: 'P1001' })
+            .mockResolvedValueOnce({ completed_at: new Date() } as never);
+        expect((await deliver({ type: 'hotel' })).statusCode).toBe(503);
+        expect((await deliver({ type: 'hotel' })).statusCode).toBe(200);
+        expect(completeFromPayment).not.toHaveBeenCalled();
+    });
+
+    it('leaves the event open when booking storage goes offline after claiming it', async () => {
+        completeFromPayment.mockRejectedValueOnce({ code: 'P2010', meta: { code: '57P01' } });
+        expect((await deliver({ type: 'hotel' })).statusCode).toBe(503);
+        expect(prisma.stripe_processed_events.updateMany).not.toHaveBeenCalled();
+    });
+
     it('completes a hotel booking from the authorisation', async () => {
         const res = await deliver({ type: 'hotel' });
 

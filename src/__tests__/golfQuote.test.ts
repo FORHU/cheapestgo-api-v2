@@ -24,8 +24,9 @@ describe('roundToCurrency', () => {
 });
 
 describe('the golf service fee', () => {
-    it('follows the hotel spec unless golf is given its own', () => {
-        expect(GOLF_MARKUP_SPEC).toEqual(HOTEL_MARKUP_SPEC);
+    it('retains the existing golf fee independently of hotel pricing', () => {
+        expect(GOLF_MARKUP_SPEC).toEqual({ rate: 0, flat: 0.37, cap: 0.12 });
+        expect(GOLF_MARKUP_SPEC).not.toEqual(HOTEL_MARKUP_SPEC);
     });
 
     it('is the hotel calculation with golf\'s spec', () => {

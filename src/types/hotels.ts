@@ -2,6 +2,8 @@
 
 export type DestinationRung = 'city' | 'district' | 'poi' | 'province' | 'country';
 
+export type InventoryScope = Exclude<DestinationRung, 'poi'> | 'nearby';
+
 export interface HotelSearchParams {
     checkin: string;
     checkout: string;
@@ -19,6 +21,13 @@ export interface HotelSearchParams {
      * `PARTIAL_FIRST_WAVE` in `lib/hotels/search.ts`, which must also be on.
      */
     allowPartial?: boolean;
+    inventoryScope?: InventoryScope;
+    areaName?: string;
+    parentCity?: string;
+    placeId?: string;
+    /** Resolved from the server catalog, never accepted from the client. */
+    candidateCodes?: string[];
+    onRates?: (rates: HotelBatchRate[]) => void;
     adults?: number;
     children?: number;
     childrenAges?: number[];
@@ -44,6 +53,15 @@ export interface HotelSearchParams {
      * the radius is for.
      */
     areaRung?: DestinationRung;
+}
+
+export interface HotelBatchRate {
+    hotelId: string;
+    price: number;
+    currency: string;
+    offerId: string;
+    refundableTag: string;
+    boardCode?: string;
 }
 
 export interface HotelSearchResult {

@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 /**
  * Flights service — all business logic for the flight booking domain.
  *
@@ -28,13 +29,14 @@ import {
 // helpers this file used to carry charged a flat 0% and knew eight zero-decimal currencies
 // against that module's sixteen — so a flight was sold at cost, and a fare in a currency
 // only the module knew about would have been charged a hundred times over.
-import { fromStripeAmount, FLIGHT_MARKUP_SPEC, getFlightPriceTolerance } from '@/lib/pricing';
+import { fromStripeAmount, getFlightPriceTolerance } from '@/lib/pricing';
 import { orderPhoneNumber } from '@/lib/flights/orderPassengers';
 import { priceFlightCharge } from '@/lib/flights/flightCharge';
 import { needsRates, withDisplayPrices } from '@/lib/flights/displayPrice';
 import { ExchangeRatesService, type RatesResult } from '@/services/exchange-rates.service';
 import { awaitBookingRow } from '@/lib/flights/awaitBookingRow';
 import { FlightBookingLifecycleService, type PaidAttempt } from '@/services/flightBookingLifecycle.service';
+import { normaliseLocale } from '@/lib/i18n/locale';
 import { completeDuffelBooking } from '@/services/flightBookingCompletion';
 
 /**
@@ -190,6 +192,7 @@ export class FlightsService {
      * a void.
      */
     async book(args: {
+        locale?: string;
         provider?: string;
         flight?: FlightOffer & { _rawOffer?: any;[k: string]: any };
         /** Enough on its own — the offer is re-fetched and everything else derived from it. */
@@ -417,8 +420,9 @@ export class FlightsService {
         console.log(
             `[book] Pricing: original=${pricing.originalPrice} ${baseCurrency}, charged=${pricing.chargedPrice}, `
             + `markup=${(pricing.markupRate * 100).toFixed(1)}% effective `
-            + `(${(FLIGHT_MARKUP_SPEC.rate * 100).toFixed(1)}% + ${pricing.markupFlat} ${baseCurrency}`
-            + `${pricing.capped ? `, CAPPED at ${(FLIGHT_MARKUP_SPEC.cap * 100).toFixed(0)}%` : ''}) `
+            + `(${(charge.spec.rate * 100).toFixed(1)}% + ${pricing.markupFlat} ${baseCurrency}`
+            + `${pricing.capped ? `, CAPPED at ${(charge.spec.cap * 100).toFixed(0)}%` : ''}`
+            + `${charge.ruleId ? `, rule ${charge.ruleId}` : ''}) `
             + `→ ${chargePrice} ${chargeInCurrency}`,
         );
 
@@ -454,6 +458,7 @@ export class FlightsService {
 
         const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
         const sessionRow = await this.repo.createBookingSession({
+            locale: normaliseLocale(args.locale),
             userId,
             provider,
             flight: sanitizedFlight,
@@ -502,6 +507,7 @@ export class FlightsService {
         }, { idempotencyKey: piIdempotencyKey });
 
         // ── Update session with PI ─────────────────────────────────────────────
+        workflowStep('booking', 'started', paymentIntent.id, true);
         try {
             await this.repo.updateBookingSessionPayment(sessionId, paymentIntent.id);
         } catch (sessionUpdateError: any) {
@@ -521,6 +527,8 @@ export class FlightsService {
             chargedPrice: chargePrice,
             markupPct: pricing.markupRate,
             paymentCurrency: chargeInCurrency.toUpperCase(),
+            markupRuleId: charge.ruleId,
+            markupSpec: charge.spec,
         });
 
         await this.lifecycle.open(sessionId);

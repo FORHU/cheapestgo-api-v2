@@ -1,0 +1,7 @@
+# Hotel search boundaries
+
+The API reads the bundled SQLite database in read-only mode. It indexes place names and stable source IDs and stores simplified WGS84 polygon rings, including holes and islands. Build it with `scripts/build-hotel-areas.py`. The script checks both source archive hashes. Updates require regenerating the database.
+
+* Global first-order administrative areas use Natural Earth's public-domain version 5.1.1 1:10m Admin 1 States and Provinces. The build simplifies the geometry by 0.002 degrees. [Source archive](https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_admin_1_states_provinces.zip) · [Terms](https://www.naturalearthdata.com/about/terms-of-use/)
+* Philippine regions, provinces, cities, municipalities and barangays use the third-quarter 2026 PSGC medium-resolution shapes from philippines-json-maps v1.1.1. Boundaries courtesy of NAMRIA and the Philippine Statistics Authority through OCHA's COD-AB, licensed under CC BY 3.0 IGO. Coordinates are rounded to five decimal places. [Source archive](https://github.com/faeldon/philippines-json-maps/releases/download/v1.1.1/geojson-medres.zip) · [License](https://creativecommons.org/licenses/by/3.0/igo/) · [Source project and MIT license](https://github.com/faeldon/philippines-json-maps/blob/v1.1.1/LICENSE)
+* The detailed Seoul city boundary and its OpenStreetMap attribution remain in `src/lib/geo/seoul-boundary.json`.

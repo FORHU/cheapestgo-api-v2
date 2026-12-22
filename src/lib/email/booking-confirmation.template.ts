@@ -6,6 +6,7 @@
  * section degrades to a single readable column when a client ignores widths.
  */
 
+import { receiptBrand, receiptLogoHtml } from '@/lib/receipts/artwork';
 import { formatDate, formatMoney, type BookingEmailView } from './booking-view';
 
 // ── Palette ──────────────────────────────────────────────────────────────────
@@ -86,7 +87,8 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
 
     // 1 ── Confirmation header, name, reference, and the three booking actions.
     const header = `
-  <tr><td style="padding:36px 32px 24px;">
+  <tr><td style="padding:28px 32px 24px;">
+    <div style="padding-bottom:22px;">${receiptLogoHtml(view.brand)}</div>
     <div style="font:700 24px/1.25 ${FONT};color:${INK};">Your stay is confirmed</div>
     <div style="font:400 15px/1.6 ${FONT};color:${BODY};padding-top:10px;">
       Thanks, ${esc(guest.fullName)} — ${esc(hotel.name)} has your reservation.
@@ -114,7 +116,8 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
         hotel.contact.website ? `<a href="${esc(hotel.contact.website)}" style="color:${ACCENT};text-decoration:none;">Website</a>` : null,
     ].filter(Boolean);
 
-    const bookingDetail = section('Booking detail', rows([
+    const photo = hotel.image ? `<img alt="${esc(hotel.name)}" src="${esc(hotel.image)}" width="492" style="display:block;width:100%;height:auto;max-height:210px;object-fit:cover;border-radius:8px;margin:0 0 14px;">` : '';
+    const bookingDetail = section('Booking detail', photo + rows([
         ['Hotel', `${esc(hotel.name)}${hotel.starRating > 0 ? ` &nbsp;${stars(hotel.starRating)}` : ''}`],
         ['Address', location ? esc(location) : null],
         ['Check in', `${esc(stay.checkInLabel)}${hotel.checkInTime ? ` <span style="font-weight:400;color:${MUTED};">from ${esc(hotel.checkInTime)}</span>` : ''}`],
@@ -240,7 +243,7 @@ export function renderBookingConfirmationHtml(view: BookingEmailView): string {
       <a href="mailto:support@cheapestgo.com" style="color:${ACCENT};text-decoration:none;">support@cheapestgo.com</a>.
       If you did not make this booking, tell us immediately.
     </div>
-    <div style="font:400 12px/1.7 ${FONT};color:${MUTED};padding-top:14px;">© ${new Date().getFullYear()} CheapestGo · Manila</div>
+    <div style="font:400 12px/1.7 ${FONT};color:${MUTED};padding-top:14px;">© ${new Date().getFullYear()} ${esc(receiptBrand(view.brand))} · Manila</div>
   </td></tr>`;
 
     return `<!DOCTYPE html>

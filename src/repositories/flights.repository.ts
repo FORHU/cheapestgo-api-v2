@@ -2,6 +2,7 @@
  * Flights repository — all Prisma queries for the flight booking domain.
  */
 
+import { canonicalBrandName } from '@/lib/brand';
 import { prisma } from '@/lib/prisma';
 import type { FxLock } from '@/lib/payments/fxLock';
 
@@ -22,6 +23,7 @@ export class FlightsRepository {
     // ─── Booking sessions ──────────────────────────────────────────────────────
 
     async createBookingSession(data: {
+        locale?: string | null;
         userId: string;
         provider: string;
         flight: any;
@@ -46,7 +48,9 @@ export class FlightsRepository {
         return prisma.booking_sessions.create({
             data: {
                 user_id: data.userId,
+                locale: data.locale ?? null,
                 provider: data.provider,
+                source_brand: canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
                 flight: data.flight,
                 passengers: data.passengers,
                 contact: data.contact,
@@ -84,6 +88,8 @@ export class FlightsRepository {
         chargedPrice?: number;
         markupPct?: number;
         paymentCurrency?: string;
+        markupRuleId?: string | null;
+        markupSpec?: { rate: number; flat: number; cap: number };
     }) {
         return prisma.booking_sessions.update({
             where: { id: sessionId },
@@ -92,6 +98,12 @@ export class FlightsRepository {
                 original_price: data.originalPrice,
                 charged_price: data.chargedPrice,
                 markup_pct: data.markupPct,
+                ...(data.markupSpec ? {
+                    markup_rule_id:  data.markupRuleId ?? null,
+                    markup_rate:     data.markupSpec.rate,
+                    markup_flat_usd: data.markupSpec.flat,
+                    markup_cap:      data.markupSpec.cap,
+                } : {}),
             },
         }).catch(err => {
             console.warn('[Repository] Audit fields update failed (run migration):', err.message);
@@ -225,6 +237,7 @@ export class FlightsRepository {
 
     /** The flight_bookings row for a Duffel order that has been placed and paid for. */
     async createDuffelFlightBooking(data: {
+        locale?: string | null;
         userId:          string;
         sessionId:       string;
         pnr:             string;
@@ -245,6 +258,7 @@ export class FlightsRepository {
         return prisma.flight_bookings.create({
             data: {
                 user_id: data.userId,
+                locale: data.locale ?? null,
                 session_id: data.sessionId,
                 provider: 'duffel',
                 pnr: data.pnr,
@@ -259,6 +273,7 @@ export class FlightsRepository {
                 provider_order_id: data.orderId,
                 duffel_order_id: data.orderId,
                 ticket_numbers: data.ticketNumbers,
+                ticketed_at: data.status === 'ticketed' ? new Date() : null,
                 fare_policy: data.farePolicy ?? undefined,
                 trip_type: data.tripType,
                 usd_amount:     data.fx.usd_amount,

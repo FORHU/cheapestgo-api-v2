@@ -33,6 +33,8 @@ import { prisma } from '@/lib/prisma';
 import { config } from '@/config';
 import authRouter from '@/routes/auth.route';
 import adminRouter from '@/routes/admin.route';
+import monitoringRouter from '@/routes/admin-monitoring.route';
+import operationsRouter from '@/routes/admin-operations.route';
 import supportRouter from '@/routes/admin-support.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 import { authenticate } from '@/middleware/auth.middleware';
@@ -47,6 +49,8 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         const app = express();
         app.use(express.json(), cookieParser());
         app.use('/auth', authRouter);
+        app.use('/admin/monitoring', monitoringRouter);
+        app.use('/admin/operations', operationsRouter);
         app.use('/admin/support', supportRouter);
         app.use('/admin', adminRouter);
         app.get('/live', authenticate, (_req, res) => { void openEventStream(res, { conversationId: null }); });
@@ -60,7 +64,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         await prisma.$disconnect();
     });
 
-    async function account(role: 'admin' | 'support_agent' | 'support_manager') {
+    async function account(role: 'admin' | 'support_agent' | 'support_manager' | 'monitoring_reader') {
         const user = await prisma.users.create({ data: { email: `${randomUUID()}@example.test`, role,
             password_hash: await bcrypt.hash(password, 4) } });
         ids.push(user.id);
@@ -90,6 +94,110 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('staff authentication
         expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'login', adminEmail: email }));
         return { cookie: cookies(complete), totp, challenge };
     }
+
+    it('checks independently granted monitoring rights on the next request after revocation', async () => {
+        const reader = await account('monitoring_reader');
+        const { cookie } = await enroll(reader.email);
+        const get = (path:string) => request('GET', '/admin/monitoring/'+path, cookie).then(r=>r.status);
+        expect(await get('errors')).toBe(200);
+        const dir = process.env.TELEMETRY_CERT_DIR;
+        process.env.TELEMETRY_CERT_DIR = 'missing-test-identity-' + randomUUID();
+        try {
+            const read = (path: string) => request('GET', '/admin/monitoring/' + path, cookie);
+            const summary = await (await read('overview')).json();
+            expect(summary).toMatchObject({ traffic: { available: false, reason: 'identity_missing' }, databaseReadyNow: true });
+            expect(await (await read('jobs')).json()).toMatchObject({ jobs: expect.arrayContaining([expect.objectContaining({ endpoint: expect.any(String) })]), attemptsAvailable: false });
+            const apis = await read('apis');
+            expect(apis.status).toBe(503);
+            expect(await apis.json()).toMatchObject({ error: 'MONITORING_IDENTITY_MISSING' });
+        } finally {
+            if (dir === undefined) delete process.env.TELEMETRY_CERT_DIR;
+            else process.env.TELEMETRY_CERT_DIR = dir;
+        }
+        for (const path of ['incidents','rules']) expect(await get(path)).toBe(403);
+        expect((await request('GET','/admin/users',cookie)).status).toBe(403);
+        const permission = {role:'monitoring_reader', permission:'monitoring.diagnostics.view'};
+        await prisma.role_permissions.deleteMany({where:permission});
+        try {
+            for (const path of ['errors','apis','logs','jobs','integrations','infrastructure','traces/'+'a'.repeat(32)]) expect(await get(path)).toBe(403);
+            expect(await get('overview?range=all')).toBe(400);
+        } finally { await prisma.role_permissions.create({data:permission}); }
+    });
+
+    it('pages the open incident summary and keeps the full count', async () => {
+        const { cookie } = await enroll((await account('admin')).email);
+        const marker = randomUUID();
+        try {
+            await prisma.monitoring_incidents.createMany({ data: Array.from({length:101}, (_,i) => ({
+                fingerprint: marker + '-' + i, alertname: marker, service: 'api', severity: 'warning',
+                last_seen: new Date('2100-01-01T00:00:00Z'),
+            })) });
+            const url = '/admin/monitoring/incidents/history?open=true&summary=true';
+            type Page = { rows: { id: string; alertname: string }[]; total: number; hasMore: boolean };
+            const first = await (await request('GET', url, cookie)).json() as Page;
+            const second = await (await request('GET', url + '&page=2', cookie)).json() as Page;
+            expect(first.total).toBeGreaterThanOrEqual(101);
+            expect(first.hasMore).toBe(true);
+            expect(first.rows).toHaveLength(100);
+            expect(first.rows[0]).not.toHaveProperty('monitoring_incident_transitions');
+            expect(new Set([...first.rows,...second.rows].filter(r => r.alertname === marker).map(r => r.id)).size).toBe(101);
+            expect((await request('GET', url + '&page=0', cookie)).status).toBe(400);
+        } finally { await prisma.monitoring_incidents.deleteMany({ where: {alertname:marker} }); }
+    });
+
+    it('pages stored error groups at the requested size and cutoff', async () => {
+        const { cookie } = await enroll((await account('monitoring_reader')).email);
+        const marker = randomUUID(), end = Date.now() - 12 * 3600000;
+        try {
+            await prisma.$executeRaw`INSERT INTO monitoring_error_groups
+                (fingerprint, category, operation, error_kind, occurrences, first_seen, last_seen)
+                SELECT md5(${marker} || i::text), 'backend', ${marker}, 'http_500', i,
+                    ${new Date(end)}::timestamptz - i * interval '1 second', ${new Date(end)}::timestamptz - i * interval '1 second'
+                FROM generate_series(1,12) i`;
+            const url = '/admin/monitoring/errors?range=15m&pageSize=10&end=' + end;
+            const first = await (await request('GET', url, cookie)).json();
+            expect(first).toMatchObject({
+                pageSize: 10, hasMore: true,
+                rows: Array.from({ length: 10 }, (_, i) => ({ count: String(i + 1) })),
+            });
+            const last = await (await request('GET', url + '&page=2', cookie)).json();
+            expect(last).toMatchObject({ hasMore: false, rows: [{ count: '11' }, { count: '12' }] });
+            expect((await request('GET', url + '&page=101', cookie)).status).toBe(400);
+        } finally {
+            await prisma.$executeRaw`DELETE FROM monitoring_error_groups WHERE operation = ${marker}`;
+        }
+    });
+
+    it('serves each operations screen to a permitted session and refuses the same GET for a support agent', async () => {
+        const admin = await enroll((await account('admin')).email);
+        const agent = await enroll((await account('support_agent')).email);
+        const views = ['reviews','suppliers','travelgatex','duffel','mobile','communication','crons','settings'];
+        for (const view of views) {
+            const path = '/admin/operations/' + view;
+            expect((await request('GET', path, agent.cookie)).status, view).toBe(403);
+            const reply = await request('GET', path, admin.cookie);
+            expect(reply.status, view).toBe(200);
+            expect(reply.headers.get('cache-control')).toContain('no-store');
+            const body = await reply.json();
+            expect(JSON.stringify(body)).not.toMatch(/expo_push_token|request_params|response_summary|mobile_api_key/);
+        }
+        expect((await request('GET','/admin/operations/reviews?before=invalid',admin.cookie)).status).toBe(422);
+        const review = await prisma.hotel_review_items.create({ data: {
+            hotel_id: 'ops-fixture-' + randomUUID(), source_id: randomUUID(), headline: 'Guest review fixture', score: 9.5,
+        } });
+        try {
+            const page = await request('GET','/admin/operations/reviews',admin.cookie);
+            expect(await page.json()).toMatchObject({ rows: expect.arrayContaining([
+                expect.objectContaining({ id: String(review.id), hotel_id: review.hotel_id, score: '9.5' }),
+            ]) });
+            const older = await request('GET','/admin/operations/reviews?before=' + review.id,admin.cookie);
+            expect(await older.json()).not.toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: String(review.id) })]) });
+        } finally {
+            await prisma.hotel_review_items.delete({ where: { id: review.id } });
+        }
+        const read = await request('GET','/admin/operations/communication?template=hotel-cancellation&locale=ko',admin.cookie);
+        expect(await read.json()).toMatchObject({ html: expect.stringMatching(/[가-힣]/) });
+    });
 
     it('enforces manager-only assignment and holder-only return across real staff sessions', async () => {
         const manager = await account('support_manager');

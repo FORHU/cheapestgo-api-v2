@@ -1,18 +1,49 @@
 import React from 'react';
-import { canonicalBrandName } from '@/lib/brand';
+import { readFileSync } from 'node:fs';
+import { receiptLogo } from '@/lib/receipts/artwork';
+import { Document, Page, View, Text, Image, StyleSheet } from '@react-pdf/renderer';
+import { documentText } from '@/lib/i18n/t';
 
-// A receipt is a financial record, so it must name the company the customer actually paid.
-// Both the visible brand and the PDF's own title and author metadata were literals, so a
-// Korean customer downloaded a receipt from a company they had never transacted with.
-const BRAND = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
-import { Document, Page, View, Text, StyleSheet } from '@react-pdf/renderer';
+/**
+ * Where a receipt sends someone who needs help.
+ *
+ * This read `crm@myfarebox.com` until 2026-12-10 - myfarebox.com is Mystifly's domain, the
+ * flight supplier, so every receipt this platform has ever issued pointed guests at a
+ * supplier's inbox rather than ours. Left as a constant because the receipt is the one
+ * document a guest keeps, and the address on it should be findable from one place.
+ */
+const SUPPORT_EMAIL = 'cheapestgo@forhu.ai';
+
+/**
+ * The company the customer actually paid, as a financial record has to name it.
+ *
+ * **The registered address was removed on 2026-12-14, by decision.** It had been added on
+ * 2026-12-10 for the opposite reason - a receipt carried the brand and one line of small print
+ * and nothing else, while the supplier's invoice for the same booking carried a name, an
+ * address and a tax number. It came out again when the same New York address was removed from
+ * the storefront footer and the legal pages: the site now names the entity and no more, and a
+ * receipt saying more than the site did was the inconsistency being closed.
+ *
+ * Worth knowing if it is ever reinstated: an invoice is usually held to a stricter standard
+ * than a web page on naming the seller, and `COMPANY_ADDRESS` was the way in. That variable is
+ * no longer read anywhere.
+ *
+ * `taxId` stays. It comes from the environment and is omitted when unset: a wrong tax number
+ * on a receipt is worse than an absent one, and it is not ours to guess.
+ */
+const SELLER = {
+    legalName: 'FORHU Inc.',
+    taxId:     process.env.COMPANY_TAX_ID ?? null,
+};
 
 export interface InvoicePdfProps {
+    brand?: string | null;
     invoiceNumber: string;
     issuedDate: string;
     billedTo: { name: string; email: string };
     isHotel: boolean;
     hotelDetails: {
+        photo?: Buffer;
         propertyName: string;
         roomName: string;
         dates: string;
@@ -20,14 +51,35 @@ export interface InvoicePdfProps {
         guests: string;
     } | null;
     flightDetails: {
-        segments: { airline: string; route: string; date: string }[];
+        segments: { airline: string; route: string; date: string; logo?: Buffer }[];
         passengers: { name: string; type: string; ticketNumber: string }[];
     } | null;
     bookingRef: string;
     bookingType: string;
     provider: string;
     formattedTotal: string;
+    /**
+     * What actually happened to the money.
+     *
+     * The stamp read PAID unconditionally until 2026-12-10, and nothing in this document
+     * or its generator ever looked at a payment. On the day that was found, 18 of the 20
+     * bookings on production were cancelled or refunded, and each of them still produced
+     * a receipt claiming the full amount had been paid - reachable by anyone holding the
+     * booking's UUID, and captioned in our own email as something to put on an expense
+     * claim.
+     */
+    paymentState: PaymentState;
+    /** ISO 4217, printed beside the amount. A bare dollar sign is four currencies in this market. */
+    currencyCode: string;
+    /** When the money actually moved. Not the booking date, which is what `issuedDate` is. */
+    paidOn?: string | null;
+    /** What the total is made of. Rendered above it; omitted when there is nothing to split. */
+    lines?: Array<{ label: string; amount: string }>;
+    /** The language the booking recorded (#247). Absent or unknown renders English. */
+    locale?: string | null;
 }
+
+export type PaymentState = 'paid' | 'refunded' | 'cancelled' | 'unpaid';
 
 const colors = {
     indigo:     '#4f46e5',
@@ -37,13 +89,27 @@ const colors = {
     border:     '#e2e8f0',
     bgLight:    '#f8fafc',
     emerald:    '#059669',
+    rose:       '#e11d48',
+    slate:      '#64748b',
     white:      '#ffffff',
+};
+
+/** Stamp wording and colour per state. `label` also retitles the total line. */
+const STAMP_COLOUR: Record<PaymentState, string> = {
+    paid: colors.emerald, refunded: colors.rose, cancelled: colors.rose, unpaid: colors.slate,
+};
+const STAMP_KEY: Record<PaymentState, { stamp: string; label: string }> = {
+    paid:      { stamp: 'receipt.stampPaid',      label: 'receipt.totalPaid' },
+    refunded:  { stamp: 'receipt.stampRefunded',  label: 'receipt.amountRefunded' },
+    cancelled: { stamp: 'receipt.stampCancelled', label: 'receipt.amountCharged' },
+    unpaid:    { stamp: 'receipt.stampUnpaid',    label: 'receipt.amountDue' },
 };
 
 const s = StyleSheet.create({
     page:          { fontFamily: 'Helvetica', backgroundColor: colors.white, paddingHorizontal: 48, paddingVertical: 40, fontSize: 10, color: colors.mediumText },
     headerRow:     { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingBottom: 20, borderBottomWidth: 1, borderBottomColor: colors.border },
-    brand:         { fontSize: 22, fontFamily: 'Helvetica-Bold', color: colors.indigo, letterSpacing: -0.5 },
+    propertyPhoto: { width: 124, height: 76, objectFit: 'cover', borderRadius: 5, marginRight: 14 },
+    carrierLogo:   { width: 22, height: 22, objectFit: 'contain', marginRight: 6 },
     tagline:       { fontSize: 8, color: colors.lightText, marginTop: 2 },
     receiptTitle:  { fontSize: 16, fontFamily: 'Helvetica-Bold', color: colors.darkText, textAlign: 'right' as const },
     receiptMeta:   { fontSize: 8, color: colors.lightText, textAlign: 'right' as const, marginTop: 2 },
@@ -77,40 +143,43 @@ const s = StyleSheet.create({
 });
 
 export function InvoicePdfDocument(props: InvoicePdfProps) {
-    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal } = props;
+    const { invoiceNumber, issuedDate, billedTo, hotelDetails, flightDetails, bookingRef, bookingType, provider, formattedTotal, paymentState, currencyCode, paidOn, lines, locale } = props;
+    const t = documentText(locale);
+    const logo = receiptLogo(props.brand);
     const showHotel  = !!hotelDetails;
     const showFlight = !!flightDetails;
 
     return (
-        <Document title={`${BRAND} Receipt ${invoiceNumber}`} author={BRAND}>
+        <Document title={`${logo.brand} Receipt ${invoiceNumber}`} author={logo.brand}>
             <Page size="A4" style={s.page}>
 
                 <View style={s.headerRow}>
                     <View>
-                        <Text style={s.brand}>{BRAND}</Text>
-                        <Text style={s.tagline}>Your Travel Partner</Text>
+                        <Image src={readFileSync(logo.file)} style={{ width: logo.width * 0.78, height: 25 }} />
+                        <Text style={s.tagline}>{t('receipt.tagline')}</Text>
                     </View>
                     <View>
-                        <Text style={s.receiptTitle}>BOOKING &amp; PAYMENT RECEIPT</Text>
+                        <Text style={s.receiptTitle}>{t('receipt.title')}</Text>
                         <Text style={s.receiptMeta}>{invoiceNumber}</Text>
                         <Text style={s.receiptMeta}>Issued: {issuedDate}</Text>
                     </View>
                 </View>
 
-                <View style={s.paidStamp}>
-                    <Text style={s.paidText}>PAID</Text>
+                <View style={[s.paidStamp, { borderColor: STAMP_COLOUR[paymentState] }]}>
+                    <Text style={[s.paidText, { color: STAMP_COLOUR[paymentState] }]}>{t(STAMP_KEY[paymentState].stamp)}</Text>
                 </View>
 
                 <View style={s.section}>
-                    <Text style={s.sectionLabel}>Billed to</Text>
+                    <Text style={s.sectionLabel}>{t('receipt.billedTo')}</Text>
                     <Text style={s.nameText}>{billedTo.name || 'Guest'}</Text>
                     {billedTo.email ? <Text style={s.emailText}>{billedTo.email}</Text> : null}
                 </View>
 
                 {showHotel && hotelDetails && (
                     <View style={s.section}>
-                        <Text style={s.sectionLabel}>Hotel Accommodation</Text>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <Text style={s.sectionLabel}>{t('receipt.hotelAccommodation')}</Text>
+                        <View wrap={false} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: colors.bgLight, padding: 10, borderRadius: 6 }}>
+                            {hotelDetails.photo && <Image src={hotelDetails.photo} style={s.propertyPhoto} />}
                             <View style={{ flex: 1 }}>
                                 <Text style={s.hotelPropName}>{hotelDetails.propertyName}</Text>
                                 {hotelDetails.roomName ? <Text style={s.hotelSub}>{hotelDetails.roomName}</Text> : null}
@@ -123,22 +192,25 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
 
                 {showFlight && flightDetails && (
                     <View style={s.section}>
-                        <Text style={s.sectionLabel}>Flight Itinerary</Text>
+                        <Text style={s.sectionLabel}>{t('receipt.flightItinerary')}</Text>
                         <View style={s.tableHeaderRow}>
-                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>Flight</Text>
-                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>Route</Text>
-                            <Text style={[s.tableHeaderCell, { width: '30%' }]}>Date</Text>
+                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>{t('receipt.flight')}</Text>
+                            <Text style={[s.tableHeaderCell, { width: '35%' }]}>{t('receipt.route')}</Text>
+                            <Text style={[s.tableHeaderCell, { width: '30%' }]}>{t('receipt.date')}</Text>
                         </View>
                         {flightDetails.segments.map((seg, i) => (
-                            <View key={i} style={s.tableRow}>
-                                <Text style={[s.tableCellBold, { width: '35%' }]}>{seg.airline}</Text>
-                                <Text style={[s.tableCell, { width: '35%' }]}>{seg.route}</Text>
+                            <View key={i} wrap={false} style={[s.tableRow, { alignItems: 'center', backgroundColor: colors.bgLight, paddingHorizontal: 6 }]}>
+                                <View style={{ width: '35%', flexDirection: 'row', alignItems: 'center' }}>
+                                    {seg.logo && <Image src={seg.logo} style={s.carrierLogo} />}
+                                    <Text style={[s.tableCellBold, { flexShrink: 1 }]}>{seg.airline}</Text>
+                                </View>
+                                <Text style={[s.tableCellBold, { width: '35%' }]}>{seg.route.replace(' → ', '  -  ')}</Text>
                                 <Text style={[s.tableCell, { width: '30%' }]}>{seg.date}</Text>
                             </View>
                         ))}
                         {flightDetails.passengers.length > 0 && (
                             <View style={{ marginTop: 14 }}>
-                                <Text style={s.sectionLabel}>Passengers</Text>
+                                <Text style={s.sectionLabel}>{t('receipt.passengers')}</Text>
                                 {flightDetails.passengers.map((p, i) => (
                                     <View key={i} style={s.passengerRow}>
                                         <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -154,36 +226,55 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                 )}
 
                 <View style={s.refRow}>
-                    <View style={s.refBlock}><Text style={s.refLabel}>Booking Ref</Text><Text style={s.refValue}>{bookingRef}</Text></View>
-                    <View style={s.refBlock}><Text style={s.refLabel}>Type</Text><Text style={s.refValue}>{bookingType}</Text></View>
-                    <View style={s.refBlock}><Text style={s.refLabel}>Provider</Text><Text style={s.refValue}>{provider}</Text></View>
+                    <View style={s.refBlock}><Text style={s.refLabel}>{t('receipt.bookingRef')}</Text><Text style={s.refValue}>{bookingRef}</Text></View>
+                    <View style={s.refBlock}><Text style={s.refLabel}>{t('receipt.type')}</Text><Text style={s.refValue}>{bookingType}</Text></View>
+                    <View style={s.refBlock}><Text style={s.refLabel}>{t('receipt.provider')}</Text><Text style={s.refValue}>{provider}</Text></View>
                 </View>
 
                 <View style={s.section}>
-                    <Text style={s.sectionLabel}>Payment details</Text>
+                    <Text style={s.sectionLabel}>{t('receipt.paymentDetails')}</Text>
                     <View style={s.tableRow}>
-                        <Text style={[s.tableCell, { width: '35%' }]}>Payment provider</Text>
+                        <Text style={[s.tableCell, { width: '35%' }]}>{t('receipt.paymentProvider')}</Text>
                         <Text style={[s.tableCellBold, { width: '65%' }]}>Stripe</Text>
                     </View>
+                    {paidOn ? (
+                        <View style={s.tableRow}>
+                            <Text style={[s.tableCell, { width: '35%' }]}>{t('receipt.paidOn')}</Text>
+                            <Text style={[s.tableCellBold, { width: '65%' }]}>{paidOn}</Text>
+                        </View>
+                    ) : null}
                 </View>
 
+                {(lines ?? []).map((line) => (
+                    <View key={line.label} style={s.tableRow}>
+                        <Text style={[s.tableCell, { width: '65%' }]}>{line.label}</Text>
+                        <Text style={[s.tableCellBold, { width: '35%', textAlign: 'right' }]}>{line.amount}</Text>
+                    </View>
+                ))}
+
                 <View style={s.totalRow}>
-                    <Text style={s.totalLabel}>Total paid</Text>
-                    <Text style={s.totalValue}>{formattedTotal}</Text>
+                    <Text style={s.totalLabel}>{t(STAMP_KEY[paymentState].label)}</Text>
+                    <Text style={s.totalValue}>{formattedTotal} {currencyCode}</Text>
                 </View>
 
                 <View style={s.footer}>
                     <Text style={s.footerText}>
-                        Thank you for booking with {BRAND}. For support, contact{' '}
-                        <Text style={s.footerEmail}>crm@myfarebox.com</Text>
+                        Thank you for booking with {logo.brand}. For support, contact{' '}
+                        <Text style={s.footerEmail}>{SUPPORT_EMAIL}</Text>
                     </Text>
+                    <Text style={[s.footerText, { marginTop: 6 }]}>
+                        {SELLER.legalName}
+                    </Text>
+                    {SELLER.taxId ? (
+                        <Text style={[s.footerText, { marginTop: 2 }]}>Tax identification number: {SELLER.taxId}</Text>
+                    ) : null}
                     <Text style={[s.footerText, { marginTop: 4, opacity: 0.6 }]}>
                         {/* The operating entity, confirmed 2026-09-18: FORHU Inc., which is
                             what the storefront footer, all four legal pages and the
                             TravelgateX contract name. This line previously read "a trading
                             name of CheapestGo Travel Services" — a company that appears
                             nowhere else in any of the three codebases. */}
-                        {BRAND} is a trading name of FORHU Inc.
+                        {logo.brand} is a trading name of FORHU Inc.
                     </Text>
                 </View>
 

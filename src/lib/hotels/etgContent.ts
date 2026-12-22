@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { prisma } from '@/lib/prisma';
 import type {
   RoomGroupEntry, AmenityGroup, MetapolicyStruct, MetapolicyEntry, EtgContent,
@@ -159,7 +160,7 @@ export async function ensureEtgContent(
   }
 
   try {
-    const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+    const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
       method: 'POST',
       headers: { Authorization: `Basic ${etgToken()}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: row.ratehawk_hid, language: 'en' }),
@@ -169,7 +170,7 @@ export async function ensureEtgContent(
       console.warn(`[etg-content] hotel/info ${res.status} for ${hotelId} (hid ${row.ratehawk_hid})`);
       return cached;
     }
-    const json: any = await res.json();
+    const json: any = await supplierJson(res);
     const d = json?.data;
     if (!d) {
       console.warn(`[etg-content] hotel/info: no data for ${hotelId}`);

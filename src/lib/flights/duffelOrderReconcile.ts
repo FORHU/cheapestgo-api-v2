@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Recover the order a timed-out `POST /air/orders` may already have created.
  *
@@ -128,19 +129,19 @@ export async function findOrderFromTimedOutAttempt(
     fetchImpl: typeof fetch = fetch,
 ): Promise<any | null> {
     try {
-        const res = await fetchImpl(`${DUFFEL_ORDERS_URL}?limit=50`, {
+        const res = await supplierFetch('duffel', 'lookup', `${DUFFEL_ORDERS_URL}?limit=50`, {
             headers: {
                 Authorization: `Bearer ${token}`,
                 'Duffel-Version': 'v2',
                 'Content-Type': 'application/json',
             },
             signal: AbortSignal.timeout(20_000),
-        });
+        }, fetchImpl);
         if (!res.ok) {
             console.error(`[reconcile] Duffel order list failed: ${res.status}`);
             return null;
         }
-        const body = await res.json() as { data?: any[] };
+        const body = await supplierJson(res) as { data?: any[] };
         const orders: any[] = body?.data ?? [];
         const match = orders.find(o => orderMatches(o, criteria));
         if (!match) return null;

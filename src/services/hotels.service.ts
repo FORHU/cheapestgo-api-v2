@@ -1,3 +1,5 @@
+import { workflowStep } from '@/lib/observability/workflow';
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { HotelsRepository } from '@/repositories/hotels.repository';
 import type { FeaturedStay } from '@/types/hotels';
 import { hotelCountry } from '@/lib/geo/territories';
@@ -13,7 +15,10 @@ import { toAppError } from '@/services/hotelProviderErrors';
 import { HotelBookingLifecycleService } from '@/services/hotelBookingLifecycle.service';
 import { projectLegacyStatus, type LifecycleActor } from '@/lib/hotels/lifecycle/stateMachine';
 import { computePriceChange } from '@/lib/hotels/priceChange';
-import { attachStayTotals } from '@/lib/hotels/stayTotal';
+import { hotelPricingBrand, hotelQuoteReference, supplierQuoteReference, quoteBelongsToStorefront } from '@/lib/hotels/quoteReference';
+import { resolveMarkup, storedSpec } from '@/lib/markupRules';
+import { hotelMarkupEnabled } from '@/lib/hotels/markupPolicy';
+import { attachStayTotals, hotelDisplayPrices } from '@/lib/hotels/stayTotal';
 import { buildCancelPreview } from '@/lib/policies/cancelPreview';
 import type { LifecycleGuest } from '@/repositories/hotelBookingLifecycle.repository';
 import { groupByRoomName } from '@/lib/hotels/property';
@@ -24,18 +29,26 @@ import { orderRoomPhotosByDistinctiveness } from '@/lib/hotels/roomMatch';
 import { stripe } from '@/lib/stripe';
 import { AppError } from '@/middleware/error.middleware';
 import { prisma } from '@/lib/prisma';
-import { toStripeAmount, fromStripeAmount, hotelServiceFee, PREBOOK_QUOTE_TTL_MS } from '@/lib/pricing';
+import { toStripeAmount, fromStripeAmount, hotelServiceFee, estimatedHotelMarginPhp, HOTEL_MIN_MARGIN_PHP, PREBOOK_QUOTE_TTL_MS } from '@/lib/pricing';
 import { resolveHotelChargeBase } from '@/lib/payments/chargeBase';
 import { nightsBetween } from '@/lib/hotels/nights';
-import { makeStrictConverter } from '@/lib/payments/convertStrict';
+import { makeStrictConverter, ExchangeRateError } from '@/lib/payments/convertStrict';
 import { capAtDisplayedTotal } from '@/lib/payments/chargeBase';
 import { snapshotFromPolicy } from '@/lib/policies/snapshotFromPolicy';
 import { sendTransactionalEmail } from '@/lib/email/send';
-import { buildHotelConfirmationHtml } from '@/lib/email/templates';
+import { buildHotelConfirmationHtml, buildHotelCancellationHtml } from '@/lib/email/templates';
+import { parseTgxOptionToken } from '@/lib/hotels/providers/travelgatex.provider';
+import { propertyContact } from '@/lib/hotels/propertyContact';
+import { hotelPhotoUrl } from '@/lib/receipts/artwork';
+import { bookedHotelPhoto } from '@/lib/receipts/bookingPhotos';
+import { capturePropertySnapshot } from '@/lib/hotels/propertySnapshot';
+import { deskDetailsFor } from '@/lib/hotels/deskDetails';
 import { policyEmailText } from '@/lib/email/policyText';
 import { bookingReferenceFromBytes, isBookingReference, mintBookingReference } from '@/lib/payments/bookingReference';
 import { extractStripeFee, STRIPE_FEE_EXPAND } from '@/lib/payments/stripeFee';
 import { canonicalBrandName } from '@/lib/brand';
+import { normaliseLocale } from '@/lib/i18n/locale';
+import { documentText } from '@/lib/i18n/t';
 import { lockFx } from '@/lib/payments/fxLock';
 import { calculateCancellation } from '@/lib/policies/cancellationEngine';
 import { ExchangeRatesService } from '@/services/exchange-rates.service';
@@ -51,14 +64,14 @@ function getEtgToken(): string {
 
 async function fetchEtgByHid(hid: number): Promise<{ id: string; amenities: string[] } | null> {
     try {
-        const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+        const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
             method:  'POST',
             headers: { 'Authorization': `Basic ${getEtgToken()}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({ hid, language: 'en' }),
             signal:  AbortSignal.timeout(8_000),
         });
         if (!res.ok) return null;
-        const json: any = await res.json();
+        const json: any = await supplierJson(res);
         const d = json?.data;
         if (!d) return null;
         const amenities: string[] = (d.amenity_groups ?? [])
@@ -72,14 +85,14 @@ async function fetchEtgBySlugs(slugs: string[]): Promise<Map<string, string[]>> 
     const map = new Map<string, string[]>();
     if (!slugs.length) return map;
     try {
-        const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+        const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
             method:  'POST',
             headers: { 'Authorization': `Basic ${getEtgToken()}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({ ids: slugs, language: 'en' }),
             signal:  AbortSignal.timeout(12_000),
         });
         if (!res.ok) return map;
-        const json: any   = await res.json();
+        const json: any   = await supplierJson(res);
         const hotels: any[] = json?.data?.hotels ?? [];
         for (const h of hotels) {
             const amenities: string[] = (h.amenity_groups ?? [])
@@ -133,7 +146,7 @@ async function enrichHotelRating(content: {
 
         const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
         if (!res.ok) return null;
-        const json = await res.json() as any;
+        const json = await supplierJson(res) as any;
 
         const candidate = json?.candidates?.[0];
         if (!candidate?.rating) return null;
@@ -185,6 +198,26 @@ function toContentRow(c: ProviderHotelContent) {
     } as any;
 }
 
+/** A date column as `YYYY-MM-DD`, or empty when it is not set. Never throws on a null. */
+function isoDay(value: Date | string | null | undefined): string {
+    if (!value) return '';
+    const d = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+}
+
+/**
+ * The language recorded against a booking, or null.
+ *
+ * Lives on the sale row rather than the lifecycle attempt, so the status endpoint reads across
+ * to it. Never throws: a status lookup must not fail because a language is unreadable.
+ */
+async function bookingLocale(reference: string): Promise<string | null> {
+    try {
+        const row = await prisma.bookings.findFirst({ where: { booking_id: reference }, select: { locale: true } });
+        return row?.locale ?? null;
+    } catch { return null; }
+}
+
 export class HotelsService {
     private repo = new HotelsRepository();
 
@@ -206,11 +239,13 @@ export class HotelsService {
 
     /** The purchase options a confirmation needs that are not people. Undefined fields are left out. */
     private lifecycleDraft(p: {
+        locale?: string;
         adults?: number; children?: number; propertyImage?: string; specialRequests?: string;
         voucherCode?: string; discountAmount?: number; cancellationPolicies?: unknown;
         quotedPrice?: number; board?: string; holderPhone?: string;
     }): Record<string, unknown> {
         return Object.fromEntries(Object.entries({
+            locale: normaliseLocale(p.locale) ?? undefined,
             adults: p.adults, children: p.children, propertyImage: p.propertyImage,
             specialRequests: p.specialRequests, voucherCode: p.voucherCode,
             discountAmount: p.discountAmount, cancellationPolicies: p.cancellationPolicies,
@@ -322,8 +357,11 @@ export class HotelsService {
         bbox?:        [number, number, number, number];
         rung?:        string;
         areaRung?:    string;
+        placeId?:     string;
+        districtName?: string;
+        canonicalCity?: string;
     }) {
-        const results = await this.provider.searchHotels({
+        const [results, retail] = await Promise.all([this.provider.searchHotels({
             cityName:    params.destination,
             checkin:     params.checkIn,
             checkout:    params.checkOut,
@@ -343,7 +381,8 @@ export class HotelsService {
             bbox:        params.bbox,
             rung:        params.rung as any,
             areaRung:    params.areaRung as any,
-        });
+            placeId: params.placeId, areaName: params.districtName || params.destination, parentCity: params.canonicalCity,
+        }), hotelDisplayPrices(params.currency)]);
         await this.repo.recordSearchDemand(
             params.destination.toLowerCase().replace(/\s+/g, '-'),
             params.countryCode ?? 'XX',
@@ -353,8 +392,8 @@ export class HotelsService {
         const nights = nightsBetween(params.checkIn, params.checkOut);
         return {
             ...results,
-            data: attachStayTotals(results.data ?? [], nights),
-            ...(results.allMappable ? { allMappable: attachStayTotals(results.allMappable, nights) } : {}),
+            data: attachStayTotals(results.data ?? [], nights, retail),
+            ...(results.allMappable ? { allMappable: attachStayTotals(results.allMappable, nights, retail) } : {}),
         };
     }
 
@@ -464,11 +503,11 @@ export class HotelsService {
 
     // ââ Property detail âââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
-    async getProperty(hotelId: string, stay: { checkIn: string; checkOut: string; adults?: number; children?: number }) {
+    async getProperty(hotelId: string, stay: { checkIn: string; checkOut: string; currency?: string; adults?: number; children?: number }) {
         const provider = this.provider;
         const providerOwnsContent = provider.capabilities.providesContent;
 
-        const [dbContent, reviews, reviewItems, rawTypesOrNull] = await Promise.all([
+        const [dbContent, reviews, reviewItems, rawTypesOrNull, retail] = await Promise.all([
             providerOwnsContent ? Promise.resolve(null) : this.repo.findHotelContent(hotelId),
             this.repo.findHotelReviews(hotelId),
             this.repo.findHotelReviewItems(hotelId, 20),
@@ -482,6 +521,7 @@ export class HotelsService {
                 // ask a question the search had not — see `getRates`.
                 currency:    'USD',
             }).catch(() => null),
+            hotelDisplayPrices(stay.currency),
         ]);
 
         const providerContent = providerOwnsContent ? await provider.getHotelDetails(hotelId) : null;
@@ -540,10 +580,11 @@ export class HotelsService {
             ...room,
             // The price of the whole stay, beside the per-night figure the cards print, so
             // nothing has to multiply a rounded nightly rate back up to learn what is billed.
+            retail: retail(room.price, room.currency, nights),
             stayTotal: room.price,
             nights,
             price: room.price / nights,
-            rates: room.rates.map((rate) => ({ ...rate, stayTotal: rate.price, price: rate.price / nights })),
+            rates: room.rates.map((rate) => ({ ...rate, retail: retail(rate.price, rate.currency, nights), stayTotal: rate.price, price: rate.price / nights })),
         }));
 
         const etg = providerContent ? null : await withTimeout(ensureEtgContent(hotelId, content), 8_000);
@@ -603,6 +644,7 @@ export class HotelsService {
     // ââ Pre-book (validate + quote) âââââââââââââââââââââââââââââââââââââââââââ
 
     async preBook(params: {
+        locale?:   string;
         offerId:   string;
         currency?: string;
         roomName?: string;
@@ -610,6 +652,7 @@ export class HotelsService {
         children?: number;
         /** The stay total the traveller was shown, in `currency`. Compared to what it is now. */
         expectedTotal?: number;
+        expectedChargedTotal?: number;
     }) {
         const adults   = params.adults   ?? 2;
         const children = params.children ?? 0;
@@ -628,10 +671,12 @@ export class HotelsService {
         // the client's payload, so the Stripe base comes from the supplier instead of the
         // browser. Failing to record must not fail the prebook: checkout rejects a prebookId it
         // has no quote for, so the worst case is the customer retrying.
-        const prebookId = quote.prebookRef;
+        const markupEnabled = await hotelMarkupEnabled();
+        const markup = await resolveMarkup({ product: 'hotel', brand: hotelPricingBrand() });
+        const prebookId = hotelQuoteReference(quote.prebookRef, markupEnabled);
         try {
             await this.repo.savePrebookQuote({
-                prebookId,
+                prebookId, markupEnabled, markupSpec: markup.spec, markupRuleId: markup.ruleId,
                 net:       quote.price.net,
                 gross:     quote.price.gross,
                 currency:  quote.price.currency,
@@ -655,11 +700,10 @@ export class HotelsService {
         try {
             // Rates are needed to convert the room, and — because the fee's flat part is
             // quoted in USD — whenever the display currency is not USD at all.
-            const needsRates = quotedCurrency !== displayCurrency || displayCurrency !== 'USD';
-            const convert = makeStrictConverter(needsRates ? await new ExchangeRatesService().getLiveRates() : null);
+            const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
             const to = (n: number) => Math.round(convert(n, quotedCurrency, displayCurrency) * 100) / 100;
             const total = to(quotedTotal);
-            const fee   = hotelServiceFee(total, displayCurrency, convert);
+            const fee   = hotelServiceFee(total, displayCurrency, convert, markupEnabled, markup.spec);
             display = {
                 currency:     displayCurrency,
                 subtotal:     to(quotedSubtotal),
@@ -679,8 +723,9 @@ export class HotelsService {
         // kind of number. Without a converted figure and a different currency there is nothing
         // honest to compare against, and the answer is absent rather than a guess.
         const priceChange = computePriceChange({
-            expected: params.expectedTotal,
-            current:  display ? Number(display.total) : (quotedCurrency === displayCurrency ? quotedTotal : Number.NaN),
+            expected: params.expectedChargedTotal ?? params.expectedTotal,
+            current: params.expectedChargedTotal != null ? Number(display?.chargedTotal)
+                : display ? Number(display.total) : (quotedCurrency === displayCurrency ? quotedTotal : Number.NaN),
             currency: displayCurrency,
         });
 
@@ -709,6 +754,7 @@ export class HotelsService {
     // ââ Create Stripe Payment Intent ââââââââââââââââââââââââââââââââââââââââââ
 
     async createPayment(params: {
+        locale?:         string;
         userId:          string;
         prebookId:       string;
         amount:          number;
@@ -793,18 +839,19 @@ export class HotelsService {
         // `params.amount` is what the browser says it displayed: client-controlled, and
         // computed with client-side FX. Charge from the supplier quote recorded at
         // prebook instead, converting it here (ADR-0021).
+        if (!quoteBelongsToStorefront(params.prebookId)) {
+            throw new AppError(409, 'Please refresh the hotel quote.', 'QUOTE_NOT_FOUND');
+        }
         const quote = await this.repo.findPrebookQuote(params.prebookId);
 
-        // Rates are only needed when the quote is in another currency; fetching them
-        // unconditionally would make a same-currency booking fail on an FX outage.
-        const needsFx = !!quote && String(quote.currency).toUpperCase() !== params.currency.toUpperCase();
-        const rates   = needsFx ? await new ExchangeRatesService().getLiveRates() : null;
+        // Even a USD room needs PHP rates to value the margin target.
+        const convert = makeStrictConverter(await new ExchangeRatesService().getLiveRates());
 
         const resolved = resolveHotelChargeBase(
             quote,
             params.amount,
             params.currency,
-            makeStrictConverter(rates),
+            convert,
         );
 
         if (!resolved.ok) {
@@ -829,15 +876,16 @@ export class HotelsService {
         // lower rate, and the gap it spent is now an earmarked provision against
         // TravelgateX's incoming connection fee (ADR-0036).
         //
-        // Through hotelServiceFee, which is also what prebook's display block uses — the fee
-        // shown and the fee charged are one function of one base. The flat $0.40 of
-        // ADR-0036 is charged; this used to pass zero.
-        const fee = hotelServiceFee(
-            resolved.base,
-            params.currency,
-            // The flat part is quoted in USD, so it needs rates even when the room did not.
-            makeStrictConverter(params.currency.toUpperCase() === 'USD' ? null : (rates ?? await new ExchangeRatesService().getLiveRates())),
-        );
+        const supplierBase = resolved.base + resolved.absorbed;
+        let fee;
+        try {
+            const priceBase = quote?.markup_enabled === false ? resolved.base : supplierBase;
+            // The terms the quote was shown with; a quote from before rules existed has none stored.
+            fee = hotelServiceFee(priceBase, params.currency, convert, quote?.markup_enabled, storedSpec(quote) ?? undefined);
+        } catch (err) {
+            if (!(err instanceof ExchangeRateError)) throw err;
+            throw new AppError(503, 'Exchange rates are unavailable. Please refresh your quote.', 'FX_UNAVAILABLE');
+        }
 
         // The customer is never billed above the total they were shown, fee included.
         const shown = capAtDisplayedTotal(fee.chargedTotal, params.displayedTotal, params.currency);
@@ -849,13 +897,28 @@ export class HotelsService {
             });
         }
 
+        const markupAmount = quote?.markup_enabled === false ? 0
+            : Math.max(0, Math.round((shown.total - supplierBase) * 100) / 100);
         const pricing = {
-            originalPrice: resolved.base,
+            originalPrice: supplierBase,
             chargedPrice:  shown.total,
-            markupAmount:  Math.round((shown.total - resolved.base) * 100) / 100,
-            markupRate:    fee.markupRate,
+            markupAmount,
+            markupRate:    supplierBase > 0 ? markupAmount / supplierBase : 0,
             capped:        fee.capped,
         };
+        let estimatedMarginPhp: number | null = null;
+        try {
+            estimatedMarginPhp = estimatedHotelMarginPhp(supplierBase, pricing.chargedPrice, params.currency, convert);
+        } catch (err) {
+            if (quote?.markup_enabled !== false || !(err instanceof ExchangeRateError)) throw err;
+        }
+        if (quote?.markup_enabled !== false && estimatedMarginPhp !== null && estimatedMarginPhp < HOTEL_MIN_MARGIN_PHP) {
+            if (shown.total < fee.chargedTotal && !fee.capped) {
+                throw new AppError(409, 'Please review the updated hotel total.', 'PRICE_CHANGED',
+                    { serverPrice: fee.chargedTotal, currency: params.currency });
+            }
+            console.warn('[hotel-pricing] Estimated margin below target', { estimatedMarginPhp, currency: params.currency, capped: fee.capped });
+        }
         const stripeAmount = toStripeAmount(pricing.chargedPrice, params.currency);
 
         console.log(`[create-payment] Hotel pricing: original=${pricing.originalPrice} ${params.currency}, charged=${pricing.chargedPrice}, markup=${(pricing.markupRate * 100).toFixed(1)}%${pricing.capped ? ' (CAPPED)' : ''}${params.bundleFlightId ? ' (bundled with a flight — no longer discounted)' : ''}`);
@@ -906,6 +969,7 @@ export class HotelsService {
             automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
         }, { idempotencyKey });
 
+        workflowStep('booking', 'started', paymentIntent.id, true);
         // The attempt, opened beside the sale it may become. Best-effort and never fatal:
         // the charge exists either way, and a missing record is a gap, not a failed payment.
         const attempt = await this.lifecycle.open({
@@ -920,7 +984,7 @@ export class HotelsService {
             roomName:        params.roomName ?? null,
             checkIn:         params.checkIn ?? null,
             checkOut:        params.checkOut ?? null,
-            draft:           this.lifecycleDraft(params),
+            draft:           { ...this.lifecycleDraft(params), estimatedMarginPhp },
         });
         if (attempt && params.holder) {
             await this.lifecycle.saveInputs(
@@ -972,6 +1036,12 @@ export class HotelsService {
         board?:               string;
         /** The holder's number, dial code included. Kept with the booking, not sent to the supplier. */
         holderPhone?:         string;
+        /**
+         * The language the traveller was reading, from the storefront's URL. Recorded so the
+         * documents this booking produces can one day be written in it; nothing reads it yet.
+         * An unrecognised value is dropped rather than refusing a booking (#247).
+         */
+        locale?:              string;
     }, opts: { actor?: LifecycleActor } = {}) {
         const pi = await stripe.paymentIntents.retrieve(params.paymentIntentId);
         if (pi.metadata.userId !== params.userId) throw new AppError(403, 'Payment does not belong to this user', 'FORBIDDEN');
@@ -1069,7 +1139,7 @@ export class HotelsService {
                 );
             }
             booking = await this.provider.book({
-                prebookRef: params.prebookId,
+                prebookRef: supplierQuoteReference(params.prebookId),
                 clientRef:  clientReference,
                 holder:     params.holder,
                 guests:     [...adultGuests, ...childGuests],
@@ -1094,22 +1164,46 @@ export class HotelsService {
 
         const bookingId     = clientRef;
         const supplierRef   = booking.supplierRef;
-        const hotelCode     = booking.hotelCode ?? null;
+        // The supplier does not always echo the hotel code back on a book, and the option token
+        // always carries it (segment `d`). Without it nothing can reach `hotel_content`, so the
+        // voucher prints no address, no phone and no desk hours - the three things a guest
+        // standing at a counter actually needs - and the cancellation loses its hotelCode too.
+        const hotelCode     = booking.hotelCode ?? parseTgxOptionToken(params.prebookId).hotelCode ?? null;
         const rawStatus     = (booking.status || 'confirmed').toLowerCase();
         const bookingStatus = (['confirmed', 'pending'].includes(rawStatus) ? rawStatus : 'confirmed') as string;
 
         const tgxPrice = booking.price?.gross || booking.price?.net || 0; // supplier cost
 
         // Price change guard (>5%)
-        if (params.quotedPrice && params.quotedPrice > 0 && tgxPrice > 0) {
-            if (tgxPrice > params.quotedPrice * 1.05) {
-                console.warn(`[confirm] Price increased beyond threshold: quoted=${params.quotedPrice} booked=${tgxPrice}`);
-                // The supplier has already booked, so this is not a clean "no": it needs a person.
-                if (paidReference && claimed) {
-                    await this.lifecycle.flagPriceMoved(paidReference, params.quotedPrice, tgxPrice, actor);
-                }
-                return { success: false, errorCode: 'price_changed', oldPrice: params.quotedPrice, newPrice: tgxPrice };
+        //
+        // The supplier's prebook price against the supplier's book price, both in the Supplier
+        // Currency. `hotel_prebook_quotes` holds what it quoted when the option was held, and
+        // that is the only figure a later supplier figure means anything against.
+        //
+        // It used to compare `quotedPrice` — the browser's placeholder total, in the Charge
+        // Currency — with the supplier's own figure. Those are routinely different units
+        // (ADR-0021), so on 2026-12-03 a ₱20,014 room booked against a $375.07 quote cleared
+        // the 5% threshold on the mismatch alone: the supplier had not moved its price. That
+        // stranded a confirmed reservation at NEEDS_REVIEW with $313.19 uncaptured for six days
+        // (CG-EK8YNF). Skipping the comparison whenever the currencies differed stopped the
+        // misfire, but left the guard switched off for every cross-currency booking — which is
+        // the whole of AirangGo, charging KRW against suppliers that quote in USD. Comparing
+        // like with like is what makes it safe to run everywhere, which is where it belongs.
+        const prebookQuote   = await this.repo.findPrebookQuote(params.prebookId);
+        const bookedCurrency = (booking.price?.currency ?? '').toUpperCase();
+        const quotedCurrency = (prebookQuote?.currency ?? '').toUpperCase();
+        const quotedGross    = prebookQuote?.gross ?? 0;
+        // No prebook row, or the supplier answered in a currency it did not quote in. Guessing
+        // either waves through a real price move or refuses a good booking, and the hotel sweep
+        // is already watching for the reservation this would have parked.
+        const comparable     = quotedCurrency !== '' && quotedCurrency === bookedCurrency;
+        if (comparable && quotedGross > 0 && tgxPrice > 0 && tgxPrice > quotedGross * 1.05) {
+            console.warn(`[confirm] Price increased beyond threshold: quoted=${quotedGross} booked=${tgxPrice} ${bookedCurrency}`);
+            // The supplier has already booked, so this is not a clean "no": it needs a person.
+            if (paidReference && claimed) {
+                await this.lifecycle.flagPriceMoved(paidReference, quotedGross, tgxPrice, bookedCurrency, actor);
             }
+            return { success: false, errorCode: 'price_changed', oldPrice: quotedGross, newPrice: tgxPrice };
         }
 
         // Prefer actual Stripe PI amount over TGX supplier price
@@ -1162,7 +1256,14 @@ export class HotelsService {
         // Keep the supplier's currency and the markup actually quoted on this charge together.
         // The card and the supplier can settle in different currencies.
         const markup = pi.metadata?.markupAmount?.trim();
+        const original = pi.metadata?.originalPrice?.trim();
+        const originalPrice = original && Number.isFinite(Number(original)) && Number(original) > 0
+            && pi.currency?.toUpperCase() === storedCurrency ? Number(original) : null;
         const reportAmounts = {
+            ...(originalPrice !== null ? { originalPrice } : {}),
+            // This uses the FX fixed for checkout, adjusted to the amount actually booked.
+            ...(originalPrice !== null && comparable && quotedGross > 0 && tgxPrice > 0
+                ? { supplierCostAtCheckoutFx: originalPrice * tgxPrice / quotedGross } : {}),
             ...(booking.price?.currency ? { supplierCurrency: booking.price.currency } : {}),
             ...(markup && Number.isFinite(Number(markup)) && pi.currency?.toUpperCase() === storedCurrency
                 ? { markupAmount: Number(markup) } : {}),
@@ -1173,14 +1274,17 @@ export class HotelsService {
 
         // Save booking to DB (non-fatal â provider already confirmed)
         const providerConfirmed = true;
+        const savedPhoto = hotelPhotoUrl(params.propertyImage);
         let bookingRow: { id: string } | null = null;
         try {
             bookingRow = await prisma.bookings.create({
                 data: {
                     booking_id:        bookingId,
+                    source_brand:      canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME),
+                    locale:            normaliseLocale(params.locale),
                     user_id:           params.userId,
                     property_name:     params.propertyName || '',
-                    property_image:    params.propertyImage ?? null,
+                    property_image:    savedPhoto,
                     room_name:         params.roomName || '',
                     check_in:          new Date(params.checkIn),
                     check_out:         new Date(params.checkOut),
@@ -1228,7 +1332,6 @@ export class HotelsService {
                     fx_rate:        fx.fx_rate,
                     fx_captured_at: fx.fx_captured_at,
                     fx_source:      fx.fx_source,
-                    source_brand:   process.env.BRAND_NAME ?? 'CheapestGo',
                 },
             });
         } catch (fxErr) {
@@ -1253,10 +1356,46 @@ export class HotelsService {
         // booking exists and the money has moved, so a mail outage must not turn a
         // successful booking into a failed response. A send that fails leaves a row in
         // email_logs for the retry job rather than disappearing.
+        // The property's own address, phone and desk hours. Read now rather than trusted from
+        // the request: these belong to the property, not to the booking. Best-effort on purpose,
+        // because a confirmation that is missing a phone number is still a confirmation.
+        // The property as the supplier describes it today, kept with the booking so every
+        // document it produces says the same thing for as long as the booking exists. The
+        // catalogue is shared and mutable and three different jobs write different columns
+        // of it; this is the booking's own copy. Best-effort: the money has moved and the
+        // booking is recorded, so a supplier that will not answer costs a phone number.
+        const [snapshot, propertyImage] = await Promise.all([
+            capturePropertySnapshot(hotelCode), bookedHotelPhoto(savedPhoto, hotelCode),
+        ]);
+        if (!savedPhoto && propertyImage && bookingRow) {
+            await prisma.bookings.update({ where: { id: bookingRow.id }, data: { property_image: propertyImage } })
+                .catch((err: Error) => console.error('[confirm] could not store property photo:', err.message));
+        }
+        if (snapshot) {
+            await prisma.hotel_bookings
+                .update({ where: { booking_reference: bookingId }, data: { property_snapshot: snapshot as never } })
+                .catch((err: any) => console.error('[confirm] could not store the property snapshot:', err?.message));
+        }
+
+        // Falls back to the catalogue for a booking whose snapshot could not be taken.
+        const property = snapshot
+            ? { address: [snapshot.address, snapshot.city, snapshot.country].filter(Boolean).join(', ') || null,
+                phone: snapshot.phone, checkInTime: snapshot.checkInTime, checkOutTime: snapshot.checkOutTime }
+            : await propertyContact(hotelCode);
+
+        // Everyone on the reservation, lead guest first and no one twice: the holder is usually
+        // also the first occupant, and the supplier holds all of them.
+        const guestNames = [
+            `${params.holder.firstName} ${params.holder.lastName}`.trim(),
+            ...(params.guests ?? []).map((g) => `${g.firstName} ${g.lastName}`.trim()),
+        ].filter((name, i, all) => name.length > 0 && all.indexOf(name) === i);
+
         void sendTransactionalEmail({
             bookingId,
             to:        params.holder.email,
-            subject:   `Booking Confirmed — ${params.propertyName || 'your stay'}`,
+            subject:   ((tx) => tx('subject.confirmed', {
+                hotel: params.propertyName || tx('subject.fallbackStay'),
+            }))(documentText(normaliseLocale(params.locale))),
             emailType: 'confirmation',
             receipt: bookingRow?.id ? { bookingId: bookingRow.id, type: 'hotel' } : undefined,
             html: buildHotelConfirmationHtml({
@@ -1264,7 +1403,15 @@ export class HotelsService {
                 bookingDbId:     bookingRow?.id ?? null,
                 guestName:       `${params.holder.firstName} ${params.holder.lastName}`.trim(),
                 propertyName:    params.propertyName || '',
-                propertyImage:   params.propertyImage ?? null,
+                propertyImage,
+                locale:            normaliseLocale(params.locale),
+                propertyAddress:   property.address,
+                propertyPhone:     property.phone,
+                checkInTime:       property.checkInTime,
+                checkOutTime:      property.checkOutTime,
+                supplierReference: supplierRef ?? null,
+                guestNames,
+                board:             params.board ?? null,
                 roomName:        params.roomName || '',
                 checkIn:         params.checkIn,
                 checkOut:        params.checkOut,
@@ -1274,7 +1421,7 @@ export class HotelsService {
                 totalPrice,
                 currency:        storedCurrency,
                 discountAmount:  params.discountAmount ?? 0,
-                policyText:      policyEmailText(terms),
+                policyText:      policyEmailText(terms, normaliseLocale(params.locale)),
                 specialRequests: params.specialRequests ?? null,
             }),
         }).catch((err) => console.error('[confirm] Confirmation email failed:', err?.message));
@@ -1290,6 +1437,17 @@ export class HotelsService {
                 policySummary: isRefundable ? 'Refundable rate' : 'Non-refundable rate',
                 totalPrice,
                 currency:     storedCurrency,
+                // What the guest needs at a front desk, which until 2026-12-11 only the
+                // confirmation email carried. Our reference means nothing to the property:
+                // it holds the reservation under the supplier's number, and a traveller
+                // cannot be expected to guess it. Same values the email is built from.
+                supplierReference: supplierRef ?? null,
+                propertyAddress:   property.address,
+                propertyPhone:     property.phone,
+                checkInTime:       property.checkInTime,
+                checkOutTime:      property.checkOutTime,
+                board:             params.board ?? null,
+                guestNames,
             },
         };
     }
@@ -1507,6 +1665,49 @@ export class HotelsService {
 
         await this.lifecycle.recordCancelEnd(bookingRef, finalStatus, actor);
 
+        // Tell the guest. `refund` and `cancellation` were declared as email types and never
+        // sent by anything: a booking could be cancelled and the money returned in silence,
+        // and thirteen refunded customers on production had been. Sent after the status is
+        // final so the attached receipt is stamped REFUNDED or CANCELLED rather than PAID.
+        //
+        // Fire-and-forget, like the confirmation: the booking is already cancelled and the
+        // money has already moved, so a mail outage must not turn that into a failed response.
+        const outcome = stripeRefundId ? 'refunded' as const
+            : stripeError ? 'failed' as const
+            : 'no_refund' as const;
+        try {
+        void sendTransactionalEmail({
+            bookingId: bookingRef,
+            to:        booking.holder_email,
+            subject:   ((tx) => tx('subject.cancelled', {
+                hotel: booking.property_name || tx('subject.fallbackStay'),
+            }))(documentText(booking.locale)),
+            emailType: outcome === 'no_refund' ? 'cancellation' : 'refund',
+            receipt:   { bookingId: booking.id, type: 'hotel' },
+            html: buildHotelCancellationHtml({
+                brand: booking.source_brand,
+                bookingRef,
+                bookingDbId:       booking.id,
+                guestName:         `${booking.holder_first_name ?? ''} ${booking.holder_last_name ?? ''}`.trim(),
+                propertyName:      booking.property_name ?? '',
+                checkIn:           isoDay(booking.check_in),
+                checkOut:          isoDay(booking.check_out),
+                supplierReference: (booking.provider_metadata as { supplierRef?: string } | null)?.supplierRef ?? null,
+                currency:          cancellation.currency,
+                totalPrice:        Number(booking.charged_price ?? booking.total_price ?? 0),
+                refundAmount:      cancellation.refundAmount,
+                penaltyAmount:     cancellation.penaltyAmount,
+                outcome,
+                locale:            booking.locale,
+            }),
+        }).catch((err) => console.error('[cancel] cancellation email failed:', err?.message));
+        } catch (mailErr: any) {
+            // The booking is cancelled and the money has already moved. A guest who was not
+            // emailed is a support call; a throw here would be a cancellation that reports
+            // failure after succeeding, and someone cancelling twice.
+            console.error('[cancel] could not build the cancellation email:', mailErr?.message);
+        }
+
         return {
             success: true,
             data: {
@@ -1547,10 +1748,12 @@ export class HotelsService {
 
         const params = await this.lifecycle.confirmParamsFor(record);
         if (!params) {
+            workflowStep('confirmation', 'pending', paymentIntentId);
             return { handled: true, completed: false, reason: 'awaiting the traveller\'s details', reference: record.reference };
         }
 
         const result: any = await this.confirmBooking(params as any, { actor: 'webhook' });
+        workflowStep('confirmation', result?.success === true ? (result.data?.status === 'pending' ? 'pending' : 'succeeded') : 'failed', paymentIntentId);
         return {
             handled: true, completed: result?.success === true, reference: record.reference,
             ...(result?.success === true ? {} : { reason: result?.error ?? 'not completed' }),
@@ -1569,12 +1772,15 @@ export class HotelsService {
         if (attempt) {
             if (attempt.userId !== userId) throw new AppError(404, 'Booking not found', 'BOOKING_NOT_FOUND');
             const history = await this.lifecycle.repo.events(reference);
+            const desk = await deskDetailsFor(reference);
             return {
                 success: true,
                 data: {
+                    ...desk,
                     reference,
                     status:        attempt.status,
                     bookingStatus: projectLegacyStatus(attempt.status),
+                    locale:        await bookingLocale(reference),
                     provider:      attempt.provider,
                     currency:      attempt.currency,
                     failure:       attempt.failureCode
@@ -1588,7 +1794,7 @@ export class HotelsService {
 
         const row = await prisma.bookings.findFirst({
             where:  { booking_id: reference, user_id: userId },
-            select: { booking_id: true, status: true, updated_at: true, provider: true, currency: true },
+            select: { booking_id: true, status: true, updated_at: true, provider: true, currency: true, locale: true },
         }).catch(() => null);
         if (!row) throw new AppError(404, 'Booking not found', 'BOOKING_NOT_FOUND');
 
@@ -1596,12 +1802,15 @@ export class HotelsService {
             confirmed: 'CONFIRMED', cancelled: 'CANCELLED',
             cancelled_refunded: 'REFUNDED', cancelled_refund_failed: 'REFUND_FAILED',
         };
+        const desk = await deskDetailsFor(reference);
         return {
             success: true,
             data: {
+                ...desk,
                 reference,
                 status:        legacyToLifecycle[row.status ?? ""] ?? null,
                 bookingStatus: row.status,
+                locale:        row.locale ?? null,
                 provider:      row.provider,
                 currency:      row.currency,
                 failure:       null,
