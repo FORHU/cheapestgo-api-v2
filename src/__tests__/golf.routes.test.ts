@@ -50,6 +50,7 @@ import adminGolfRoutes from '@/routes/admin-golf.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 import { AppError } from '@/middleware/error.middleware';
 import { CourseHasBookingsError, SlugTakenError } from '@/repositories/golf.repository';
+import { PartnerUnavailableError } from '@/lib/golf/partner/types';
 
 let server: Server;
 let base = '';
@@ -190,6 +191,14 @@ describe('tee times', () => {
     it('answers 404 for a course that cannot have tee times', async () => {
         teeTimes.availability.mockResolvedValue(null);
         expect((await call('GET', '/golf/courses/draft/tee-times')).status).toBe(404);
+    });
+
+    it("answers 503 when a partner's tee times cannot be had, so the page offers Retry and Book", async () => {
+        teeTimes.availability.mockRejectedValue(new PartnerUnavailableError('Deemples answered 502'));
+        const res = await call('GET', '/golf/courses/palm-ridge-golf-club/tee-times?date=2026-12-24');
+        expect(res.status).toBe(503);
+        expect(res.body).toMatchObject({ error: 'PARTNER_UNAVAILABLE' });
+        expect(JSON.stringify(res.body)).not.toContain('502');
     });
 
     it("lists, adds and deletes a course's schedules for an admin only", async () => {

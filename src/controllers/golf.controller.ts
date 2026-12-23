@@ -7,6 +7,7 @@ import { courseExtrasSchema } from '@/lib/golf/extras';
 import { scheduleInputSchema } from '@/lib/golf/scheduleInput';
 import { isIsoDate } from '@/lib/golf/time';
 import { DEFAULT_PLAYERS } from '@/lib/golf/rules';
+import { PartnerUnavailableError } from '@/lib/golf/partner/types';
 import { CourseHasBookingsError, SlugTakenError } from '@/repositories/golf.repository';
 import { GolfService } from '@/services/golf.service';
 import { GolfTeeTimesService } from '@/services/golfTeeTimes.service';
@@ -32,6 +33,10 @@ const teeTimesQuery = z.object({
 });
 
 const notFound = () => new AppError(404, 'Golf course not found', 'NOT_FOUND');
+
+/** A partner's tee times could not be had. The page offers Retry, and Book on the partner's site. */
+const partnerUnavailable = () =>
+    new AppError(503, "The partner's tee times could not be loaded. Try again, or book on the partner's site.", 'PARTNER_UNAVAILABLE');
 
 /** A taken slug is a mistake in one field, so it is reported against that field. */
 function asHttp(err: unknown): unknown {
@@ -64,7 +69,7 @@ export class GolfController {
             const day = await this.teeTimes.availability(req.params.slug, { date, players, currency });
             if (!day) throw notFound();
             res.json({ success: true, data: day });
-        } catch (err) { next(err); }
+        } catch (err) { next(err instanceof PartnerUnavailableError ? partnerUnavailable() : err); }
     };
 
     adminListSchedules = async (req: Request, res: Response, next: NextFunction) => {
