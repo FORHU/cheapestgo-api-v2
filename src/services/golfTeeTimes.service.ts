@@ -3,19 +3,27 @@
  * past the lead time the team needs and inside the course's booking window, and priced all-in per
  * player in the currency the visitor chose (v1 ADR-0047, ADR-0051).
  *
+ * A partner course's tee times ("Partner Course") are the partner's: its open days and its tee times
+ * on a day, asked for through golfPartner.service, priced as the partner charges them, and booked on
+ * its site. Their ids (`dm-…`) are not ours, and our bookings refuse them.
+ *
  * Nothing is held or sold here; piece 2b's bookings take spots from these tee times.
  */
 
 import { AppError } from '@/middleware/error.middleware';
+import { logger } from '@/lib/logger';
 import { makeStrictConverter } from '@/lib/payments/convertStrict';
 import { roundToCurrency } from '@/lib/pricing';
 import { expandSchedule } from '@/lib/golf/schedule';
 import { addDays, localDate, localTime, zonedTimeToUtc } from '@/lib/golf/time';
 import { MIN_LEAD_HOURS, listingRange, spacedForParty } from '@/lib/golf/rules';
 import { quoteGolf } from '@/lib/golf/quote';
+import { partnerPrice, type PartnerPrice } from '@/lib/golf/partner/pricing';
+import { partnerCourseId, type PartnerCourse, type PartnerDay, type PartnerOpenDay, type PartnerTeeTime } from '@/lib/golf/partner/types';
 import type { ScheduleInput } from '@/lib/golf/scheduleInput';
 import { ExchangeRatesService, type RatesResult } from '@/services/exchange-rates.service';
-import { GolfRepository } from '@/repositories/golf.repository';
+import { partnerCourseAt, partnerDay, partnerOpenDays } from '@/services/golfPartner.service';
+import { GolfRepository, type GolfCourse } from '@/repositories/golf.repository';
 import {
     GolfTeeTimesRepository,
     type NewTeeTime,
@@ -41,6 +49,25 @@ export interface TeeTimeOffer {
     spotsLeft:      number;
     allInPerPlayer: number | null;
     currency:       string | null;
+    /** A partner's tee time: what the partner charges and needs. Null for ours. */
+    partner:        PartnerOfferDetails | null;
+}
+
+/** What the course page needs to send a golfer to a partner's tee time (app-v2 spec §6.10). */
+export interface PartnerOfferDetails {
+    minPlayers:  number;
+    /** Null for a simulator bay. */
+    holes:       number | null;
+    /** The party's total, in the offer's currency. */
+    partyTotal:  number;
+    /** What the partner will charge, in the course's currency. */
+    local:       { currency: string; partyTotal: number };
+    /** Each price group per player, in the offer's currency, when the partner has more than one. */
+    priceGroups: { label: string; perPlayer: number }[];
+    /** Paid at the course on the day, in the course's currency: listed, never added. */
+    payAtCourse: { label: string; amount: number; currency: string; sharedBy: number | null }[];
+    /** The partner's own words, shown as plain text. */
+    note:        string | null;
 }
 
 export interface Availability {
@@ -50,8 +77,27 @@ export interface Availability {
     firstDate: string;
     lastDate:  string;
     players:   number;
+    /** A partner course's days with tee times, when the partner said which; null for ours. */
+    openDates: string[] | null;
     teeTimes:  TeeTimeOffer[];
 }
+
+type DayQuery = { date?: string; players: number; currency?: string };
+
+/** Where a partner course and its days come from (golfPartner.service); replaceable in tests. */
+export interface PartnerSource {
+    course(slug: string): Promise<PartnerCourse | null>;
+    openDays(courseId: string, month: string): Promise<PartnerOpenDay[] | null>;
+    day(courseId: string, date: string): Promise<PartnerDay>;
+}
+
+let catalogue: GolfRepository | null = null;
+const partnerSource: PartnerSource = {
+    // Whether a partner course is one of ours is asked of all of our published courses.
+    course:   (slug) => partnerCourseAt(slug, () => (catalogue ??= new GolfRepository()).listPublished()),
+    openDays: partnerOpenDays,
+    day:      partnerDay,
+};
 
 /** R3: a published course keeps at least one schedule, so it stays bookable. */
 const keepsLastPublishedSchedule = ({ status, scheduleCount }: ScheduleDeleteFacts) =>
@@ -62,6 +108,7 @@ export class GolfTeeTimesService {
         private readonly repo: TeeTimeStore = new GolfTeeTimesRepository(),
         private readonly courses: CourseLookup = new GolfRepository(),
         private readonly rates: () => Promise<RatesResult | null> = () => new ExchangeRatesService().getLiveRates(),
+        private readonly partner: PartnerSource = partnerSource,
     ) {}
 
     /** A course's schedules, or null for a course that is not there. */
@@ -126,21 +173,23 @@ export class GolfTeeTimesService {
     }
 
     /**
-     * The open tee times on one course-local date, spaced for this party: a round apart, so a smaller party,
-     * who play faster, are offered more of them. Null for a course that is not published and
-     * bookable. A missing date means the first date that has an open tee time (tomorrow's morning
-     * tee times are often inside the lead time, so the first date in range can be empty), or the first
-     * date in range when there are none; a date outside the range is answered for the nearer end.
+     * The open tee times on one course-local date. Null for a slug that is neither a published,
+     * bookable course of ours nor a partner course. Ours: spaced for this party, a round apart, so a
+     * smaller party, who play faster, are offered more of them; a missing date means the first date
+     * that has an open tee time (tomorrow's morning tee times are often inside the lead time, so the
+     * first date in range can be empty), or the first date in range when there are none; a date
+     * outside the range is answered for the nearer end. A partner's: see partnerAvailability.
      */
-    async availability(
-        slug: string,
-        { date, players, currency }: { date?: string; players: number; currency?: string },
-        now = new Date(),
-    ): Promise<Availability | null> {
+    async availability(slug: string, query: DayQuery, now = new Date()): Promise<Availability | null> {
         const course = await this.courses.findBySlug(slug);
-        if (!course || course.status !== 'published' || !course.bookable || !course.timezone) return null;
+        if (course?.status === 'published') {
+            return course.bookable && course.timezone ? this.ownAvailability(course, course.timezone, query, now) : null;
+        }
+        const theirs = await this.partner.course(slug);
+        return theirs ? this.partnerAvailability(theirs, query, now) : null;
+    }
 
-        const tz = course.timezone;
+    private async ownAvailability(course: GolfCourse, tz: string, { date, players, currency }: DayQuery, now: Date): Promise<Availability> {
         const { firstDate, lastDate } = listingRange(now, tz, course.bookingWindowDays);
         const earliest = now.getTime() + MIN_LEAD_HOURS * HOUR;
         const latest   = now.getTime() + (course.bookingWindowDays + 1) * 24 * HOUR;
@@ -192,9 +241,119 @@ export class GolfTeeTimesService {
                 spotsLeft: t.spotsLeft,
                 allInPerPlayer,
                 currency:  shownIn,
+                partner:   null,
             };
         });
 
-        return { timezone: tz, date: day, firstDate, lastDate, players, teeTimes };
+        return { timezone: tz, date: day, firstDate, lastDate, players, openDates: null, teeTimes };
     }
+
+    /**
+     * A partner course's day (app-v2 spec §6.7): its open days in its window from today on its clock
+     * (every day of the window when they cannot be had); the day asked when it is in their range, else
+     * the first; none on a day known to be closed, without asking; and that day's tee times not yet
+     * started, in time order, each priced for the party as the partner charges it — in the visitor's
+     * currency when it can be restated, else in the course's. A PartnerUnavailableError when the
+     * day's tee times cannot be had.
+     */
+    private async partnerAvailability(course: PartnerCourse, { date, players, currency }: DayQuery, now: Date): Promise<Availability> {
+        const tz = course.timezone;
+        const id = partnerCourseId(course);
+        const today = localDate(now, tz);
+        const end = addDays(today, course.bookingWindowDays - 1);
+
+        const months = await Promise.all(monthsBetween(today, end).map((m) => this.partner.openDays(id, m)));
+        const openDates = months.includes(null)
+            ? null
+            : [...new Set(months.flatMap((m) => (m ?? []).map((d) => d.date)))].filter((d) => d >= today && d <= end).sort();
+        const firstDate = openDates ? (openDates[0] ?? today) : today;
+        const lastDate = openDates ? (openDates[openDates.length - 1] ?? today) : end;
+        const day = date && date >= firstDate && date <= lastDate ? date : firstDate;
+        const answer = { timezone: tz, date: day, firstDate, lastDate, players, openDates };
+        if (openDates && !openDates.includes(day)) return { ...answer, teeTimes: [] };
+
+        const sheet = await this.partner.day(id, day);
+        const local = sheet.currency;
+        const asked = currency?.trim().toUpperCase();
+        const to = asked && CURRENCY.test(asked) ? asked : local;
+        const startsAt = (t: PartnerTeeTime) => zonedTimeToUtc(day, t.time, tz);
+        const open = sheet.teeTimes
+            .filter((t) => startsAt(t).getTime() > now.getTime())
+            .sort((a, b) => a.time.localeCompare(b.time));
+        const convert = makeStrictConverter(
+            open.length > 0 && to !== local ? await this.rates().catch(() => null) : null,
+            undefined,
+            () => now.getTime(),
+        );
+
+        const teeTimes = open.map((t): TeeTimeOffer => {
+            const price = partnerPrice(t, players, local);
+            const shown = restated(price, local, to, convert);
+            return {
+                id:             `dm-${t.id}`,
+                startsAt:       startsAt(t).toISOString(),
+                localTime:      t.time,
+                spotsLeft:      t.spotsLeft,
+                allInPerPlayer: shown.perPlayer,
+                currency:       shown.currency,
+                partner: {
+                    minPlayers:  t.minPlayers,
+                    holes:       t.holes > 0 ? t.holes : null,
+                    partyTotal:  shown.partyTotal,
+                    local:       { currency: local, partyTotal: price.partyTotal },
+                    priceGroups: shown.priceGroups,
+                    payAtCourse: price.payAtCourse.map((p) => ({ ...p, currency: local })),
+                    note:        t.note,
+                },
+            };
+        });
+
+        const theirPrice = months.flatMap((m) => m ?? []).find((d) => d.date === day)?.price;
+        checkDayPrice(course.slug, day, sheet, theirPrice);
+        return { ...answer, teeTimes };
+    }
+}
+
+/** "2026-12", "2027-01", … from the month of one "YYYY-MM-DD" to the month of another. */
+function monthsBetween(from: string, to: string): string[] {
+    const months: string[] = [];
+    let [year, month] = from.split('-').map(Number);
+    let key = from.slice(0, 7);
+    while (key <= to.slice(0, 7)) {
+        months.push(key);
+        [year, month] = month === 12 ? [year + 1, 1] : [year, month + 1];
+        key = `${year}-${String(month).padStart(2, '0')}`;
+    }
+    return months;
+}
+
+/** A partner's price in the visitor's currency, or, when it cannot be restated, in the course's own. */
+function restated(price: PartnerPrice, from: string, to: string, convert: (amount: number, from: string, to: string) => number) {
+    const own = { currency: from, perPlayer: price.perPlayer, partyTotal: price.partyTotal, priceGroups: price.priceGroups };
+    if (to === from) return own;
+    try {
+        const into = (amount: number) => roundToCurrency(convert(amount, from, to), to);
+        return {
+            currency:    to,
+            perPlayer:   into(price.perPlayer),
+            partyTotal:  into(price.partyTotal),
+            priceGroups: price.priceGroups.map((g) => ({ label: g.label, perPlayer: into(g.perPlayer) })),
+        };
+    } catch {
+        return own;
+    }
+}
+
+/**
+ * The partner's price for a day is the cheapest a player pays that day. Ours, worked out from its tee
+ * times, should be the same; when it is not, we have read its prices wrong, and the log says so early.
+ * Nothing on the page changes.
+ */
+function checkDayPrice(course: string, date: string, sheet: PartnerDay, theirs: number | null | undefined): void {
+    if (theirs == null || sheet.teeTimes.length === 0) return;
+    const ours = Math.min(...sheet.teeTimes.map((t) => {
+        const p = partnerPrice(t, 1, sheet.currency);
+        return p.priceGroups.length > 0 ? Math.min(...p.priceGroups.map((g) => g.perPlayer)) : p.perPlayer;
+    }));
+    if (Math.abs(ours - theirs) >= 0.01) logger.warn('[golf-partner] price differs', { course, date, ours, theirs });
 }

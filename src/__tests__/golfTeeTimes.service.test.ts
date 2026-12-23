@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+vi.mock('@/lib/logger', () => ({ logger: log }));
+// The partner is handed to the service below; this keeps the real one, and the Redis and settings it
+// loads, out of these tests (golfPartner.service.test.ts tests it).
+vi.mock('@/services/golfPartner.service', () => ({ partnerCourseAt: vi.fn(async () => null), partnerOpenDays: vi.fn(async () => null), partnerDay: vi.fn() }));
 
 import { GolfTeeTimesService } from '@/services/golfTeeTimes.service';
 import type { GolfCourse } from '@/repositories/golf.repository';
@@ -8,6 +13,8 @@ import type { GenerationSource, NewTeeTime, DayTeeTime, ScheduleDeleteFacts, Tee
 import type { ScheduleInput } from '@/lib/golf/scheduleInput';
 import type { RatesResult } from '@/services/exchange-rates.service';
 import { AppError } from '@/middleware/error.middleware';
+import { PartnerUnavailableError, type PartnerCourse, type PartnerDay, type PartnerOpenDay } from '@/lib/golf/partner/types';
+import { partnerCourse, partnerTeeTime } from './golfPartner.fixtures';
 
 /**
  * Tee times: made from a course's schedules on its own clock, listed only past the lead time and
@@ -46,7 +53,12 @@ function fakes() {
         findById:   vi.fn(async (_id: string) => course() as GolfCourse | null),
         findBySlug: vi.fn(async (_slug: string) => course() as GolfCourse | null),
     };
-    return { teeTimes, courses };
+    const partner = {
+        course:   vi.fn(async (_slug: string) => null as PartnerCourse | null),
+        openDays: vi.fn(async (_courseId: string, _month: string) => null as PartnerOpenDay[] | null),
+        day:      vi.fn(async (_courseId: string, _date: string): Promise<PartnerDay> => ({ currency: 'MYR', teeTimes: [] })),
+    };
+    return { teeTimes, courses, partner };
 }
 
 let f: ReturnType<typeof fakes>;
@@ -56,7 +68,8 @@ let svc: GolfTeeTimesService;
 beforeEach(() => {
     f = fakes();
     rates = vi.fn<() => Promise<RatesResult | null>>(async () => RATES);
-    svc = new GolfTeeTimesService(f.teeTimes, f.courses, rates);
+    log.warn.mockReset();
+    svc = new GolfTeeTimesService(f.teeTimes, f.courses, rates, f.partner);
 });
 
 const input: ScheduleInput = { name: 'Sunday mornings', daysOfWeek: [0], firstTee: '07:00', lastTee: '07:20', intervalMinutes: 10, spots: 4, pricePerPlayer: 85 };
@@ -243,5 +256,129 @@ describe('availability', () => {
         f.teeTimes.listDayTeeTimes.mockResolvedValueOnce([teeTime()]);
         const out = await svc.availability('wack-wack', { date: '2026-11-15', players: 2 }, NOW);
         expect(out!.teeTimes[0].currency).toBe('USD');
+    });
+
+    it('has no partner details for our own courses, and asks no partner', async () => {
+        f.teeTimes.listDayTeeTimes.mockResolvedValueOnce([teeTime()]);
+        const out = await svc.availability('wack-wack', { date: '2026-11-15', players: 2 }, NOW);
+        expect(out).toMatchObject({ openDates: null });
+        expect(out!.teeTimes[0].partner).toBeNull();
+        expect(f.partner.course).not.toHaveBeenCalled();
+    });
+});
+
+describe('a partner course', () => {
+    const AT = new Date('2026-12-23T10:00:00Z'); // 18:00 on 23 Dec in Kuala Lumpur
+    const ask = (q: { date?: string; players?: number; currency?: string } = {}) =>
+        svc.availability('palm-ridge-golf-club', { players: 2, ...q }, AT);
+
+    beforeEach(() => {
+        f.courses.findBySlug.mockResolvedValue(null);
+        f.partner.course.mockResolvedValue(partnerCourse());
+        f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12'
+            ? [{ date: '2026-12-23', price: 230 }, { date: '2026-12-24', price: 230 }, { date: '2026-12-26', price: 230 }]
+            : []));
+        f.partner.day.mockResolvedValue({ currency: 'MYR', teeTimes: [partnerTeeTime({ id: '102', time: '13:50' }), partnerTeeTime({ id: '101', time: '08:50' })] });
+    });
+
+    it('asks for the open days of each month its 60 days touch', async () => {
+        await ask();
+        expect(f.partner.openDays.mock.calls.map(([id, month]) => [id, month])).toEqual([['c-1', '2026-12'], ['c-1', '2027-01'], ['c-1', '2027-02']]);
+    });
+
+    it('answers its open days, from the first to the last, starting on the first', async () => {
+        expect(await ask()).toMatchObject({
+            timezone: 'Etc/GMT-8', date: '2026-12-23', firstDate: '2026-12-23', lastDate: '2026-12-26', players: 2,
+            openDates: ['2026-12-23', '2026-12-24', '2026-12-26'],
+        });
+        expect(f.partner.day).toHaveBeenCalledWith('c-1', '2026-12-23');
+    });
+
+    it('lists tee times in time order, without those that have started', async () => {
+        expect((await ask({ date: '2026-12-24' }))!.teeTimes.map((t) => [t.id, t.localTime, t.startsAt])).toEqual([
+            ['dm-101', '08:50', '2026-12-24T00:50:00.000Z'],
+            ['dm-102', '13:50', '2026-12-24T05:50:00.000Z'],
+        ]);
+        f.partner.day.mockResolvedValueOnce({ currency: 'MYR', teeTimes: [partnerTeeTime({ id: '103', time: '17:59' }), partnerTeeTime({ id: '104', time: '18:30' })] });
+        expect((await ask({ date: '2026-12-23' }))!.teeTimes.map((t) => t.id)).toEqual(['dm-104']);
+    });
+
+    it('answers a closed day with no tee times, without asking for them', async () => {
+        expect(await ask({ date: '2026-12-25' })).toMatchObject({ date: '2026-12-25', teeTimes: [] });
+        expect(f.partner.day).not.toHaveBeenCalled();
+    });
+
+    it('answers a day outside its open days for the first of them', async () => {
+        expect((await ask({ date: '2027-03-01' }))?.date).toBe('2026-12-23');
+        expect((await ask({ date: '2026-12-01' }))?.date).toBe('2026-12-23');
+    });
+
+    it('lets every day of its window be picked when its open days cannot be had', async () => {
+        f.partner.openDays.mockResolvedValueOnce([{ date: '2026-12-24', price: 230 }]).mockResolvedValueOnce(null).mockResolvedValueOnce([]);
+        expect(await ask({ date: '2027-02-20' })).toMatchObject({ openDates: null, firstDate: '2026-12-23', lastDate: '2027-02-20', date: '2027-02-20' });
+        expect(f.partner.day).toHaveBeenCalledWith('c-1', '2027-02-20');
+    });
+
+    it('with no open day in its window, answers today, empty, without asking', async () => {
+        f.partner.openDays.mockResolvedValue([]);
+        expect(await ask()).toMatchObject({ date: '2026-12-23', firstDate: '2026-12-23', lastDate: '2026-12-23', openDates: [], teeTimes: [] });
+        expect(f.partner.day).not.toHaveBeenCalled();
+    });
+
+    it('prices each tee time for the party as the partner charges it, with what is paid at the course', async () => {
+        const [t] = (await ask({ date: '2026-12-24', players: 3 }))!.teeTimes;
+        expect(t).toMatchObject({
+            spotsLeft: 4, allInPerPlayer: 230, currency: 'MYR',
+            partner: {
+                minPlayers: 2, holes: 18, partyTotal: 790,
+                local: { currency: 'MYR', partyTotal: 790 },
+                priceGroups: [],
+                payAtCourse: [{ label: 'Caddy', amount: 90, currency: 'MYR', sharedBy: 2 }],
+                note: 'Green fee, buggy and insurance included.',
+            },
+        });
+        expect(rates).not.toHaveBeenCalled();
+    });
+
+    it("restates prices in the visitor's currency, and keeps what the partner will charge", async () => {
+        rates.mockResolvedValue({ ...RATES, rates: { ...RATES.rates, MYR: 0.25 }, fetchedAt: AT.getTime() });
+        const [t] = (await ask({ date: '2026-12-24', currency: 'usd' }))!.teeTimes;
+        expect(t).toMatchObject({ allInPerPlayer: 57.5, currency: 'USD', partner: { partyTotal: 115, local: { currency: 'MYR', partyTotal: 460 } } });
+    });
+
+    it("keeps prices in the course's currency when they cannot be restated", async () => {
+        rates.mockResolvedValue(null);
+        const [t] = (await ask({ date: '2026-12-24', currency: 'KRW' }))!.teeTimes;
+        expect(t).toMatchObject({ allInPerPlayer: 230, currency: 'MYR', partner: { partyTotal: 460 } });
+    });
+
+    it('has no hole count for a simulator bay', async () => {
+        f.partner.day.mockResolvedValue({ currency: 'MYR', teeTimes: [partnerTeeTime({ holes: 0 })] });
+        expect((await ask({ date: '2026-12-24' }))!.teeTimes[0].partner?.holes).toBeNull();
+    });
+
+    it("fails as unavailable when the partner's tee times cannot be had", async () => {
+        f.partner.day.mockRejectedValue(new PartnerUnavailableError('Deemples answered 500'));
+        await expect(ask({ date: '2026-12-24' })).rejects.toBeInstanceOf(PartnerUnavailableError);
+    });
+
+    it("logs a day whose cheapest price is not the partner's price for it", async () => {
+        f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price: 250 }] : []));
+        await ask({ date: '2026-12-24' });
+        expect(log.warn).toHaveBeenCalledWith('[golf-partner] price differs', { course: 'palm-ridge-golf-club', date: '2026-12-24', ours: 230, theirs: 250 });
+        log.warn.mockClear();
+        f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price: 230 }] : []));
+        await ask({ date: '2026-12-24' });
+        expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it('is the partner course behind a draft of ours with the same slug', async () => {
+        f.courses.findBySlug.mockResolvedValue(course({ slug: 'palm-ridge-golf-club', status: 'draft' }));
+        expect(await ask()).toMatchObject({ timezone: 'Etc/GMT-8' });
+    });
+
+    it('is not offered at a slug that is neither ours nor a partner course', async () => {
+        f.partner.course.mockResolvedValue(null);
+        expect(await ask()).toBeNull();
     });
 });

@@ -39,7 +39,7 @@ _Avoid_: reaching internal routes over HTTP from within this process — see [AD
 
 ## Golf Course
 
-A course CheapestGo can arrange play at, curated by the team in the admin. There is no supplier behind it: a course exists because someone typed it in, and a customer sees it only once it is published — a draft is as absent from the storefront as a slug that never existed. Its **green fee from** is a guide per player in the course's own currency, restated in the viewer's Display Currency by `GolfService`. A course with tee times is booked from its page (see Golf Booking); one without has the support chat as its one action. A party is offered tee times a round apart, and a round takes longer the bigger the party: from 2.5 hours for one player to 4 for four, half that on a nine-hole course. So the times listed change with the players selected, and a time listed for one party size may not be bookable by another.
+A course CheapestGo can arrange play at, curated by the team in the admin. There is no supplier behind one of ours (a partner's is a **Partner Course**): it exists because someone typed it in, and a customer sees it only once it is published — a draft is as absent from the storefront as a slug that never existed. Its **green fee from** is a guide per player in the course's own currency, restated in the viewer's Display Currency by `GolfService`. A course with tee times is booked from its page (see Golf Booking); one without has the support chat as its one action. A party is offered tee times a round apart, and a round takes longer the bigger the party: from 2.5 hours for one player to 4 for four, half that on a nine-hole course. So the times listed change with the players selected, and a time listed for one party size may not be bookable by another.
 _Avoid_: calling the green fee a price or a quote — nothing is charged from it, and checkout will quote its own.
 
 ## Golf Booking
@@ -48,6 +48,11 @@ A customer's request to play a tee time, paid for but not final until the team h
 
 A booking can carry **extras** — club rental, a caddie, a cart, a golf lesson or a bucket of range balls — up to one of each per player, at a price per item the course sets; a course offers only what it has a price for. Their prices lock at the hold, so changing them means a new hold, and the service fee is charged on green fee plus extras. The team arranges them with the course when it confirms; there is no stock to run out of.
 _Avoid_: calling a requested booking confirmed — the customer has not been charged and the course has not agreed.
+
+## Partner Course
+
+A golf course whose tee times, prices and booking belong to a partner — Deemples, for now — shown beside ours on CheapestGo only ([ADR-0007](docs/adr/0007-partner-golf-courses-are-cheapestgo-only.md)). We show the course, its open days and its tee times, priced as the partner charges them, and **Book** sends the golfer to the course's page on the partner's site with our tags, where they pick the time again and pay. It is never in our database, our checkout or My Bookings: its id is `deemples:<theirs>`, its tee times' ids are `dm-<theirs>`, and our bookings refuse them. A partner course that is one of ours — the same page slug, or the same name in the same country — is hidden behind ours. `GOLF_PARTNER` turns partner courses on; the app's on-sale switch hides them with the rest of golf.
+_Avoid_: calling a partner course's price our quote — the partner's checkout decides it, in its own currency.
 
 ## Payment
 One attempt to take money — a Stripe PaymentIntent — and the grain the back office counts in. Not
