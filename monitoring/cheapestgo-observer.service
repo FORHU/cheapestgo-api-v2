@@ -1,0 +1,17 @@
+[Unit]
+Description=Collect CheapestGo infrastructure metrics
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+User=cheapestgo-monitor
+SupplementaryGroups=docker 19091
+EnvironmentFile=/etc/cheapestgo-monitoring/observer.env
+ExecStart=/usr/bin/python3 /opt/cheapestgo-api/monitoring/infrastructure.py
+TimeoutStartSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=96M
+CPUQuota=20%

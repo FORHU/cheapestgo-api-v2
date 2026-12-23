@@ -9,7 +9,7 @@
  */
 
 import { prisma } from '@/lib/prisma';
-import { config } from '@/config';
+import { hotelPhotoUrl, receiptSite } from '@/lib/receipts/artwork';
 import { otvCodeToLabel } from '@/lib/hotels/amenityCodes';
 import {
     calculateCancellationFee,
@@ -20,6 +20,7 @@ import {
 // ── View model ───────────────────────────────────────────────────────────────
 
 export interface BookingEmailView {
+    brand?: string | null;
     /** Human-facing reference printed in the email and PDF. */
     reference:   string;
     /** UUID the /trips/:id routes resolve. */
@@ -44,6 +45,7 @@ export interface BookingEmailView {
     hotel: {
         name:          string;
         starRating:    number;
+        image?:        string | null;
         address:       string | null;
         city:          string | null;
         country:       string | null;
@@ -244,8 +246,11 @@ export async function loadBookingEmailView(
 
     if (!booking) return null;
 
-    const hotel = booking.hotel_id
-        ? await prisma.hotel_content.findUnique({ where: { hotel_id: booking.hotel_id } })
+    const meta = booking.provider_metadata as { hotelCode?: string } | null;
+    const hotelId = meta?.hotelCode ?? booking.hotel_id;
+    const site = receiptSite(booking.source_brand);
+    const hotel = hotelId
+        ? await prisma.hotel_content.findUnique({ where: { hotel_id: hotelId } }).catch(() => null)
         : null;
 
     const currency = booking.currency ?? 'PHP';
@@ -286,6 +291,7 @@ export async function loadBookingEmailView(
     });
 
     return {
+        brand:     booking.source_brand,
         reference: booking.booking_id,
         id:        booking.id,
         status:    booking.status ?? 'confirmed',
@@ -298,17 +304,18 @@ export async function loadBookingEmailView(
         },
 
         links: {
-            view:   `${config.SITE_URL}/trips/${booking.id}`,
-            modify: `${config.SITE_URL}/trips/${booking.id}?action=modify`,
-            cancel: `${config.SITE_URL}/trips/${booking.id}?action=cancel`,
+            view:   `${site}/trips/${booking.id}`,
+            modify: `${site}/trips/${booking.id}?action=modify`,
+            cancel: `${site}/trips/${booking.id}?action=cancel`,
             // Flight search needs an origin the booking cannot supply, so the
             // promo sends people to the home search rather than a dead end.
-            flights:    `${config.SITE_URL}/`,
-            thingsToDo: `${config.SITE_URL}/search?${stayQuery.toString()}`,
+            flights:    `${site}/`,
+            thingsToDo: `${site}/search?${stayQuery.toString()}`,
         },
 
         hotel: {
             name:         booking.property_name,
+            image:        hotelPhotoUrl(booking.property_image) ?? hotel?.images?.map(hotelPhotoUrl).find(Boolean) ?? null,
             starRating:   hotel?.star_rating ?? 0,
             address:      hotel?.address ?? null,
             city,

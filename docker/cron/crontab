@@ -16,8 +16,40 @@
 */10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/cleanup-orphaned-duffel-orders -H @/run/cron-auth -o /dev/null
 # Releases flight card holds nobody finished; reports attempts stuck with the airline. Never calls Duffel.
 */10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/flight-booking-sweep           -H @/run/cron-auth -o /dev/null
+# The hotel half of the two above, missing from this file until 2026-12-10 while golf and flights
+# both had theirs. It is the only job that looks at NEEDS_REVIEW, which is a supplier reservation
+# we have not been paid for, held open by an authorisation Stripe cancels seven days on.
+# `hotel-reconciliation` below does not cover it: that one reads only payments that already
+# succeeded, so a charge that was never captured is invisible to it. With nothing scheduled here,
+# CG-EK8YNF sat confirmed-and-unpaid for six days and was eleven hours from losing both the money
+# and the free-cancellation window when a person found it by hand.
+*/10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/hotel-booking-sweep            -H @/run/cron-auth -o /dev/null
+# Alert thresholds against Postgres, standing in for Prometheus while the monitoring stack has
+# nowhere to run (see docs/runbooks/monitoring-host.md). Emails ops on a firing or resolved
+# transition only, never on a repeat. Delete this line when Prometheus and Alertmanager land:
+# two evaluators raising one condition is two incidents and two emails for one fault.
+*/5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/evaluate-alerts               -H @/run/cron-auth -o /dev/null
 */15 * * * * curl -sf -X POST $APP_URL/api/v2/internal/retry-emails               -H @/run/cron-auth -o /dev/null
-*/30 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/refresh-popular-flights        -H @/run/cron-auth -o /dev/null
+# `refresh-popular-flights` ran here every 30 minutes until 2026-12-18. It was the only cause
+# of Duffel 429s on this box: 18 searches back to back, cut off around the tenth, tripping a
+# cooldown that is shared with real traffic. It warmed a cache nothing reads. Removed, not
+# paced — pacing keeps 864 searches a day alive to feed nothing. See cron.route.ts.
+
+# Coordinates for hotels whose supplier record carries an address and nothing else. This ran
+# on the box’s own ec2-user crontab until the v2 cutover, pointed at http://localhost:3000 —
+# v1’s port. Nothing has listened there since, so it has been dead since 2026-12-09 with 1.24M
+# hotels still ungeocoded, and silently: curl -sf prints nothing on a failure, so its log file
+# simply stopped growing. It was the only job in that crontab with no line here.
+#
+# It was listed as run-by-hand on the grounds of being expensive and batched. It is neither
+# urgent nor cheap, but a backlog that large is not a slice anybody chooses after new content
+# lands — it is a queue, and a queue with no consumer is the same quiet failure as no route.
+#
+# Nominatim allows one request a second and the route sleeps 1100ms between hotels, so
+# batch=100 takes just under two minutes and */8 cannot overlap itself. That cap is also the
+# ceiling on how fast this drains: ~18k hotels a day, so roughly ten weeks for the backlog.
+# Raising the batch buys nothing; the sleep, not the schedule, is the limit.
+*/8  * * * * curl -sf -X GET  "$APP_URL/api/v2/cron/geocode-hotels?batch=100" -H @/run/cron-auth -o /dev/null
 
 # ── Sub-daily ─────────────────────────────────────────────────────────────────
 # One canary search an hour. It can switch stays maintenance on or off by itself, so it is
@@ -45,6 +77,12 @@
 0 5 * * * curl -sf -X GET $APP_URL/api/v2/cron/sync-hotel-deals        -H @/run/cron-auth -o /dev/null
 0 6 * * * curl -sf -X GET $APP_URL/api/v2/cron/check-price-alerts      -H @/run/cron-auth -o /dev/null
 0 7 * * * curl -sf -X GET $APP_URL/api/v2/cron/refresh-hotel-content   -H @/run/cron-auth -o /dev/null
+
+# Bookings taken before property snapshots existed, and any whose capture failed at confirm
+# (ADR-0007). Scoped to bookings, not the catalogue: 1.27M hotels are listed and only the
+# ones somebody is sleeping in need a phone number on the voucher they carry to the desk.
+# Adds only, so a booking keeps the property record its guest was actually shown.
+15 7 * * * curl -sf -X GET $APP_URL/api/v2/cron/property-snapshot-backfill -H @/run/cron-auth -o /dev/null
 
 # ── Weekly (Sunday 01:00 UTC) ─────────────────────────────────────────────────
 0 1 * * 0 curl -sf -X GET $APP_URL/api/v2/cron/sync-dest-cache        -H @/run/cron-auth -o /dev/null

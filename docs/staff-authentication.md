@@ -24,7 +24,7 @@ Staff sessions expire twelve hours after MFA. Refresh keeps the same session ID 
 ## Staging and production rollout
 
 1. Configure `STAFF_MFA_ENCRYPTION_KEY` with a base64-encoded 32-byte random secret. All instances sharing staff accounts must use the same value. Back up the key in the secret store. Replacing it requires re-encrypting stored factors or re-enrolling their owners.
-2. Configure SMTP or Resend for staff enrollment. The log-only mail transport cannot deliver enrollment codes.
+2. Configure SMTP (AWS SES) for staff enrollment. The log-only mail transport cannot deliver enrollment codes.
 3. Coordinate the console sign-in forms with the API deployment. Run the dbmate migration before starting the new API. Existing staff sessions require a new sign-in at rollout. Verify enrollment, a second sign-in and administrator revocation on staging before promoting the release.
 
 For a lost authenticator, this release has no self-service factor reset. After the staff member’s identity has been independently verified through the organization’s recovery process, an authorized database operator can delete their `staff_sessions` and `staff_mfa` rows in one transaction while holding a `FOR UPDATE` lock on the corresponding `users` row. The next sign-in requires mailbox verification and enrollment again.

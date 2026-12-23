@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { closeSession } from '@/services/shopro.service';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { config } from '@/config';
@@ -119,6 +120,9 @@ export class AuthController {
                 try {
                     payload = jwt.verify(token, secret) as JwtPayload;
                 } catch { continue; }
+                // Signing out of AirangGo forgets the SHOPRO refresh token the session held, so
+                // nothing here can renew it. SHOPRO's own session is SHOPRO's to end.
+                if (payload.sso) await closeSession(payload.sso);
                 if (!isStaffRole(payload.role)) continue;
                 const id = payload.sid ?? payload.sub;
                 if (ended.has(id)) continue;

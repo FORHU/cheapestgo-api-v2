@@ -1,3 +1,9 @@
+import { z } from 'zod';
+import { databaseUnavailable } from '@/lib/databaseUnavailable';
+import { recordAlert } from '@/lib/monitoring/incidents';
+import { scheduledRequest, queueRetry } from '@/lib/monitoring/schedule';
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
+import { logAdminAction } from '@/lib/admin/audit';
 /**
  * POST /api/internal/create-booking
  *
@@ -62,7 +68,7 @@ internalRouter.post('/create-booking', requireInternalAuth, async (req: Request,
             WHERE id = ${sessionId}::uuid
               AND status IN ('pending', 'initiated', 'payment_initiated', 'payment_authorized')
             RETURNING
-                id, user_id, provider, flight, passengers, contact,
+                id, user_id, provider, locale, flight, passengers, contact,
                 payment_intent_id, fare_policy,
                 duffel_pre_order_id, duffel_pre_order_pnr,
                 duffel_pre_order_tickets, duffel_pre_order_ticketed,
@@ -116,6 +122,9 @@ internalRouter.post('/create-booking', requireInternalAuth, async (req: Request,
 
     } catch (err: any) {
         console.error('[create-booking] Unhandled error:', err);
+        if (databaseUnavailable(err)) {
+            return res.status(503).json({ error: 'Booking storage is temporarily unavailable', code: 'DATABASE_UNAVAILABLE' });
+        }
         try {
             await prisma.$executeRaw`UPDATE booking_sessions SET status = 'failed' WHERE id = ${sessionId}::uuid`;
         } catch { /* best-effort */ }
@@ -240,6 +249,7 @@ async function handleMystifly(
         data: {
             user_id: session.user_id,
             session_id: sessionId,
+            locale: session.locale,
             provider: 'mystifly',
             pnr,
             status: 'pnr_created',
@@ -304,8 +314,8 @@ async function markFailed(sessionId: string, paymentIntentId: string, reason: st
     // Insert a failed booking row so confirm/webhook can surface a clear error
     try {
         await prisma.$executeRaw`
-            INSERT INTO flight_bookings (session_id, provider, status, payment_intent_id)
-            SELECT bs.id, bs.provider, 'failed', ${paymentIntentId || null}::text
+            INSERT INTO flight_bookings (session_id, provider, status, locale, payment_intent_id)
+            SELECT bs.id, bs.provider, 'failed', bs.locale, ${paymentIntentId || null}::text
             FROM booking_sessions bs
             WHERE bs.id = ${sessionId}::uuid
             ON CONFLICT DO NOTHING
@@ -372,7 +382,7 @@ internalRouter.post('/issue-ticket', requireInternalAuth, async (req: Request, r
                 throw { code: 'NO_ORDER_ID' };
             }
 
-            const duffelRes = await fetch(
+            const duffelRes = await supplierFetch('duffel', 'lookup',
                 `https://api.duffel.com/air/orders/${orderId}`,
                 { headers: { Authorization: `Bearer ${process.env.DUFFEL_ACCESS_TOKEN}`, 'Duffel-Version': 'v2' } },
             );
@@ -381,7 +391,7 @@ internalRouter.post('/issue-ticket', requireInternalAuth, async (req: Request, r
                 throw { code: 'DUFFEL_API_ERROR', status: duffelRes.status };
             }
 
-            const { data: order } = await duffelRes.json() as any;
+            const { data: order } = await supplierJson(duffelRes) as any;
             const ticketNumbers = ticketNumbersFrom(order);
 
             if (ticketNumbers.length === 0) {
@@ -465,10 +475,66 @@ function requireCronOrInternal(req: Request, res: Response, next: NextFunction) 
     const cronSec  = process.env.CRON_SECRET;
     const funcSec  = process.env.FUNCTIONS_SECRET;
     if ((cronSec && auth === `Bearer ${cronSec}`) || (funcSec && auth === `Bearer ${funcSec}`)) {
+        scheduledRequest(req.headers['x-job-source']);
         return next();
     }
     return res.status(401).json({ error: 'Unauthorized' });
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/v2/internal/alerts — Alertmanager's webhook (#215)
+//
+// The durable record of an alert, not its delivery. Alertmanager has already emailed by the
+// time this is called, and keeps its own state, so this endpoint failing costs the history
+// rather than the notification — which is why it answers 200 even when the database is down
+// and the transition has only been buffered. A non-2xx would make Alertmanager retry the
+// same batch for as long as the outage lasts, which is the one thing a database in trouble
+// does not need.
+// Auth: Bearer <CRON_SECRET> or <FUNCTIONS_SECRET>
+// ─────────────────────────────────────────────────────────────────────────────
+
+const alertBatch = z.object({
+    alerts: z.array(z.object({
+        fingerprint: z.string().min(1).max(128),
+        status:      z.enum(['firing', 'resolved']),
+        startsAt:    z.string().max(64).datetime({ offset: true }).optional(),
+        labels:      z.object({
+            alertname:   z.string().min(1).max(120),
+            service:     z.string().max(60).optional(),
+            severity:    z.string().max(20).optional(),
+            environment: z.string().max(40).optional(),
+            brand:       z.string().max(40).optional(),
+        }).passthrough(),
+        annotations: z.object({
+            summary:     z.string().max(500).optional(),
+            description: z.string().max(2000).optional(),
+        }).passthrough().optional(),
+    })).max(100),
+});
+
+internalRouter.post('/alerts', requireCronOrInternal, async (req: Request, res: Response) => {
+    const parsed = alertBatch.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'VALIDATION_ERROR' });
+
+    let written = 0, buffered = 0;
+    for (const a of parsed.data.alerts) {
+        const outcome = await recordAlert({
+            fingerprint: a.fingerprint,
+            status:      a.status,
+            alertname:   a.labels.alertname,
+            // A rule without these is a bug in the rule, not a reason to drop the incident.
+            service:     a.labels.service  ?? 'unknown',
+            severity:    a.labels.severity ?? 'warning',
+            environment: a.labels.environment ?? null,
+            brand:       a.labels.brand ?? null,
+            summary:     a.annotations?.summary ?? null,
+            description: a.annotations?.description ?? null,
+            startsAt:    a.startsAt ?? null,
+        });
+        if (outcome === 'written') written++; else buffered++;
+    }
+    return res.json({ ok: true, written, buffered });
+});
 
 internalRouter.post('/auto-recover', requireCronOrInternal, async (_req: Request, res: Response) => {
     try {
@@ -534,10 +600,10 @@ internalRouter.post('/auto-recover', requireCronOrInternal, async (_req: Request
                 const data = await response.json() as any;
                 if (data.success) {
                     recovered++;
-                    console.log(JSON.stringify({ _event: 'admin_audit', action: 'auto_recover_booking', sessionId: session.id, provider: session.provider, result: 'success', triggeredBy: 'cron', timestamp: new Date().toISOString() }));
+                    await logAdminAction({ action: 'auto_recover_booking', targetId: session.id, details: { result: 'success', triggeredBy: 'cron' } });
                 } else {
                     failed++;
-                    console.error(JSON.stringify({ _event: 'admin_audit', action: 'auto_recover_booking', sessionId: session.id, provider: session.provider, result: 'failed', error: data.error, triggeredBy: 'cron', timestamp: new Date().toISOString() }));
+                    await logAdminAction({ action: 'auto_recover_booking', targetId: session.id, details: { result: 'failed', triggeredBy: 'cron' } });
                     // Permanently-failing session — expire so it stops appearing in cron
                     await prisma.$executeRaw`
                         UPDATE booking_sessions SET status = 'expired' WHERE id = ${session.id}::uuid
@@ -604,7 +670,8 @@ internalRouter.post('/retry-emails', requireCronOrInternal, async (_req: Request
         for (const log of logs) {
             const metadata = (log.metadata as any) ?? {};
             const htmlBody = metadata.htmlBody;
-            if (!htmlBody) { skipped++; continue; }
+            const retryStarted = performance.now();
+            if (!htmlBody) { skipped++; queueRetry(log.id, 'skipped', retryStarted); continue; }
 
             try {
                 const attachments: MailAttachment[] = [];
@@ -635,6 +702,7 @@ internalRouter.post('/retry-emails', requireCronOrInternal, async (_req: Request
                         where: { id: log.id },
                         data:  { status: 'sent', sent_at: new Date(), error_message: null, metadata: { ...cleanMeta, retriedAt: new Date().toISOString() } },
                     });
+                    queueRetry(log.id, 'succeeded', retryStarted);
                     succeeded++;
                     console.log(`[retry-emails] Sent: ${log.id}`);
                 } else {
@@ -642,10 +710,12 @@ internalRouter.post('/retry-emails', requireCronOrInternal, async (_req: Request
                         where: { id: log.id },
                         data:  { error_message: `Retry failed: ${sent.error.slice(0, 200)}` },
                     });
+                    queueRetry(log.id, 'failed', retryStarted);
                     failed++;
                     console.error(`[retry-emails] Failed: ${log.id} — ${sent.error}`);
                 }
             } catch (e: unknown) {
+                queueRetry(log.id, 'failed', retryStarted);
                 failed++;
                 const message = e instanceof Error ? e.message : String(e);
                 await prisma.email_logs.update({
@@ -690,7 +760,7 @@ internalRouter.get('/cheapest-flight', requireInternalAuth, async (req: Request,
         };
 
         const saved  = await saveSearch(params as any);
-        const offers = await searchFlights({ ...(params as any), searchId: saved.id });
+        const offers = await searchFlights({ ...(params as any), searchId: saved.id }, 'background');
 
         if (!offers?.length) return res.json({ success: false, error: 'No offers found' });
 
@@ -729,7 +799,7 @@ internalRouter.post('/refresh-flights', requireInternalAuth, async (req: Request
 
         console.log(`[refresh-flights] ${origin} -> ${destination} ${departureDate}`);
         const saved = await saveSearch(params as any);
-        await searchFlights({ ...(params as any), searchId: saved.id });
+        await searchFlights({ ...(params as any), searchId: saved.id }, 'background');
 
         return res.json({ success: true, searchId: saved.id });
     } catch (err: any) {

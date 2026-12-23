@@ -1,7 +1,7 @@
 /**
  * POST /api/email
  *
- * Sends transactional emails via the Resend API.
+ * Sends transactional emails through the configured transport (AWS SES SMTP).
  * Protected by JWT auth. Users may only send to their own email address.
  * Rate limited to 3 sends per minute per user (in-memory sliding window).
  *

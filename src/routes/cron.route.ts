@@ -1,3 +1,6 @@
+import { scheduledRequest } from '@/lib/monitoring/schedule';
+import { evaluateAlerts } from '@/lib/monitoring/evaluate';
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 /**
  * Cron endpoints — all require Bearer <CRON_SECRET> authorization.
  *
@@ -6,9 +9,11 @@
  */
 
 import { Router, Request, Response, NextFunction } from 'express';
+import { deliverDiscordActivity } from '@/lib/discordActivity';
 import { getSqlAdmin } from '@/lib/sqlAdmin';
 import { syncOtvPortfolio } from '@/lib/hotels/portfolio/portfolioSync';
 import { backfillHotelContent, DEFAULT_BACKFILL_LIMIT } from '@/lib/hotels/portfolio/contentBackfill';
+import { backfillPropertySnapshots, DEFAULT_SNAPSHOT_BACKFILL_LIMIT } from '@/lib/hotels/portfolio/snapshotBackfill';
 import zlib from 'zlib';
 import { config } from '@/config';
 import { sendMail } from '@/lib/email/mailer';
@@ -43,10 +48,16 @@ function requireCronSecret(req: Request, res: Response, next: NextFunction) {
     if (!cronSecret || req.headers.authorization !== `Bearer ${cronSecret}`) {
         return res.status(401).json({ error: 'Unauthorized' });
     }
+    scheduledRequest(req.headers['x-job-source']);
     next();
 }
 
 router.use(requireCronSecret);
+
+router.post('/discord-deliveries', async (_req, res, next) => {
+    try { res.json(await deliverDiscordActivity(getSqlAdmin())); }
+    catch (error) { next(error); }
+});
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -201,7 +212,7 @@ router.get('/check-price-alerts', async (_req: Request, res: Response, next: Nex
                     children:      0,
                     infants:       0,
                     cabinClass:    alert.cabin_class ?? 'economy',
-                }).catch(() => []);
+                }, 'background').catch(() => []);
 
                 // Always stamp last_checked_at
                 await prisma.$executeRaw`
@@ -296,6 +307,10 @@ router.get('/sync-flight-deals', async (_req: Request, res: Response, next: Next
         let synced = 0;
         const errors: string[] = [];
 
+        // Twelve routes in a row is a burst, and Duffel's search limit is account-level: the
+        // cooldown it trips is the same one a traveller waits behind. The spacing is not done
+        // here — `background` makes the adapter do it for every scheduled caller, including the
+        // next one somebody writes. See BACKGROUND_SEARCH_GAP_MS.
         for (const route of POPULAR_ROUTES) {
             try {
                 const offers = await searchFlights({
@@ -306,7 +321,7 @@ router.get('/sync-flight-deals', async (_req: Request, res: Response, next: Next
                     children:      0,
                     infants:       0,
                     cabinClass:    'economy',
-                }).catch(() => []);
+                }, 'background').catch(() => []);
 
                 if (!offers.length) continue;
 
@@ -353,49 +368,14 @@ router.get('/sync-flight-deals', async (_req: Request, res: Response, next: Next
     }
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// GET /api/cron/refresh-popular-flights
-// Schedule: every 30 minutes  (*/30 * * * *)
-// ─────────────────────────────────────────────────────────────────────────────
-
-router.get('/refresh-popular-flights', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-        if (!config.DUFFEL_ACCESS_TOKEN) {
-            return res.json({ ok: true, skipped: true, reason: 'DUFFEL_ACCESS_TOKEN not configured' });
-        }
-
-        // Pre-warm cache for the next 3 departure dates (today +1, +2, +7)
-        const offsets = [1, 2, 7];
-        const ROUTES = POPULAR_ROUTES.slice(0, 6); // top 6 routes only
-        let warmed = 0;
-        const errors: string[] = [];
-
-        for (const offset of offsets) {
-            const departureDate = new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
-            for (const route of ROUTES) {
-                try {
-                    await searchFlights({
-                        origin:        route.origin,
-                        destination:   route.destination,
-                        departureDate,
-                        adults:        1,
-                        children:      0,
-                        infants:       0,
-                        cabinClass:    'economy',
-                    }).catch(() => []);
-                    warmed++;
-                } catch (err: any) {
-                    errors.push(`${route.origin}→${route.destination} +${offset}d: ${err.message}`);
-                }
-            }
-        }
-
-        console.log(`[cron/refresh-popular-flights] Warmed ${warmed} searches`);
-        return res.json({ ok: true, warmed, errors: errors.length ? errors : undefined });
-    } catch (err) {
-        next(err);
-    }
-});
+// `refresh-popular-flights` stood here until 2026-12-18. It fired 3 dates x 6 routes = 18
+// Duffel searches back to back every 30 minutes to pre-warm a cache, and the cache reader was
+// removed long before (see lib/flights/search.ts): a Duffel offer dies 20-30 minutes after it
+// is issued, so a cached one books through to `offer_no_longer_available`. The job warmed
+// something nothing read, 864 searches a day, and Duffel cut it off around the tenth. The
+// cooldown it tripped is module-level and does not know cron from customer, so flight search
+// was down for roughly the first minute of every half hour. Every 429 on the box coincided
+// with its log line and there were no others.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/cron/cleanup-orphaned-duffel-orders
@@ -438,7 +418,7 @@ router.get('/cleanup-orphaned-duffel-orders', async (_req: Request, res: Respons
                 if (piStatus === 'succeeded') { skipped++; continue; }
 
                 // Two-step Duffel cancel: create quote → confirm
-                const quoteRes = await fetch('https://api.duffel.com/air/order_cancellations', {
+                const quoteRes = await supplierFetch('duffel', 'cancel', 'https://api.duffel.com/air/order_cancellations', {
                     method:  'POST',
                     headers: hdrs,
                     body:    JSON.stringify({ data: { order_id: fb.provider_order_id } }),
@@ -461,11 +441,11 @@ router.get('/cleanup-orphaned-duffel-orders', async (_req: Request, res: Respons
                     throw new Error(`Duffel quote failed (${quoteRes.status}): ${txt.slice(0, 200)}`);
                 }
 
-                const quoteData = await quoteRes.json() as any;
+                const quoteData = await supplierJson(quoteRes) as any;
                 const cancellationId: string = quoteData?.data?.id;
                 if (!cancellationId) throw new Error('No cancellationId in Duffel response');
 
-                const confirmRes = await fetch(
+                const confirmRes = await supplierFetch('duffel', 'cancel',
                     `https://api.duffel.com/air/order_cancellations/${cancellationId}/actions/confirm`,
                     { method: 'POST', headers: hdrs, signal: AbortSignal.timeout(8000) }
                 );
@@ -571,17 +551,17 @@ function normalizeEtgDump(data: any): { aggregates: EtgReviewAggregate[]; indivi
 
 async function fetchEtgReviewsDump(): Promise<{ aggregates: EtgReviewAggregate[]; individuals: EtgReviewItem[] }> {
     const auth = etgAuthHeader();
-    const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/reviews/dump/', {
+    const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/reviews/dump/', {
         method:  'POST',
         headers: { Authorization: auth, 'Content-Type': 'application/json' },
         body:    JSON.stringify({ language: 'en' }),
     });
     if (!res.ok) throw new Error(`ETG reviews dump failed: ${res.status}`);
-    const json = await res.json() as any;
+    const json = await supplierJson(res) as any;
     const dumpUrl = json?.data?.url || json?.url;
 
     if (dumpUrl) {
-        const dlRes = await fetch(dumpUrl);
+        const dlRes = await supplierFetch('etg', 'download', dumpUrl);
         if (!dlRes.ok) throw new Error(`ETG dump download failed: ${dlRes.status}`);
         let buf = Buffer.from(await dlRes.arrayBuffer());
         if (buf[0] === 0x1f && buf[1] === 0x8b) buf = zlib.gunzipSync(buf);
@@ -742,6 +722,24 @@ router.get('/otv-credit-check', async (_req: Request, res: Response, next: NextF
             };
             console.log('[cron/otv-credit-check] Credit utilization:', results.credit);
 
+            // A zero is not reassurance. The sum reads `bookings` — the sale ledger — and a
+            // hotel booking only lands there if a sale row was written to join to. On
+            // production every `hotel_bookings` row currently has none (15 of 15 on
+            // 2026-12-10), so "0 outstanding" is indistinguishable from a ledger that was
+            // never populated. The one state this job must never report is a confident 0%.
+            if (bookingCount === 0) {
+                results.credit.unverified = 'nothing to sum: no confirmed or pending travelgatex '
+                    + 'rows in `bookings`, which reads the same whether nothing is outstanding or '
+                    + 'the sale ledger is not being written';
+                await createNotification(
+                    'OTV credit utilisation could not be verified',
+                    'The credit check found no confirmed or pending travelgatex bookings to sum, so '
+                    + 'utilisation reads 0%. That is only correct if nothing is outstanding — it is '
+                    + 'identical to `bookings` never receiving sale rows for hotel bookings. Check '
+                    + '`hotel_bookings` before treating 0% as healthy.',
+                );
+            }
+
             if (utilization >= UTILIZATION_ALERT_PCT) {
                 await createNotification(
                     'OTV credit limit warning',
@@ -761,7 +759,17 @@ router.get('/otv-credit-check', async (_req: Request, res: Response, next: NextF
                 + 'Utilisation is unknown until this is fixed.',
             );
         } else {
+            // Loud for the same reason as the branch above, which this one never got. v1 set
+            // `OTV_CREDIT_LIMIT`; no v2 production container does, so from the cutover until
+            // 2026-12-10 the check skipped every night and said so only in a field nobody
+            // reads. An absent warning is worse than a failing one.
             results.credit = { skipped: true, reason: 'OTV_CREDIT_LIMIT not set' };
+            await createNotification(
+                'OTV credit check is not configured',
+                'OTV_CREDIT_LIMIT is not set, so credit utilisation is not being checked at all. '
+                + 'This check is the only warning before OTV starts auto-cancelling refundable '
+                + 'bookings at their free-cancellation deadline.',
+            );
         }
 
         // 2. Refundable deadline monitor — find confirmed TGX bookings with check_in soon
@@ -1510,6 +1518,32 @@ router.get('/hotel-reconciliation', async (_req: Request, res: Response, next: N
 // -----------------------------------------------------------------------------
 
 const SWEEP_ATTENTION_TITLE = 'Hotel booking needs review';
+/** Kept apart from the attention title so the dedup lookups cannot collide. */
+const SWEEP_ANOMALY_TITLE = 'Hotel sweep could not settle a booking';
+
+/**
+ * GET /api/v2/cron/property-snapshot-backfill
+ *
+ * Gives bookings taken before snapshots existed the property record they should have had
+ * (ADR-0007). Scoped to bookings rather than the catalogue: 1.27M hotels exist and only the
+ * ones someone is sleeping in need a phone number on a voucher. Adds only — a booking that
+ * already has a snapshot keeps the one the guest was shown.
+ */
+router.get('/property-snapshot-backfill', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const asked = Number(req.query.limit);
+        const report = await backfillPropertySnapshots(
+            Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_SNAPSHOT_BACKFILL_LIMIT,
+        );
+
+        // A booking with no hotel code to ask about will never resolve itself, so it is said
+        // out loud once rather than counted silently on every run.
+        if (report.unknown.length) {
+            console.warn(`[property-snapshot-backfill] no hotel code for: ${report.unknown.join(', ')}`);
+        }
+        res.json({ success: true, ...report, captured: report.captured.length, references: report.captured });
+    } catch (err) { next(err); }
+});
 
 router.get('/hotel-booking-sweep', async (_req: Request, res: Response, next: NextFunction) => {
     try {
@@ -1536,8 +1570,28 @@ router.get('/hotel-booking-sweep', async (_req: Request, res: Response, next: Ne
             announced++;
         }
 
+        // Anomalies went to a console line and nowhere else, and the crontab sends this
+        // response to /dev/null - so 'payment was captured but the supplier was never asked'
+        // reached no one. Announced on the same terms as attention: once per reference, ever,
+        // because the job runs every ten minutes and a stuck booking stays stuck.
+        let flagged = 0;
         for (const a of report.anomalies) {
             console.warn(`[hotel-booking-sweep] ${a.reference}: ${a.reason}`);
+
+            const seen = await prisma.notifications.findFirst({
+                where:  { title: SWEEP_ANOMALY_TITLE, description: { contains: a.reference } },
+                select: { id: true },
+            }).catch(() => null);
+            if (seen) continue;
+
+            await createNotification(
+                SWEEP_ANOMALY_TITLE,
+                `${a.reference}: ${a.reason}. The sweep could not settle this one on its own, so the `
+                + 'money and the supplier may disagree. Check Stripe and the supplier dashboard before '
+                + 'releasing or capturing anything.',
+                'alert',
+            );
+            flagged++;
         }
 
         res.json({
@@ -1547,6 +1601,7 @@ router.get('/hotel-booking-sweep', async (_req: Request, res: Response, next: Ne
             anomalies: report.anomalies,
             attention: report.attention.length,
             announced,
+            flagged,
         });
     } catch (err) { next(err); }
 });
@@ -1704,6 +1759,27 @@ router.get('/golf-booking-sweep', async (_req: Request, res: Response, next: Nex
     try {
         const { GolfBookingsService } = await import('@/services/golfBookings.service');
         res.json({ success: true, ...(await new GolfBookingsService().sweep()) });
+    } catch (err) { next(err); }
+});
+
+/**
+ * Alert thresholds, evaluated against Postgres (every 5 minutes).
+ *
+ * Prometheus would do this, and the rules for it are written — but the stack is not deployed and
+ * the metrics it would read are only emitted when TELEMETRY_ENDPOINT is set, which in production
+ * it is not. These checks read the booking tables instead, which the money paths write whatever
+ * monitoring is running. See src/lib/monitoring/evaluate.ts for what it does not cover.
+ *
+ * Safe to run by hand: it writes incidents and emails transitions, and emails nothing when the
+ * condition it found was already firing.
+ */
+router.get('/evaluate-alerts', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+        const result = await evaluateAlerts();
+        if (result.firing.length || result.errored.length) {
+            console.warn('[cron/evaluate-alerts]', JSON.stringify(result));
+        }
+        res.json({ success: true, ...result });
     } catch (err) { next(err); }
 });
 

@@ -25,8 +25,10 @@ import { AppError } from '@/middleware/error.middleware';
 import { assertStripeAccount, productOf } from '@/lib/admin/reconciliation';
 import { fromStripeAmount } from '@/lib/pricing';
 import { lockFx } from '@/lib/payments/fxLock';
+import { normaliseLocale } from '@/lib/i18n/locale';
 import { canonicalBrandName } from '@/lib/brand';
 import { snapshotFromPolicy } from '@/lib/policies/snapshotFromPolicy';
+import { parseTgxOptionToken } from '@/lib/hotels/providers/travelgatex.provider';
 import { HotelsRepository } from '@/repositories/hotels.repository';
 import {
     HotelBookingLifecycleRepository,
@@ -122,6 +124,7 @@ async function loadEvidence(paymentIntentId: string, lifecycle: HotelBookingLife
     }
 
     const attempt = await lifecycle.findByReference(reference) ?? await lifecycle.findByPaymentIntent(pi.id);
+
     return { pi, reference, userId, attempt };
 }
 
@@ -155,6 +158,7 @@ export class BookingRebuildService {
         const holder = guests.find((g) => g.kind === 'holder');
         const parsed = fromDescription(pi.description);
         const draft  = (attempt?.draft ?? {}) as Record<string, unknown>;
+
 
         const provenance = {} as Record<keyof RebuildFields, Provenance>;
         const pick = <K extends keyof RebuildFields>(key: K, fromAttempt: RebuildFields[K] | null | undefined, fromStripe?: RebuildFields[K] | null, empty?: RebuildFields[K]): RebuildFields[K] => {
@@ -221,6 +225,14 @@ export class BookingRebuildService {
             ? draft.cancellationPolicies as Parameters<typeof snapshotFromPolicy>[0]
             : null;
         const terms = policy ? snapshotFromPolicy(policy, currency) : null;
+        // The supplier does not always echo the hotel code back on a book, so the attempt often
+        // has none and this inherited the null. Without it nothing reaches `hotel_content`, and
+        // the voucher a guest takes to a front desk prints no address, no phone and no desk
+        // hours. CG-EK8YNF was rebuilt by hand on 2026-12-10 and was the only booking on
+        // production missing one. The option token always carries it in segment `d`.
+        const hotelCode = attempt?.hotelCode
+            ?? (attempt?.prebookRef ? parseTgxOptionToken(attempt.prebookRef).hotelCode : null)
+            ?? null;
 
         const rebuiltAt = new Date().toISOString();
         let row: { id: string };
@@ -228,6 +240,7 @@ export class BookingRebuildService {
             row = await prisma.bookings.create({
                 data: {
                     booking_id:        reference,
+                    locale:            normaliseLocale(draft.locale),
                     booking_reference: reference,
                     user_id:           userId,
                     property_name:     input.propertyName,
@@ -248,10 +261,10 @@ export class BookingRebuildService {
                     policy_type:       terms?.policyType ?? 'non_refundable',
                     cancellation_policy: policy ?? undefined,
                     provider:          attempt?.provider ?? 'travelgatex',
-                    hotel_id:          attempt?.hotelCode ?? null,
+                    hotel_id:          hotelCode,
                     provider_metadata: {
                         supplierRef: input.supplierReference || null,
-                        hotelCode:   attempt?.hotelCode ?? null,
+                        hotelCode,
                         ...(typeof draft.board === 'string' ? { board: draft.board } : {}),
                         ...(typeof draft.holderPhone === 'string' ? { holderPhone: draft.holderPhone } : {}),
                         // A hand-written booking says so on the row itself, not only in the audit log.

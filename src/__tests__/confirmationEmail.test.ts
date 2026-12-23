@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@/config', () => ({ config: { RESEND_API_KEY: 'test-key', SITE_URL: 'https://cheapestgo.com' } }));
+vi.mock('@/config', () => ({ config: {
+    SITE_URL: 'https://cheapestgo.com',
+    EMAIL_TRANSPORT: 'smtp', SMTP_HOST: 'smtp.example.test', SMTP_PORT: 587, SMTP_MAX_CONNECTIONS: 5,
+} }));
+// Mail leaves over SMTP since #266, so the transport to fake is Nodemailer, not `fetch`.
+// Nothing here opens a socket.
+const smtp = vi.hoisted(() => ({ sendMail: vi.fn(), close: vi.fn(), createTransport: vi.fn() }));
+vi.mock('nodemailer', () => ({ default: { createTransport: smtp.createTransport } }));
+
 
 const { prismaMock } = vi.hoisted(() => ({ prismaMock: {
     email_logs:      { findFirst: vi.fn(), create: vi.fn().mockResolvedValue({}) },
@@ -12,6 +20,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: prismaMock }));
 vi.mock('@/services/invoicePdf.service', () => invoicePdf);
 
 import { sendTransactionalEmail } from '@/lib/email/send';
+import { resetMailTransportForTests } from '@/lib/email/mailer';
 import { buildHotelConfirmationHtml, buildFlightConfirmationHtml } from '@/lib/email/templates';
 import { policyEmailText } from '@/lib/email/policyText';
 import { sendFlightConfirmationEmail } from '@/lib/email/flightConfirmation';
@@ -55,7 +64,9 @@ beforeEach(() => {
         filename: 'CheapestGo-Receipt-INV-bk-1.pdf',
         buffer: Buffer.from('%PDF'),
     });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: 're_1' }) }));
+    smtp.sendMail.mockReset().mockResolvedValue({ messageId: '<m1@example.test>', rejected: [] });
+    smtp.createTransport.mockReset().mockReturnValue({ sendMail: smtp.sendMail, close: smtp.close });
+    resetMailTransportForTests();
 });
 
 describe('sendTransactionalEmail', () => {
@@ -65,7 +76,7 @@ describe('sendTransactionalEmail', () => {
         const res = await sendTransactionalEmail(base);
 
         expect(res.success).toBe(true);
-        expect(fetch).toHaveBeenCalledOnce();
+        expect(smtp.sendMail).toHaveBeenCalledOnce();
         expect(prismaMock.email_logs.create).toHaveBeenCalledWith(
             expect.objectContaining({ data: expect.objectContaining({ status: 'sent', email_type: 'confirmation' }) }),
         );
@@ -78,7 +89,7 @@ describe('sendTransactionalEmail', () => {
         const res = await sendTransactionalEmail(base);
 
         expect(res).toEqual({ success: true, duplicate: true });
-        expect(fetch).not.toHaveBeenCalled();
+        expect(smtp.sendMail).not.toHaveBeenCalled();
     });
 
     it('lets a booking receive both the booked and the ticketed email', async () => {
@@ -95,7 +106,8 @@ describe('sendTransactionalEmail', () => {
     });
 
     it('keeps the rendered HTML when a send fails, so the retry job can re-send it', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 422, text: async () => 'bad domain' }));
+        // A server that refuses the recipient answers without throwing — 550 no such mailbox.
+        smtp.sendMail.mockResolvedValue({ messageId: '<m1@example.test>', rejected: ['ana@example.test'], response: '550 bad domain' });
 
         const res = await sendTransactionalEmail(base);
 
@@ -105,16 +117,19 @@ describe('sendTransactionalEmail', () => {
         expect(logged.metadata.htmlBody).toBe('<p>hi</p>');
     });
 
-    it('queues rather than drops the mail when Resend is not configured', async () => {
+    it('queues rather than drops the mail when SMTP is not configured', async () => {
+        // There is no second provider to fall back to since #266, so an unset SMTP_HOST is the
+        // whole of "mail is not configured" — and the confirmation is still owed to the customer.
         const { config } = await import('@/config');
-        (config as any).RESEND_API_KEY = '';
+        (config as any).SMTP_HOST = '';
         try {
             await sendTransactionalEmail(base);
             const logged = prismaMock.email_logs.create.mock.calls[0][0].data;
             expect(logged.status).toBe('queued');
             expect(logged.metadata.htmlBody).toBe('<p>hi</p>');
+            expect(smtp.sendMail).not.toHaveBeenCalled();
         } finally {
-            (config as any).RESEND_API_KEY = 'test-key';
+            (config as any).SMTP_HOST = 'smtp.example.test';
         }
     });
 
@@ -126,20 +141,30 @@ describe('sendTransactionalEmail', () => {
 
         expect(result.success).toBe(true);
         expect(invoicePdf.createBookingInvoicePdf).toHaveBeenCalledWith('booking-uuid', 'hotel');
-        const sent = JSON.parse((fetch as any).mock.calls[0][1].body);
+        const sent = smtp.sendMail.mock.calls[0][0];
+        // `encoding` is Nodemailer's: the PDF is handed over base64 and has to be declared as
+        // such, where Resend inferred it from the JSON body.
         expect(sent.attachments).toEqual([{
             filename: 'CheapestGo-Receipt-INV-bk-1.pdf',
             content: Buffer.from('%PDF').toString('base64'),
+            encoding: 'base64',
         }]);
     });
 
     it('never throws at a caller that has already taken the money', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
+        smtp.sendMail.mockRejectedValue(new Error('network down'));
         await expect(sendTransactionalEmail(base)).resolves.toMatchObject({ success: false });
     });
 });
 
 describe('buildHotelConfirmationHtml', () => {
+    it('uses the issuing brand and the booked property photo in customer mail', () => {
+        const html = buildHotelConfirmationHtml({ ...HOTEL, brand: 'AirangGo', propertyImage: 'https://cdn.worldota.net/t/{size}/naru.jpg' });
+        expect(html).toContain('src="https://airanggo.com/images/brand/airanggo-wordmark-light.png"');
+        expect(html).toContain('src="https://cdn.worldota.net/t/640x400/naru.jpg"');
+        expect(html).not.toContain('data:image/');
+    });
+
     it('states the reference, the stay and what was charged', () => {
         const html = buildHotelConfirmationHtml(HOTEL);
 
@@ -189,6 +214,15 @@ describe('buildHotelConfirmationHtml', () => {
 });
 
 describe('buildFlightConfirmationHtml', () => {
+    it('shows a segment for each booked flight including its recorded carrier', () => {
+        const html = buildFlightConfirmationHtml({ ...FLIGHT, segments: [
+            ...FLIGHT.segments, { airline: '7C', flightNumber: '2105', origin: 'ICN', destination: 'MNL', departure: null },
+        ] });
+        expect(html).toContain('/PR.png');
+        expect(html).toContain('/7C.png');
+        expect(html).toContain('ICN → MNL');
+    });
+
     it('says the ticket is issued when it is', () => {
         const html = buildFlightConfirmationHtml({ ...FLIGHT, ticketNumbers: ['0791234567890'] });
 
@@ -258,10 +292,10 @@ describe('sendFlightConfirmationEmail', () => {
 
         await sendFlightConfirmationEmail('bk-1');
 
-        const sent = JSON.parse((fetch as any).mock.calls[0][1].body);
+        const sent = smtp.sendMail.mock.calls[0][0];
         expect(sent.html).toContain('₱41,230.50');
         expect(sent.html).not.toContain('$0.00');
-        expect(sent.to).toEqual(['ana@example.test']);
+        expect(sent.to).toBe('ana@example.test');
         expect(sent.attachments[0].filename).toBe('CheapestGo-Receipt-INV-bk-1.pdf');
         expect(invoicePdf.createBookingInvoicePdf).toHaveBeenCalledWith('bk-1', 'flight');
     });
@@ -273,7 +307,7 @@ describe('sendFlightConfirmationEmail', () => {
         const res = await sendFlightConfirmationEmail('bk-1');
 
         expect(res.success).toBe(false);
-        expect(fetch).not.toHaveBeenCalled();
+        expect(smtp.sendMail).not.toHaveBeenCalled();
     });
 
     it('sends nothing for a booking with no PNR', async () => {
@@ -282,7 +316,7 @@ describe('sendFlightConfirmationEmail', () => {
         const res = await sendFlightConfirmationEmail('bk-1');
 
         expect(res.success).toBe(false);
-        expect(fetch).not.toHaveBeenCalled();
+        expect(smtp.sendMail).not.toHaveBeenCalled();
     });
 
     it('describes a booking awaiting its ticket as such', async () => {
@@ -291,7 +325,7 @@ describe('sendFlightConfirmationEmail', () => {
 
         await sendFlightConfirmationEmail('bk-1');
 
-        const sent = JSON.parse((fetch as any).mock.calls[0][1].body);
+        const sent = smtp.sendMail.mock.calls[0][0];
         expect(sent.subject).toContain('Flight booked');
         expect(sent.html).toContain('ticket on the way');
         expect(prismaMock.email_logs.create.mock.calls[0][0].data.email_type).toBe('awaiting_ticket');

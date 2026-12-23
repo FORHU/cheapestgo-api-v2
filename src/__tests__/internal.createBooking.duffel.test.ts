@@ -14,6 +14,7 @@ const db = vi.hoisted(() => ({
     passengers:      { create: vi.fn() },
 }));
 const stripeMock = vi.hoisted(() => ({ paymentIntents: { retrieve: vi.fn(), cancel: vi.fn(), capture: vi.fn() } }));
+const mystiflyRequest = vi.hoisted(() => vi.fn());
 const getDuffelOrder = vi.hoisted(() => vi.fn());
 const sendFlightConfirmationEmail = vi.hoisted(() => vi.fn());
 const lockFx = vi.hoisted(() => vi.fn());
@@ -21,7 +22,7 @@ const lockFx = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/prisma', () => ({ prisma: db }));
 vi.mock('@/lib/stripe', () => ({ stripe: stripeMock }));
 vi.mock('@/lib/flights/duffel', () => ({ getDuffelOrder }));
-vi.mock('@/lib/flights/mystifly', () => ({ mystiflyRequest: vi.fn() }));
+vi.mock('@/lib/flights/mystifly', () => ({ mystiflyRequest }));
 vi.mock('@/lib/flights/search', () => ({ searchFlights: vi.fn(), saveSearch: vi.fn() }));
 vi.mock('@/lib/email/flightConfirmation', () => ({ sendFlightConfirmationEmail }));
 // The route file also holds the email retry job; its mailer reads the real config at import.
@@ -40,6 +41,7 @@ const STORED_FLIGHT = {
 };
 
 const SESSION = {
+    locale: 'ja',
     id: SESSION_ID,
     user_id: 'u-1',
     provider: 'duffel',
@@ -111,6 +113,29 @@ beforeEach(() => {
 });
 
 describe('create-booking, Duffel', () => {
+    it('returns a retryable outage if the database goes offline while waiting for another booking request', async () => {
+        db.$queryRaw.mockResolvedValue([]);
+        db.flight_bookings.findFirst.mockResolvedValueOnce(null).mockRejectedValue({ code: 'P1017' });
+        vi.useFakeTimers();
+        try {
+            const response = createBooking();
+            await vi.runAllTimersAsync();
+            expect(await response).toMatchObject({ statusCode: 503, body: { code: 'DATABASE_UNAVAILABLE' } });
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(db.$executeRaw).not.toHaveBeenCalled();
+        expect(db.flight_bookings.create).not.toHaveBeenCalled();
+    });
+
+    it('leaves the session intact for retry when the database cannot grant a booking claim', async () => {
+        db.$queryRaw.mockRejectedValueOnce({ errorCode: 'P1001' });
+        expect(await createBooking()).toMatchObject({ statusCode: 503, body: { code: 'DATABASE_UNAVAILABLE' } });
+        expect(db.$executeRaw).not.toHaveBeenCalled();
+        expect(getDuffelOrder).not.toHaveBeenCalled();
+        expect(await createBooking()).toMatchObject({ statusCode: 200, body: { bookingId: 'bk-1' } });
+    });
+
     it('answers with the booking, at the price the payment was taken for', async () => {
         const res = await createBooking();
         expect(res.statusCode).toBe(200);
@@ -125,6 +150,7 @@ describe('create-booking, Duffel', () => {
         expect(db.flight_bookings.create).toHaveBeenCalledTimes(1);
         expect(db.flight_bookings.create.mock.calls[0][0].data).toMatchObject({
             user_id:            'u-1',
+            locale:             'ja',
             session_id:         SESSION_ID,
             provider:           'duffel',
             pnr:                'ABC123',
@@ -139,6 +165,7 @@ describe('create-booking, Duffel', () => {
             provider_order_id:  'ord_1',
             duffel_order_id:    'ord_1',
             ticket_numbers:     ['1251234567890', '1251234567891'],
+            ticketed_at:        expect.any(Date),
             fare_policy:        { isRefundable: false },
             trip_type:          'round-trip',
             usd_amount:         112,
@@ -160,11 +187,20 @@ describe('create-booking, Duffel', () => {
         expect(res.body).toMatchObject({ success: true, confirmedPrice: 112, confirmedCurrency: 'USD' });
     });
 
+    it('copies the locked session language on Mystifly completion too', async () => {
+        db.$queryRaw.mockResolvedValue([{ ...SESSION, provider: 'mystifly', locale: 'zh', flight: { ...STORED_FLIGHT, traceId: 'fixture' } }]);
+        mystiflyRequest.mockResolvedValue({ Success: true, Data: { PNR: 'FIXTURE' } });
+        const res = await createBooking();
+        expect(res.statusCode).toBe(200);
+        expect(db.flight_bookings.create.mock.calls[0][0].data).toMatchObject({ provider: 'mystifly', locale: 'zh' });
+    });
+
     it('marks an order without tickets as awaiting them', async () => {
         db.$queryRaw.mockResolvedValue([{ ...SESSION, duffel_pre_order_ticketed: false, duffel_pre_order_tickets: [] }]);
         const res = await createBooking();
         expect(res.body.status).toBe('awaiting_ticket');
         expect(db.flight_bookings.create.mock.calls[0][0].data.ticket_numbers).toEqual([]);
+        expect(db.flight_bookings.create.mock.calls[0][0].data.ticketed_at).toBeNull();
     });
 
     it('writes the segments the airline is holding, not the ones the traveller selected', async () => {

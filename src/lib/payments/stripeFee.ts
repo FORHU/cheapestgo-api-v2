@@ -29,6 +29,8 @@ export interface RecordedStripeFee {
     stripeFeeCurrency?: string;
     /** What landed in the balance, gross less fee. */
     stripeNet?: number;
+    /** Settlement currency per unit of charge currency. */
+    stripeFxRate?: number;
     /** fee ÷ gross. The number `STRIPE_RATE` is estimating. */
     stripeFeeRate?: number;
     /** Issuing country of the card, which is *why* the rate is what it is. */
@@ -66,6 +68,7 @@ export function extractStripeFee(pi: Stripe.PaymentIntent): RecordedStripeFee {
 
         return {
             stripeFee: fee,
+            stripeFxRate: txn.exchange_rate ?? (charge.currency === txn.currency ? 1 : undefined),
             stripeFeeCurrency: txn.currency.toUpperCase(),
             stripeNet: fromStripeAmount(txn.net, txn.currency),
             stripeFeeRate: gross > 0 ? Math.round((fee / gross) * 10000) / 10000 : undefined,

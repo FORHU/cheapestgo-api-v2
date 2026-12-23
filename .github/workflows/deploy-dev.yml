@@ -48,7 +48,9 @@ on:
         # A push to main has no input and therefore always means dev.
         description: "Target environment"
         type: choice
-        options: [dev, production, production-airanggo]
+        # staging-airanggo is AirangGo on the dev host (dev.airanggo.com), beside CheapestGo's dev
+        # container, so AirangGo-only features — SHOPRO sign-in — can be tried before production.
+        options: [dev, staging-airanggo, production, production-airanggo]
         default: dev
       ref:
         # No default on purpose: a hardcoded branch fetches something that may not
@@ -137,6 +139,7 @@ jobs:
           V_CONTAINER:      ${{ vars.CONTAINER_NAME }}
           V_CRON_CONTAINER: ${{ vars.CRON_CONTAINER_NAME }}
           V_START_CRON:     ${{ vars.START_CRON }}
+          V_DISCORD_ACTIVITY: ${{ (secrets.DISCORD_BOOKINGS_WEBHOOK_URL != '' || secrets.DISCORD_CHATS_WEBHOOK_URL != '') && 'true' || 'false' }}
           V_HOST_PORT:      ${{ vars.HOST_PORT }}
           V_ENV_PARAM:      ${{ vars.ENV_PARAM }}
           V_SHARED_ENV:     ${{ vars.SHARED_ENV }}
@@ -153,6 +156,23 @@ jobs:
             production-*) IS_PROD=1; TAG_PREFIX="prod-${TARGET#production-}" ;;
             *)            IS_PROD=0; TAG_PREFIX=dev ;;
           esac
+
+          # AirangGo on the dev host. It reads the same `staging` GitHub environment as dev, so
+          # it has dev's secrets without copying them — which also means the variables that
+          # name dev's container, port and env file are CheapestGo's. So none of them is read
+          # here: every name below is fixed, and none can equal one of dev's. Reusing dev's
+          # container name would replace CheapestGo's dev API; reusing its cron name would
+          # delete CheapestGo's scheduler, which the "disabled" branch below removes by name.
+          if [ "$TARGET" = staging-airanggo ]; then
+            TAG_PREFIX=dev-airanggo
+            V_CONTAINER=airanggo-v2-api-dev
+            V_CRON_CONTAINER=airanggo-v2-cron-dev
+            # 4042 is AirangGo's API port on the production box as well; on this host it is
+            # free beside CheapestGo's 4040 (app), 4041 (API) and 4043 (staff desk).
+            V_HOST_PORT=4042
+            V_ENV_PARAM=/forhu-dev/airanggo-v2-api/env
+            V_MERGED_ENV=/opt/forhu-dev/airanggo-v2-api.env
+          fi
 
           if [ "$IS_PROD" = 1 ]; then
             missing=""
@@ -187,7 +207,17 @@ jobs:
           out cron_container "${V_CRON_CONTAINER:-cheapestgo-v2-cron}"
           # Opt-in, and deliberately NOT in the production required-vars list above: an
           # unset value must mean "do not run the scheduler", never a failed deploy.
-          out start_cron     "${V_START_CRON:-false}"
+          # AirangGo on the dev host never schedules: it shares dev's database, and dev runs
+          # the shared jobs, as `production` does for `production-airanggo`.
+          if [ "$TARGET" = staging-airanggo ]; then
+            out cron_schedule disabled
+          elif [ "$TARGET" != production-airanggo ] && [ "$V_START_CRON" = true ]; then
+            out cron_schedule full
+          elif [ "$V_DISCORD_ACTIVITY" = true ]; then
+            out cron_schedule discord-only
+          else
+            out cron_schedule disabled
+          fi
           out host_port      "${V_HOST_PORT:-4041}"
           # How the migration step connects. Not a guess, and not shared between targets:
           # production is RDS and speaks TLS, the dev host's Postgres is a container on the
@@ -198,6 +228,17 @@ jobs:
           # where defaulting to `disable` would quietly send credentials in clear to a server
           # that would have accepted TLS. Dev sets DBMATE_SSLMODE=disable on its environment.
           out dbmate_sslmode "${V_DBMATE_SSLMODE:-require}"
+          # Both production brands deploy in parallel against one database, so only one of
+          # the two jobs may run dbmate. Running both raced a CREATE INDEX CONCURRENTLY on
+          # 2026-12-15: one job applied it, the other hit "relation already exists", and the
+          # interrupted build left an index with indisvalid = f that blocked every production
+          # deploy until it was dropped and rebuilt by hand. `production` owns the schema.
+          # Likewise on the dev host: dev owns the schema there.
+          if [ "$TARGET" = production-airanggo ] || [ "$TARGET" = staging-airanggo ]; then
+            out run_migrations false
+          else
+            out run_migrations true
+          fi
           out env_param      "${V_ENV_PARAM:-/forhu-dev/cheapestgo-v2-api/env}"
           out shared_env     "${V_SHARED_ENV:-/opt/forhu-dev/credentials/cheapestgo.env}"
           out merged_env     "${V_MERGED_ENV:-/opt/forhu-dev/cheapestgo-v2-api.env}"
@@ -248,6 +289,7 @@ jobs:
       # UK stack.
       - name: Publish project env to Parameter Store
         env:
+          TARGET: ${{ inputs.environment || 'dev' }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || vars.ANTHROPIC_API_KEY }}
           CHAT_WONDER_API_KEY: ${{ secrets.CHAT_WONDER_API_KEY || vars.CHAT_WONDER_API_KEY }}
           COOKIE_SECRET: ${{ secrets.COOKIE_SECRET || vars.COOKIE_SECRET }}
@@ -277,10 +319,50 @@ jobs:
           MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN || vars.MAPBOX_TOKEN }}
           MOBILE_API_KEY: ${{ secrets.MOBILE_API_KEY || vars.MOBILE_API_KEY }}
           MYSTIFLY_PASSWORD: ${{ secrets.MYSTIFLY_PASSWORD || vars.MYSTIFLY_PASSWORD }}
-          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY || vars.RESEND_API_KEY }}
-          # Mail (src/lib/email/mailer.ts). EMAIL_TRANSPORT=smtp moves every send to the SMTP
-          # server below; unset or `resend` keeps Resend, which is the rollback. All per
-          # environment, so dev can run on SMTP while production stays on Resend.
+          # The OIDC provider's signing key (src/lib/auth/oidcKeys.ts). Without it
+          # `oidcConfigured()` is false and every /oauth/* endpoint refuses, so an environment
+          # that lacks it serves no discovery document and a partner sees nothing at all.
+          #
+          # Secret only, never `vars`: a private key in a repository variable is readable by
+          # anyone who can read the repo's settings.
+          #
+          # It is stored with its newlines escaped as a literal \n, because the env-file this
+          # step writes cannot hold a multi-line value. oidcKeys.ts un-escapes on read.
+          #
+          # One key per environment. Sharing a key would let a token minted on dev be accepted
+          # as a production identity.
+          OIDC_PRIVATE_KEY: ${{ secrets.OIDC_PRIVATE_KEY }}
+          # The issuer, which must equal the public origin plus /api/v2 exactly — it is what a
+          # partner's OIDC client compares the token's `iss` against, and a mismatch is
+          # refused. The API is served off the storefront host, so for AirangGo that is
+          # https://airanggo.com/api/v2, not an api.* subdomain.
+          OIDC_ISSUER: ${{ secrets.OIDC_ISSUER || vars.OIDC_ISSUER }}
+          # SHOPRO sign-in (src/lib/auth/shopro.ts). Set these only in AirangGo's environments
+          # (production-airanggo and its QA): the routes also refuse unless BRAND_NAME is
+          # AirangGo, but a CheapestGo environment has no reason to hold SHOPRO's credentials.
+          # The client secret comes from SHOPRO through their approved private channel, and is a
+          # secret, never a variable. The redirect URI is exactly the one registered with SHOPRO.
+          SHOPRO_ISSUER: ${{ secrets.SHOPRO_ISSUER || vars.SHOPRO_ISSUER }}
+          SHOPRO_CLIENT_ID: ${{ secrets.SHOPRO_CLIENT_ID || vars.SHOPRO_CLIENT_ID }}
+          SHOPRO_CLIENT_SECRET: ${{ secrets.SHOPRO_CLIENT_SECRET }}
+          SHOPRO_REDIRECT_URI: ${{ secrets.SHOPRO_REDIRECT_URI || vars.SHOPRO_REDIRECT_URI }}
+          # SHOPRO's QA client, for staging-airanggo (dev.airanggo.com). Kept apart from the
+          # SHOPRO_* names because staging-airanggo shares the `staging` environment with
+          # CheapestGo's dev container; see the override block in the script below.
+          STAGING_AIRANGGO_SHOPRO_ISSUER: ${{ secrets.STAGING_AIRANGGO_SHOPRO_ISSUER || vars.STAGING_AIRANGGO_SHOPRO_ISSUER }}
+          STAGING_AIRANGGO_SHOPRO_CLIENT_ID: ${{ secrets.STAGING_AIRANGGO_SHOPRO_CLIENT_ID || vars.STAGING_AIRANGGO_SHOPRO_CLIENT_ID }}
+          STAGING_AIRANGGO_SHOPRO_CLIENT_SECRET: ${{ secrets.STAGING_AIRANGGO_SHOPRO_CLIENT_SECRET }}
+          # Deliberately absent: OIDC_KEY_ID. Unset, the `kid` is derived from a digest of the
+          # key's own SPKI bytes, so it cannot name a key it is not. Setting it by hand only
+          # creates something that drifts when the key is rotated.
+          # Mail (src/lib/email/mailer.ts). The only transports are `smtp` — AWS SES — and
+          # `log`; Resend was removed in #266 and `RESEND_API_KEY` with it. There is no second
+          # provider to fall back to, so an environment with EMAIL_TRANSPORT=smtp and no
+          # SMTP_HOST queues booking mail in email_logs and sends no alert mail at all.
+          #
+          # Set EMAIL_TRANSPORT on every environment rather than letting it default. The old
+          # default was `resend`, nothing set the variable, and that is how production ran on
+          # Resend with nobody deciding to.
           EMAIL_TRANSPORT: ${{ secrets.EMAIL_TRANSPORT || vars.EMAIL_TRANSPORT }}
           SMTP_HOST: ${{ secrets.SMTP_HOST || vars.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT || vars.SMTP_PORT }}
@@ -298,6 +380,9 @@ jobs:
           FORHU_CHAT_URL: ${{ secrets.FORHU_CHAT_URL || vars.FORHU_CHAT_URL || 'https://chat-dev.forhu.ai' }}
           CHAT_WONDER_MODEL: ${{ secrets.CHAT_WONDER_MODEL || vars.CHAT_WONDER_MODEL }}
           CORS_ORIGIN: ${{ secrets.CORS_ORIGIN || vars.CORS_ORIGIN }}
+          DISCORD_BOOKINGS_WEBHOOK_URL: ${{ secrets.DISCORD_BOOKINGS_WEBHOOK_URL }}
+          DISCORD_CHATS_WEBHOOK_URL: ${{ secrets.DISCORD_CHATS_WEBHOOK_URL }}
+          DISCORD_ON_CALL_ROLE_ID: ${{ vars.DISCORD_ON_CALL_ROLE_ID }}
           DUFFEL_BALANCE_ALERT_THRESHOLD: ${{ secrets.DUFFEL_BALANCE_ALERT_THRESHOLD || vars.DUFFEL_BALANCE_ALERT_THRESHOLD }}
           DUFFEL_BALANCE_CHECK: ${{ secrets.DUFFEL_BALANCE_CHECK || vars.DUFFEL_BALANCE_CHECK }}
           FLIGHT_PRICE_TOLERANCE: ${{ secrets.FLIGHT_PRICE_TOLERANCE || vars.FLIGHT_PRICE_TOLERANCE }}
@@ -311,6 +396,10 @@ jobs:
           # meant the dev container silently defaulted to `travelgatex` — the live one. Set it to
           # `mock` to make this host a test bed: a supplier that always answers, and that can be
           # told to fail on command. See ADR-0002's amendment.
+          HOTEL_MARKUP_PERCENTAGE: ${{ secrets.HOTEL_MARKUP_PERCENTAGE || vars.HOTEL_MARKUP_PERCENTAGE }}
+          HOTEL_MARKUP_FLAT_USD: ${{ secrets.HOTEL_MARKUP_FLAT_USD || vars.HOTEL_MARKUP_FLAT_USD }}
+          HOTEL_MARKUP_CAP: ${{ secrets.HOTEL_MARKUP_CAP || vars.HOTEL_MARKUP_CAP }}
+          HOTEL_MIN_MARGIN_PHP: ${{ secrets.HOTEL_MIN_MARGIN_PHP || vars.HOTEL_MIN_MARGIN_PHP }}
           HOTEL_PROVIDER: ${{ secrets.HOTEL_PROVIDER || vars.HOTEL_PROVIDER }}
           # Required alongside HOTEL_PROVIDER=mock, because `NODE_ENV=production` is written into
           # this container (below) and config.ts refuses a mock supplier in production without it.
@@ -336,6 +425,8 @@ jobs:
           # on a mismatch — a live key against this database, or a test key against production.
           # Unset is unenforced. See lib/stripeAccount.ts.
           STRIPE_EXPECTED_ACCOUNT: ${{ secrets.STRIPE_EXPECTED_ACCOUNT || vars.STRIPE_EXPECTED_ACCOUNT }}
+          TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT }}
+          MONITORING_QUERY_ORIGIN: ${{ vars.MONITORING_QUERY_ORIGIN }}
           SUPPORT_ATTACHMENTS_BUCKET: ${{ secrets.SUPPORT_ATTACHMENTS_BUCKET || vars.SUPPORT_ATTACHMENTS_BUCKET }}
           # The hotel search tunables. Numbers, not credentials — set them as environment
           # *variables*; the `secrets` half is only there to match every other line in this block.
@@ -384,6 +475,7 @@ jobs:
           # PORT must match APP_PORT above and the Dockerfile's EXPOSE, or Caddy
           # proxies to a port nothing listens on.
           printf 'NODE_ENV=production\n'                   > env.tmp
+          printf 'DEPLOY_ENV=%s\n' "${{ startsWith(inputs.environment, 'production') && 'production' || 'staging' }}" >> env.tmp
           printf 'PORT=%s\n' '${{ env.APP_PORT }}'        >> env.tmp
           printf 'AWS_REGION=%s\n' '${{ env.AWS_REGION }}' >> env.tmp
 
@@ -412,6 +504,29 @@ jobs:
           #
           # One of the two before handing this URL to anyone. See ADR-0002.
           #
+          # AirangGo on the dev host: dev's secrets, AirangGo's name and address. Everything
+          # that names the brand or the host is overridden here rather than read from the
+          # `staging` environment, which describes CheapestGo's dev container.
+          #
+          # SHOPRO_* are written only for AirangGo targets. On staging-airanggo they are read
+          # from the STAGING_AIRANGGO_SHOPRO_* secrets on the `staging` environment (SHOPRO's
+          # QA client), so CheapestGo's dev container never holds them. The callback is fixed:
+          # it is the address registered with SHOPRO's QA client, byte for byte.
+          if [ "$TARGET" = staging-airanggo ]; then
+            BRAND_NAME=AirangGo
+            NEXT_PUBLIC_BRAND_NAME=AirangGo
+            SITE_URL=https://dev.airanggo.com
+            API_URL=https://dev.airanggo.com
+            OAUTH_RETURN_ORIGINS=https://dev.airanggo.com
+            OIDC_ISSUER=https://dev.airanggo.com/api/v2
+            SHOPRO_ISSUER="${STAGING_AIRANGGO_SHOPRO_ISSUER:-}"
+            SHOPRO_CLIENT_ID="${STAGING_AIRANGGO_SHOPRO_CLIENT_ID:-}"
+            SHOPRO_CLIENT_SECRET="${STAGING_AIRANGGO_SHOPRO_CLIENT_SECRET:-}"
+            SHOPRO_REDIRECT_URI=https://dev.airanggo.com/api/v2/auth/shopro/callback
+          elif [[ "$TARGET" != *airanggo ]]; then
+            SHOPRO_ISSUER=; SHOPRO_CLIENT_ID=; SHOPRO_CLIENT_SECRET=; SHOPRO_REDIRECT_URI=
+          fi
+
           # Written only when set. `add` returns 0 on purpose: under `set -e` a
           # bare `[ -n "$x" ] && printf ...` aborts on the first empty value.
           add() { [ -n "${2:-}" ] && printf '%s=%s\n' "$1" "$2" >> env.tmp; return 0; }
@@ -426,6 +541,10 @@ jobs:
           add FORHU_CHAT_URL                   "${FORHU_CHAT_URL:-}"
           add COOKIE_SECRET                    "${COOKIE_SECRET:-}"
           add CORS_ORIGIN                      "${CORS_ORIGIN:-}"
+          # Override shared credentials even if a channel is disabled on this deployment.
+          for name in DISCORD_BOOKINGS_WEBHOOK_URL DISCORD_CHATS_WEBHOOK_URL DISCORD_ON_CALL_ROLE_ID; do
+            printf '%s=%s\n' "$name" "${!name}" >> env.tmp
+          done
           add CRON_SECRET                      "${CRON_SECRET:-}"
           add DUFFEL_ACCESS_TOKEN              "${DUFFEL_ACCESS_TOKEN:-}"
           add DUFFEL_BALANCE_ALERT_THRESHOLD   "${DUFFEL_BALANCE_ALERT_THRESHOLD:-}"
@@ -444,6 +563,10 @@ jobs:
           add ALLOW_MOCK_HOTEL_PROVIDER        "${ALLOW_MOCK_HOTEL_PROVIDER:-}"
           add HOTEL_BOOKING_ENABLED            "${HOTEL_BOOKING_ENABLED:-}"
           add FLIGHT_BOOKING_ENABLED           "${FLIGHT_BOOKING_ENABLED:-}"
+          add HOTEL_MARKUP_PERCENTAGE "${HOTEL_MARKUP_PERCENTAGE:-}"
+          add HOTEL_MARKUP_FLAT_USD "${HOTEL_MARKUP_FLAT_USD:-}"
+          add HOTEL_MARKUP_CAP "${HOTEL_MARKUP_CAP:-}"
+          add HOTEL_MIN_MARGIN_PHP "${HOTEL_MIN_MARGIN_PHP:-}"
           add HOTEL_PROVIDER                   "${HOTEL_PROVIDER:-}"
           add MOCK_HOTEL_CURRENCY              "${MOCK_HOTEL_CURRENCY:-}"
           add MOCK_HOTEL_SCENARIO              "${MOCK_HOTEL_SCENARIO:-}"
@@ -462,7 +585,12 @@ jobs:
           add NEXT_PUBLIC_BRAND_EMAIL          "${NEXT_PUBLIC_BRAND_EMAIL:-}"
           add NEXT_PUBLIC_BRAND_NAME           "${NEXT_PUBLIC_BRAND_NAME:-}"
           add OAUTH_RETURN_ORIGINS             "${OAUTH_RETURN_ORIGINS:-}"
-          add RESEND_API_KEY                   "${RESEND_API_KEY:-}"
+          add OIDC_ISSUER                      "${OIDC_ISSUER:-}"
+          add OIDC_PRIVATE_KEY                 "${OIDC_PRIVATE_KEY:-}"
+          add SHOPRO_ISSUER                    "${SHOPRO_ISSUER:-}"
+          add SHOPRO_CLIENT_ID                 "${SHOPRO_CLIENT_ID:-}"
+          add SHOPRO_CLIENT_SECRET             "${SHOPRO_CLIENT_SECRET:-}"
+          add SHOPRO_REDIRECT_URI              "${SHOPRO_REDIRECT_URI:-}"
           add EMAIL_TRANSPORT                  "${EMAIL_TRANSPORT:-}"
           add SMTP_HOST                        "${SMTP_HOST:-}"
           add SMTP_PORT                        "${SMTP_PORT:-}"
@@ -475,6 +603,8 @@ jobs:
           add STRIPE_EXPECTED_ACCOUNT          "${STRIPE_EXPECTED_ACCOUNT:-}"
           add STRIPE_SECRET_KEY                "${STRIPE_SECRET_KEY:-}"
           add STRIPE_WEBHOOK_SECRET            "${STRIPE_WEBHOOK_SECRET:-}"
+          add TELEMETRY_ENDPOINT               "${TELEMETRY_ENDPOINT:-}"
+          add MONITORING_QUERY_ORIGIN          "${MONITORING_QUERY_ORIGIN:-}"
           add SUPPORT_ATTACHMENTS_BUCKET       "${SUPPORT_ATTACHMENTS_BUCKET:-}"
           add TGX_SEARCH_CACHE_TTL_SECONDS     "${TGX_SEARCH_CACHE_TTL_SECONDS:-}"
           add TGX_SEARCH_CHUNK                 "${TGX_SEARCH_CHUNK:-}"
@@ -496,9 +626,24 @@ jobs:
           add LOUNGEPAIR_CLIENT_ID             "${LOUNGEPAIR_CLIENT_ID:-}"
           add LOUNGEPAIR_CLIENT_SECRET         "${LOUNGEPAIR_CLIENT_SECRET:-}"
 
+          # The whole env file is one parameter, and a Standard-tier parameter holds at most
+          # 4096 characters. Adding the 1.7 KB OIDC signing key pushed it over, and the deploy
+          # failed here with a ValidationException — after the image was built and pushed, and
+          # before the container was touched, so the symptom is "the deploy failed but nothing
+          # changed", with the env step the only clue.
+          #
+          # Intelligent-Tiering rather than Advanced: AWS promotes the parameter to Advanced
+          # (8 KB) only once it actually exceeds 4 KB, so environments that stay under the
+          # limit keep a free Standard parameter, and the ones that cross it cost $0.05 a
+          # month each. Advanced unconditionally would start charging for all of them.
+          #
+          # This buys headroom, not a solution: the new ceiling is 8 KB and the file is now
+          # somewhere just past 4 KB. The next large value is the one to think about — another
+          # key or certificate, not another short string.
           aws ssm put-parameter \
             --name "${{ steps.cfg.outputs.env_param }}" \
             --type SecureString --overwrite \
+            --tier Intelligent-Tiering \
             --value "file://env.tmp" \
             --region "${{ env.AWS_REGION }}" > /dev/null
           rm -f env.tmp
@@ -508,8 +653,15 @@ jobs:
         env:
           REGISTRY: ${{ steps.tag.outputs.registry }}
           TAG: ${{ steps.tag.outputs.tag }}
+          MONITOR_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT }}
+          MONITOR_CERTS: ${{ vars.TELEMETRY_CERT_HOST_DIR }}
         run: |
           set -euo pipefail
+          # The collector may live on a separate host. Mount only this API's client identity.
+          # Validate values before interpolating options into the remote SSM shell command.
+          monitor_certs="${MONITOR_CERTS:-/srv/cheapestgo-monitoring/keys/api}"
+          [[ "$monitor_certs" =~ ^/[a-zA-Z0-9_./-]+$ && "$monitor_certs" != *..* ]] || { echo 'Invalid monitoring client certificate directory'; exit 1; }
+          [[ -z "$MONITOR_ENDPOINT" || "$MONITOR_ENDPOINT" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]] || { echo 'Invalid monitoring endpoint'; exit 1; }
           IMAGE="${REGISTRY}/${{ env.ECR_REPOSITORY }}:${TAG}"
           CRON_IMAGE="${REGISTRY}/${{ env.ECR_REPOSITORY }}:cron-${TAG}"
 
@@ -552,7 +704,7 @@ jobs:
             # dbmate records each version in schema_migrations and skips what is already there,
             # so a deploy that changes no migrations is a no-op. --no-dump-schema: the schema
             # file is a development artefact and this container is thrown away.
-            "docker run --rm --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} ${IMAGE} sh -c 'DB=\$(printf %s \"\$DATABASE_URL\" | cut -d\"?\" -f1); dbmate --no-dump-schema -u \"\$DB?sslmode=${{ steps.cfg.outputs.dbmate_sslmode }}\" up'"
+            "if [ ${{ steps.cfg.outputs.run_migrations }} = true ]; then docker run --rm --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} ${IMAGE} sh -c 'DB=\$(printf %s \"\$DATABASE_URL\" | cut -d\"?\" -f1); dbmate --no-dump-schema -u \"\$DB?sslmode=${{ steps.cfg.outputs.dbmate_sslmode }}\" up'; else echo \"migrations: skipped, the production job owns the shared schema\"; fi"
             # The cache, put right before the code that uses it.
             #
             # Idempotent: it touches Redis only when the container is missing or its cap is
@@ -586,8 +738,13 @@ jobs:
             # thirty days. Beside the env file, so dev and production each keep their own.
             # Never fatal: a deploy must not fail because an old log could not be copied.
             "LOGDIR=\$(dirname ${{ steps.cfg.outputs.merged_env }})/logs; mkdir -p \$LOGDIR; docker inspect ${{ steps.cfg.outputs.container }} >/dev/null 2>&1 && docker logs ${{ steps.cfg.outputs.container }} > \$LOGDIR/${{ steps.cfg.outputs.container }}-\$(date -u +%Y%m%dT%H%M%SZ).log 2>&1; find \$LOGDIR -name '*.log' -mtime +30 -delete 2>/dev/null; true"
+            # The stack can live on another host. A remote origin only needs the mounted API
+            # identity. Local Compose service names additionally require the ingest network.
+            "MONITOR_ARGS=; MONITOR_LOCAL=; if grep -Eq '^(TELEMETRY_ENDPOINT|MONITORING_QUERY_ORIGIN)=https://' ${{ steps.cfg.outputs.merged_env }}; then test -s $monitor_certs/cert.pem && test -s $monitor_certs/key.pem && test -s $monitor_certs/ca.pem || exit 1; MONITOR_ARGS='--group-add 19091 --mount type=bind,source=$monitor_certs,target=/run/monitoring,readonly -e TELEMETRY_CERT_DIR=/run/monitoring'; fi"
+            "if grep -Eq '^TELEMETRY_ENDPOINT=https://collector:4318/?$|^MONITORING_QUERY_ORIGIN=https://monitoring-reader:8443/?$' ${{ steps.cfg.outputs.merged_env }}; then docker network inspect cheapestgo-monitoring_ingest >/dev/null || exit 1; MONITOR_LOCAL=true; fi"
             "docker rm -f ${{ steps.cfg.outputs.container }} 2>/dev/null || true"
-            "docker run -d --name ${{ steps.cfg.outputs.container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -p 127.0.0.1:${{ steps.cfg.outputs.host_port }}:${{ env.APP_PORT }} ${IMAGE}"
+            "docker run -d \$MONITOR_ARGS --name ${{ steps.cfg.outputs.container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -p 127.0.0.1:${{ steps.cfg.outputs.host_port }}:${{ env.APP_PORT }} ${IMAGE}"
+            "if [ \"\$MONITOR_LOCAL\" = true ]; then docker network connect cheapestgo-monitoring_ingest ${{ steps.cfg.outputs.container }}; fi"
           )
 
           # The scheduler is opt-in, via START_CRON on the target environment.
@@ -600,7 +757,7 @@ jobs:
           #
           # Set START_CRON=true on the environment at cutover, once v1's own
           # scheduler is stopped.
-          if [ "${{ steps.cfg.outputs.start_cron }}" = "true" ]; then
+          if [ "${{ steps.cfg.outputs.cron_schedule }}" != "disabled" ]; then
             COMMANDS+=(
               "docker pull --platform ${{ steps.cfg.outputs.platform }} ${CRON_IMAGE}"
               # Same reasoning as the API's, above. The scheduler's log is the only record
@@ -611,7 +768,7 @@ jobs:
               # over the Docker network by container name, never back out through the public
               # hostname, so the cron endpoints need no public exposure. No trailing slash —
               # the crontab appends the path.
-              "docker run -d --name ${{ steps.cfg.outputs.cron_container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -e APP_URL=http://${{ steps.cfg.outputs.container }}:${{ env.APP_PORT }} ${CRON_IMAGE}"
+              "docker run -d --name ${{ steps.cfg.outputs.cron_container }} --restart unless-stopped --platform ${{ steps.cfg.outputs.platform }} --network ${{ steps.cfg.outputs.network }} --env-file ${{ steps.cfg.outputs.merged_env }} -e CRON_SCHEDULE=${{ steps.cfg.outputs.cron_schedule }} -e APP_URL=http://${{ steps.cfg.outputs.container }}:${{ env.APP_PORT }} ${CRON_IMAGE}"
             )
           else
             # Authoritative, not merely "do not create": a container from an earlier

@@ -1,6 +1,12 @@
 /** Staff booking and payment reads use their individual permissions. Remaining legacy
  * routes retain the additional administrator guard while their migration is in progress. */
 
+import { readBrand, recordBrand, staffBrand } from '@/lib/admin/staffBrand';
+import { hotelMarkupEnabled, markupBrands } from '@/lib/hotels/markupPolicy';
+import {
+    createMarkupRule, listMarkupRules, previewInput, previewMarkup, ruleInput, updateMarkupRule,
+} from '@/services/markupRules.service';
+import { platformConnections, setOauthClientActive } from '@/services/platformConnections.service';
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth, requirePermission } from '@/middleware/auth.middleware';
 import { adminContentService } from '@/services/adminContent.service';
@@ -10,18 +16,28 @@ import { approveRefund, executeRefund, refundRequestBody, refundView, requestRef
 import { hasPermission } from '@/lib/auth/permissions';
 import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 import { adminRevenueService } from '@/services/adminRevenue.service';
-import { readReport, reportQuery } from '@/repositories/managementReports.repository';
+import { brandSalesTotals, readReport, reportQuery } from '@/repositories/managementReports.repository';
 import { adminMobileService } from '@/services/adminMobile.service';
 import { adminTravelgatexService } from '@/services/adminTravelgatex.service';
 import { AppError } from '@/middleware/error.middleware';
-import { bookingHistory, listAdminBookings, bookingSources } from '@/repositories/adminBookings.repository';
+import {
+    acceptScheduleChange, changeStates, listScheduleChanges, resolveScheduleChange, syncChangesForBooking,
+} from '@/services/scheduleChanges.service';
+import { addStaffBookingNote, bookingHistory, listAdminBookings, bookingSources, bookingProducts, bookingViews } from '@/repositories/adminBookings.repository';
+import { readHotelEarnings } from '@/services/hotelEarnings.service';
+import { readStaffDuffelOrder } from '@/services/staffDuffelOrder.service';
 import { stripeActivity, activityQuery } from '@/services/stripeActivity.service';
 import { prisma } from '@/lib/prisma';
+import { Prisma, type users as UserRow } from '@prisma/client';
+import { normaliseEmail } from '@/repositories/auth.repository';
 import { validateRoleChange } from '@/lib/auth/roleChange';
 import { suspendUser } from '@/lib/auth/suspension';
+import { customerProfile } from '@/services/customerProfile.service';
+import { createVoucher, deleteVoucher, updateVoucher, voucherInput, voucherUpdate } from '@/services/vouchers.service';
 import { orAccountNotFound, orAccountReferenced } from '@/lib/admin/accountNotFound';
 import { roleLabel } from '@/lib/auth/roles';
 import { logAdminAction } from '@/lib/admin/audit';
+import { RUNNABLE_CRONS } from '@/lib/admin/runnableCrons';
 import { createNotification } from '@/lib/admin/notify';
 import { adminPaymentsService } from '@/services/adminPayments.service';
 import { z } from 'zod';
@@ -78,8 +94,13 @@ router.get('/refunds', approvePermission, async (req, res, next) => {
             status: z.enum(['requested', 'approved', 'processing', 'pending', 'failed', 'complete']).default('requested'),
             page: z.coerce.number().int().min(1).max(1000000).default(1),
         }).parse(req.query);
-        const rows = await prisma.staff_refunds.findMany({ where: { status },
-            orderBy: [{ created_at: 'asc' }, { id: 'asc' }], skip: (page - 1) * 25, take: 26 });
+        const brand = readBrand(req.query.brand);
+        const rows = brand === 'All' ? await prisma.staff_refunds.findMany({ where: { status },
+            orderBy: [{ created_at: 'asc' }, { id: 'asc' }], skip: (page - 1) * 25, take: 26 }) :
+            await prisma.$queryRaw<Awaited<ReturnType<typeof prisma.staff_refunds.findMany>>>`
+                SELECT r.* FROM staff_refunds r LEFT JOIN staff_booking_brands b ON b.id=r.booking_id AND b.source=r.booking_source
+                WHERE r.status=${status} AND coalesce(nullif(b.brand,'Unattributed'), ${recordBrand(Prisma.sql`NULL::text`, Prisma.sql`r.booking_reference`)})=${brand}
+                ORDER BY r.created_at,r.id LIMIT 26 OFFSET ${(page - 1) * 25}`;
         res.set('Cache-Control', 'no-store').json({ items: rows.slice(0, 25).map(refundView), hasMore: rows.length > 25 });
     } catch (err) { next(err); }
 });
@@ -99,18 +120,101 @@ router.post('/refunds/:id/execute', executePermission, async (req, res, next) =>
 
 router.get('/bookings', requirePermission('bookings.view'), async (req, res, next) => {
     try {
-        const { page, q } = z.object({
+        const { page, q, brand, product, view } = z.object({
             page: z.coerce.number().int().min(1).max(10000000).default(1),
             q: z.string().trim().max(200).default(''),
+            brand: staffBrand.default('All'),
+            product: z.enum(bookingProducts).default('all'),
+            view: z.enum(bookingViews).default('all'),
         }).parse(req.query);
-        res.json(await listAdminBookings(page, q));
+        res.json(await listAdminBookings(page, q, brand, product, view));
+    } catch (err) { next(err); }
+});
+
+// ── Booking desk: staff notes and resent confirmations ─────────────────────────
+router.post('/bookings/:source/:id/notes', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
+        const { note } = z.object({ note: z.string().trim().min(1).max(2000) }).strict().parse(req.body ?? {});
+        res.status(201).json(await addStaffBookingNote(source, id, note, { id: req.user?.sub, email: req.user?.email }));
+    } catch (err) { next(err); }
+});
+
+/**
+ * Send a flight's confirmation (or e-ticket) email again, to the contact address the booking
+ * was made with. Staff cannot redirect it to another address from here.
+ */
+router.post('/bookings/flight_bookings/:id/resend-confirmation', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        // Loaded late: the mailer pulls in the PDF renderer, which this router has no other use for.
+        const { sendFlightConfirmationEmail } = await import('@/lib/email/flightConfirmation');
+        const result = await sendFlightConfirmationEmail(id, { resend: true });
+        if (!result.success) throw new AppError(422, result.error ?? 'The email could not be sent.', 'EMAIL_NOT_SENT');
+        await logAdminAction({ action: 'confirmation_resent', adminId: req.user?.sub, adminEmail: req.user?.email,
+            actorRole: req.user?.role, targetId: id }).catch(() => undefined);
+        res.json({ sent: true });
+    } catch (err) { next(err); }
+});
+
+// ── Airline schedule changes (Duffel airline-initiated changes) ───────────────
+const staffActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.get('/schedule-changes', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { state, brand, page } = z.object({
+            state: z.enum(changeStates).default('open'),
+            brand: staffBrand.default('All'),
+            page: z.coerce.number().int().min(1).max(100000).default(1),
+        }).parse(req.query);
+        res.set('Cache-Control', 'no-store').json(await listScheduleChanges(state, brand, page));
+    } catch (err) { next(err); }
+});
+
+/** Ask Duffel for one booking's changes — for when the webhook never arrived. Reads only. */
+router.post('/schedule-changes/sync', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        const { flightBookingId } = z.object({ flightBookingId: z.string().uuid() }).strict().parse(req.body ?? {});
+        res.json(await syncChangesForBooking(flightBookingId, staffActor(req)));
+    } catch (err) { next(err); }
+});
+
+/** Accept the airline's new itinerary. Irreversible at the airline. */
+router.post('/schedule-changes/:id/accept', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { note } = z.object({ note: z.string().trim().max(500).optional() }).strict().parse(req.body ?? {});
+        res.json(await acceptScheduleChange(id, staffActor(req), note));
+    } catch (err) { next(err); }
+});
+
+/** Close a change that was handled another way. A note is required so the next person knows how. */
+router.post('/schedule-changes/:id/resolve', requirePermission('bookings.modify'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { note } = z.object({ note: z.string().trim().min(3).max(500) }).strict().parse(req.body ?? {});
+        res.json(await resolveScheduleChange(id, staffActor(req), note));
     } catch (err) { next(err); }
 });
 
 router.get('/bookings/:source/:id/history', requirePermission('bookings.view'), async (req, res, next) => {
     try {
         const { source, id } = z.object({ source: z.enum(bookingSources), id: z.string().uuid() }).parse(req.params);
-        res.json({ events: await bookingHistory(source, id) });
+        res.set('Cache-Control', 'no-store').json(await bookingHistory(source, id));
+    } catch (err) { next(err); }
+});
+
+router.get('/bookings/bookings/:id/earnings', requirePermission('bookings.view'), requirePermission('reports.view'), async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        res.set('Cache-Control', 'no-store').json(await readHotelEarnings(id, readBrand(req.query.brand)));
+    } catch (err) { next(err); }
+});
+
+router.get('/bookings/flight_bookings/:id/duffel-order', requirePermission('bookings.view'), async (req, res, next) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        res.json(await readStaffDuffelOrder(z.string().uuid().parse(req.params.id)));
     } catch (err) { next(err); }
 });
 
@@ -122,6 +226,7 @@ router.get('/stripe/activity', requirePermission('payments.view'), async (req, r
 });
 
 const paymentListQuery = z.object({
+    brand: staffBrand.optional(),
     search:        z.string().trim().min(1).max(200).optional(),
     product:       z.enum(['hotel', 'flight', 'golf', 'unknown']).optional(),
     bookingStatus: z.string().trim().max(60).optional(),
@@ -250,8 +355,15 @@ const webhookListQuery = z.object({
 
 // ── GET /api/admin/stats ──────────────────────────────────────────────────────
 
-router.get('/stats', requirePermission('dashboard.view'), async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/stats', requirePermission('dashboard.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
+        if (req.query.brand !== undefined) {
+            const brand = readBrand(req.query.brand);
+            const totals = await brandSalesTotals(brand);
+            if (brand !== 'All') return res.json(totals);
+            const [activeUsers, hotelDeals] = await Promise.all([prisma.users.count(), prisma.hotel_deals.count()]);
+            return res.json({ ...totals, activeUsers, hotelDeals });
+        }
         const [bookingCount, userCount, hotelDeals, revenue] = await Promise.all([
             (prisma as any).bookings.count().catch(async () => {
                 const rows = await prisma.$queryRaw<{ count: bigint }[]>`SELECT COUNT(*)::int AS count FROM bookings`;
@@ -300,13 +412,18 @@ router.get('/stats', requirePermission('dashboard.view'), async (_req: Request, 
 
 // ── GET /api/admin/users ─────────────────────────────────────────────────────
 
-router.get('/users', requirePermission('users.view'), async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/users', requirePermission('users.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const rows = await prisma.$queryRaw<any[]>`
+        const email = z.string().trim().min(1).transform(normaliseEmail).optional().parse(req.query.email);
+        // For legacy case variants, invitations prefer the normalized address, then the oldest account.
+        const selection = email === undefined
+            ? Prisma.sql`ORDER BY created_at DESC LIMIT 500`
+            : Prisma.sql`WHERE lower(email) = ${email}
+                         ORDER BY (email = ${email}) DESC, created_at ASC, id ASC LIMIT 1`;
+        const rows = await prisma.$queryRaw<Pick<UserRow, 'id' | 'email' | 'first_name' | 'last_name' | 'role' | 'banned_at' | 'created_at'>[]>`
             SELECT id, email, first_name, last_name, role, banned_at, created_at
             FROM users
-            ORDER BY created_at DESC
-            LIMIT 500
+            ${selection}
         `;
 
         const users = rows.map(u => ({
@@ -318,7 +435,7 @@ router.get('/users', requirePermission('users.view'), async (_req: Request, res:
             createdAt: u.created_at,
         }));
 
-        return res.json({ users, total: users.length });
+        return res.set('Cache-Control', 'no-store').json({ users, total: users.length });
     } catch (err) {
         next(err);
     }
@@ -417,8 +534,9 @@ router.post('/users/:id/promote', requirePermission('staff.manage'), async (req:
 
 // ── GET /api/admin/customers ──────────────────────────────────────────────────
 
-router.get('/customers', requirePermission('users.view'), async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/customers', requirePermission('users.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
+        const brand = readBrand(req.query.brand);
         const rows = await prisma.$queryRaw<any[]>`
             SELECT
                 u.id,
@@ -431,7 +549,14 @@ router.get('/customers', requirePermission('users.view'), async (_req: Request, 
                 COALESCE(SUM(b.total_price), 0)::float AS total_spend,
                 MAX(b.created_at)         AS last_booking
             FROM users u
-            LEFT JOIN bookings b ON b.user_id = u.id
+            LEFT JOIN (
+                SELECT id,user_id,total_price,created_at,source_brand,coalesce(booking_reference,booking_id) AS ref FROM bookings
+                UNION ALL SELECT id,user_id,total_price,created_at,source_brand,booking_reference FROM flight_bookings
+                UNION ALL SELECT id,user_id,total,created_at,source_brand,reference FROM golf_bookings
+            ) b ON b.user_id = u.id
+                ${brand === 'All' ? Prisma.empty : Prisma.sql`AND ${recordBrand(Prisma.sql`b.source_brand`, Prisma.sql`b.ref`)}=${brand}`}
+            ${brand === 'All' ? Prisma.empty : Prisma.sql`WHERE u.id IN (SELECT user_id FROM staff_booking_brands owned WHERE owned.brand=${brand}
+                UNION SELECT user_id FROM support_conversations c WHERE ${recordBrand(Prisma.sql`c.source_brand`)}=${brand})`}
             GROUP BY u.id, u.email, u.first_name, u.last_name, u.banned_at, u.created_at
             ORDER BY total_spend DESC NULLS LAST, u.created_at DESC
             LIMIT 500
@@ -452,6 +577,30 @@ router.get('/customers', requirePermission('users.view'), async (_req: Request, 
     } catch (err) {
         next(err);
     }
+});
+
+/** One customer: profile, bookings, support chats, price alerts, saved trips and promo codes used. */
+router.get('/customers/:id/profile', requirePermission('users.view'), async (req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await customerProfile(z.string().uuid().parse(req.params.id))); }
+    catch (err) { next(err); }
+});
+
+// ── Promo codes ────────────────────────────────────────────────────────────────
+const voucherActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.post('/vouchers', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.status(201).json(await createVoucher(voucherInput.parse(req.body ?? {}), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
+router.patch('/vouchers/:id', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.json(await updateVoucher(z.string().uuid().parse(req.params.id), voucherUpdate.parse(req.body ?? {}), voucherActor(req))); }
+    catch (err) { next(err); }
+});
+
+router.delete('/vouchers/:id', requirePermission('content.manage'), async (req, res, next) => {
+    try { res.json(await deleteVoucher(z.string().uuid().parse(req.params.id), voucherActor(req))); }
+    catch (err) { next(err); }
 });
 
 // ── POST /api/admin/customers ─────────────────────────────────────────────────
@@ -555,19 +704,15 @@ router.post('/deals', requirePermission('content.manage'), async (req: Request, 
         const { action, id, ...body } = req.body as any;
         if (!action) throw new AppError(400, 'action is required', 'VALIDATION_ERROR');
 
+        // The legacy back office's actions, now through the validated voucher service.
+        const actor = { id: req.user?.sub, email: req.user?.email, role: req.user?.role };
         if (action === 'create_voucher') {
-            const row = await prisma.vouchers.create({
-                data: {
-                    code:               String(body.code).toUpperCase().trim(),
-                    description:        body.description ?? '',
-                    discount_type:      body.discount_type ?? 'percent',
-                    discount_value:     Number(body.discount_value),
-                    min_booking_amount: body.min_booking_amount ? Number(body.min_booking_amount) : null,
-                    usage_limit:        body.usage_limit ? Number(body.usage_limit) : null,
-                    valid_until:        new Date(body.valid_until),
-                    active:             true,
-                },
-            });
+            const row = await createVoucher(voucherInput.parse({
+                code: body.code, description: body.description ?? '', discountType: body.discount_type ?? 'percent',
+                discountValue: Number(body.discount_value),
+                minBookingAmount: body.min_booking_amount ? Number(body.min_booking_amount) : null,
+                usageLimit: body.usage_limit ? Number(body.usage_limit) : null, validUntil: body.valid_until,
+            }), actor);
             return res.json({ success: true, item: row });
         }
 
@@ -575,13 +720,13 @@ router.post('/deals', requirePermission('content.manage'), async (req: Request, 
             if (!id) throw new AppError(400, 'id is required', 'VALIDATION_ERROR');
             const current = await prisma.vouchers.findUnique({ where: { id }, select: { active: true } });
             if (!current) throw new AppError(404, 'Voucher not found', 'NOT_FOUND');
-            await prisma.vouchers.update({ where: { id }, data: { active: !current.active } });
-            return res.json({ success: true, active: !current.active });
+            const row = await updateVoucher(id, { active: !current.active }, actor);
+            return res.json({ success: true, active: row.active });
         }
 
         if (action === 'delete_voucher') {
             if (!id) throw new AppError(400, 'id is required', 'VALIDATION_ERROR');
-            await prisma.vouchers.delete({ where: { id } });
+            await deleteVoucher(id, actor);
             return res.json({ success: true });
         }
 
@@ -711,6 +856,77 @@ router.post('/notifications', requirePermission('notifications.manage'), async (
 
 // ─── C5: settings, search, brand view and supplier health ────────────────────
 
+const managePricing = requirePermission('system_settings.manage', async req =>
+    ['admin', 'super_admin'].includes(req.user!.role));
+
+router.get('/settings/hotel-markup', managePricing, async (req, res, next) => {
+    try {
+        const scope = readBrand(req.query.brand);
+        const brands = markupBrands.filter(brand => scope === 'All' || scope === brand);
+        const settings = await Promise.all(brands.map(async brand => ({ brand, enabled: await hotelMarkupEnabled(brand) })));
+        res.set('Cache-Control', 'no-store').json({ settings });
+    } catch (err) { next(err); }
+});
+
+router.patch('/settings/hotel-markup', managePricing, async (req, res, next) => {
+    try {
+        const { brand, enabled } = z.object({ brand: z.enum(markupBrands), enabled: z.boolean() }).strict().parse(req.body);
+        await prisma.$transaction(async tx => {
+            await tx.hotel_markup_settings.upsert({ where: { brand }, create: { brand, enabled }, update: { enabled } });
+            await logAdminAction({
+                action: 'set_hotel_markup', adminId: req.user!.sub, actorRole: req.user!.role,
+                targetId: brand, newValue: { enabled },
+            }, tx);
+        });
+        res.json({ brand, enabled });
+    } catch (err) { next(err); }
+});
+
+// ── Markup rules ───────────────────────────────────────────────────────────────
+// Who may change prices: the same people who may switch the hotel markup.
+const pricingActor = (req: Request) => ({ id: req.user?.sub, email: req.user?.email, role: req.user?.role });
+
+router.get('/pricing/markup-rules', managePricing, async (_req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await listMarkupRules()); }
+    catch (err) { next(err); }
+});
+
+router.post('/pricing/markup-rules', managePricing, async (req, res, next) => {
+    try {
+        const { enabled, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+        const input = ruleInput.parse(rest);
+        res.status(201).json(await createMarkupRule({ ...input, enabled: z.boolean().optional().parse(enabled) }, pricingActor(req)));
+    } catch (err) { next(err); }
+});
+
+router.patch('/pricing/markup-rules/:id', managePricing, async (req, res, next) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const { enabled, ...rest } = (req.body ?? {}) as Record<string, unknown>;
+        const input = ruleInput.innerType().partial().parse(rest);
+        res.json(await updateMarkupRule(id, { ...input, enabled: z.boolean().optional().parse(enabled) }, pricingActor(req)));
+    } catch (err) { next(err); }
+});
+
+router.post('/pricing/markup-preview', managePricing, async (req, res, next) => {
+    try { res.json(await previewMarkup(previewInput.parse(req.body ?? {}))); }
+    catch (err) { next(err); }
+});
+
+// ── Partner sign-ins: OAuth apps and linked partner accounts ─────────────────
+router.get('/platform/connections', managePricing, async (_req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await platformConnections()); }
+    catch (err) { next(err); }
+});
+
+router.patch('/platform/oauth-clients/:clientId', managePricing, async (req, res, next) => {
+    try {
+        const clientId = z.string().trim().min(1).max(200).parse(req.params.clientId);
+        const { active } = z.object({ active: z.boolean() }).strict().parse(req.body ?? {});
+        res.json(await setOauthClientActive(clientId, active, { id: req.user?.sub, email: req.user?.email, role: req.user?.role }));
+    } catch (err) { next(err); }
+});
+
 router.get('/settings', requirePermission('system_settings.manage'), async (_req: Request, res: Response, next: NextFunction) => {
     try { res.json({ success: true, settings: await adminSettingsService.getSettings() }); }
     catch (err) { next(err); }
@@ -806,30 +1022,7 @@ router.post('/brand', requirePermission('system_settings.manage'), async (req: R
  * Called over HTTP against this same process rather than by importing the handler, so the job
  * runs through its own auth, rate limit and error handling exactly as the scheduler runs it.
  */
-const RUNNABLE_CRONS = new Set([
-    'cache-cleanup',
-    'check-price-alerts',
-    'cleanup-sessions',
-    'cleanup-orphaned-duffel-orders',
-    'etg-reviews-sync',
-    'fill-dest-cache',
-    'geocode-hotels',
-    // Moves only bookings already past their deadline, so running it early changes nothing.
-    'golf-booking-sweep',
-    // Adds missing tee times only; never changes or removes one, so a second run is a no-op.
-    'golf-generate-tee-times',
-    // Both read-only reporters — they notify and stop, never repair, so running one by hand
-    // is safe and is often exactly what is wanted after a suspected discrepancy.
-    'hotel-reconciliation',
-    'otv-credit-check',
-    'platform-cost-reconciliation',
-    'poll-pending-tickets',
-    'refresh-hotel-content',
-    'refresh-popular-flights',
-    'seed-room-groups',
-    'sync-dest-cache',
-    'sync-flight-deals',
-]);
+
 
 router.post('/run-cron', requirePermission('system_settings.manage'), async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -1183,9 +1376,10 @@ const rebuildBody = z.object({
 router.get('/reconciliation', requirePermission('payments.view'), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const q = reconciliationQuery.parse(req.query);
+        const brand = readBrand(req.query.brand);
         const [result, missingBrand] = await Promise.all([
-            findUnrecordedReservations(q.windowDays ?? 30),
-            findBookingsMissingBrand(),
+            findUnrecordedReservations(q.windowDays ?? 30, brand),
+            brand === 'All' ? findBookingsMissingBrand() : { items: [], total: 0 },
         ]);
         // A refusal is reported, not hidden behind an empty list: "cannot tell" is not "nothing wrong".
         res.json({ success: true, ...result, missingBrand });

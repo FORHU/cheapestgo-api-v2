@@ -27,8 +27,11 @@ const schema = z.object({
     TRAVELGATEX_API_KEY: z.string().optional(),
     TRAVELGATEX_CODE: z.string().optional(),
     ONDA_SECRET_KEY: z.string().optional(),
-    RESEND_API_KEY: z.string().optional(),
     CRON_SECRET: z.string().optional(),
+    // Where the database alert evaluator sends firing and resolved notices. Alertmanager has the
+    // same recipient hardcoded in monitoring/config/alertmanager.yml, where it is edited on the
+    // host rather than deployed; keep the two in step by hand.
+    OPS_ALERT_EMAIL: z.string().email().default('ops@forhu.ai'),
     FUNCTIONS_SECRET: z.string().optional(),
     ANTHROPIC_API_KEY: z.string().optional(),
     // Base URL of the forhu.ai chat service the AI chat (/api/v2/chat) calls.
@@ -103,25 +106,66 @@ const schema = z.object({
     ALLOW_LIVE_HOTEL_PROVIDER: z.string().optional(),
     MOCK_HOTEL_SCENARIO: z.enum(MOCK_SCENARIOS).optional(),
     MOCK_HOTEL_CURRENCY: z.string().length(3).optional(),
-    // How mail leaves (src/lib/email/mailer.ts). `smtp` is the Nodemailer transport below,
-    // `resend` the Resend HTTP API it is replacing — kept until production has run on SMTP, so
-    // a bad rollout is undone by flipping this back. `log` writes the email to the console
-    // instead of sending it. Unset, booking mail defaults to `log` when the hotel provider is the
-    // mock (send.ts), and everything else to `resend`.
-    EMAIL_TRANSPORT: z.enum(['smtp', 'resend', 'log']).optional(),
-    // The SMTP server, for EMAIL_TRANSPORT=smtp. Without SMTP_HOST mail is not configured, and
-    // booking mail is queued in email_logs for the retry job rather than lost.
+    // How mail leaves (src/lib/email/mailer.ts). `smtp` is the Nodemailer transport below —
+    // AWS SES in every deployed environment. `log` writes the email to the console instead of
+    // sending it.
+    //
+    // **Set this explicitly on every environment.** Unset, booking mail defaults to `log` when
+    // the hotel provider is the mock (send.ts) and to `smtp` everywhere else. That backstop is
+    // not a decision: production ran on Resend for months because the old default was `resend`
+    // and no container set the variable. The boot warning below is there to catch the repeat.
+    EMAIL_TRANSPORT: z.enum(['smtp', 'log']).optional(),
+    // The SMTP server, for EMAIL_TRANSPORT=smtp:
+    // `email-smtp.<region>.amazonaws.com`, ap-southeast-1 for this estate. Without SMTP_HOST mail
+    // is not configured, and booking mail is queued in email_logs for the retry job rather than
+    // lost — there is no second provider to fall back to since #266.
     SMTP_HOST: z.string().optional(),
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     // TLS from the first byte (port 465). Unset, it follows the port; on 587 the connection is
     // upgraded with STARTTLS, which Nodemailer insists on whenever the server offers it.
     SMTP_SECURE: z.enum(['true', 'false']).optional(),
+    // SES **SMTP credentials**, which are not IAM access keys — the password is derived, and an
+    // IAM secret pasted here fails with an unhelpful authentication error.
     SMTP_USER: z.string().optional(),
     SMTP_PASS: z.string().optional(),
     // The pool: connections held open, and how many messages per second it may send in all.
-    // Providers cap both — set the rate to the provider's limit before an admin blast finds it.
+    // SES caps both, and the cap starts low — set the rate to the account's granted rate before
+    // an admin blast finds it.
     SMTP_MAX_CONNECTIONS: z.coerce.number().int().positive().default(5),
     SMTP_RATE_PER_SECOND: z.coerce.number().int().positive().optional(),
+
+    // ── OpenID Connect provider (partner sign-in) ────────────────────────────
+    //
+    // All optional: unset, the provider's routes answer 404 and nothing else changes. That is
+    // what keeps it off in every environment that has no partner.
+    //
+    // OIDC_ISSUER must be the exact base a partner sees, because it is compared byte for byte
+    // against the `iss` claim by their client library. Per brand: AirangGo's issuer is the
+    // AirangGo host, so an AirangGo session is readable at the authorize endpoint it names.
+    OIDC_ISSUER: z.string().url().optional(),
+    // An RSA private key in PEM. Literal `\n` is accepted and unescaped, because that is the
+    // only way a PEM survives the deploy workflow's single-line env file.
+    OIDC_PRIVATE_KEY: z.string().optional(),
+    // Optional: derived from the key itself when absent, which is safer than a value that can
+    // drift out of step with the key it names.
+    OIDC_KEY_ID: z.string().optional(),
+
+    // ── SHOPRO sign-in (AirangGo only) ───────────────────────────────────────
+    //
+    // The other direction from the provider above: here SHOPRO's central sign-in is the
+    // provider and AirangGo is the client (src/lib/auth/shopro.ts). All four must be set, and the
+    // process must be serving AirangGo, or every /auth/shopro/* route answers 404 — so CheapestGo
+    // gains nothing, whatever its environment holds.
+    //
+    // SHOPRO_ISSUER is compared byte for byte with the discovery document's `issuer` and every ID
+    // token's `iss`. QA and production each have their own issuer, client and callback.
+    SHOPRO_ISSUER: z.string().url().optional(),
+    SHOPRO_CLIENT_ID: z.string().optional(),
+    // Secret only, never a repository variable.
+    SHOPRO_CLIENT_SECRET: z.string().optional(),
+    // Exactly as registered with SHOPRO, trailing slash and all: it is sent to both the
+    // authorize and token endpoints and SHOPRO refuses anything else.
+    SHOPRO_REDIRECT_URI: z.string().url().optional(),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -130,6 +174,32 @@ if (!parsed.success) {
     console.error('❌ Invalid environment variables:');
     console.error(parsed.error.flatten().fieldErrors);
     process.exit(1);
+}
+
+/**
+ * Mail transport, warned about rather than refused (#266).
+ *
+ * A warning and not `process.exit(1)`: unconfigured mail does not lose anything. `send.ts`
+ * queues booking mail in `email_logs` for the retry job, so the customer's confirmation is owed
+ * and still arrives once the setting is fixed. Taking the API down over it would turn a mail
+ * outage into a booking outage.
+ *
+ * It is here at all because the failure it catches is silent. Until #266 the default transport
+ * was `resend`, `EMAIL_TRANSPORT` was unset on every production container, and nobody had
+ * decided any of it — mail simply left through whichever provider the fallback named. Alert mail
+ * from the database evaluator is the case with no safety net: it is sent directly through
+ * `sendMail`, so an unconfigured transport means the incident is recorded and nobody is told.
+ */
+if (parsed.data.NODE_ENV === 'production' && !parsed.data.EMAIL_TRANSPORT) {
+    console.warn('⚠️  EMAIL_TRANSPORT is not set in production — defaulting to smtp. Set it explicitly.');
+}
+if (
+    parsed.data.NODE_ENV === 'production'
+    && (parsed.data.EMAIL_TRANSPORT ?? 'smtp') === 'smtp'
+    && !parsed.data.SMTP_HOST
+) {
+    console.warn('⚠️  EMAIL_TRANSPORT=smtp with no SMTP_HOST: booking mail will queue in email_logs,');
+    console.warn('    and alert mail will not be sent at all. Expected during the SES cutover (#266).');
 }
 
 if (

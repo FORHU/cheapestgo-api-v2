@@ -1,0 +1,61 @@
+# Copies every branch and tag of this repository to a private repository with the
+# same name on github.com/ClydeAntonio, so each commit also lands there.
+#
+# - push/delete: runs right after a branch or tag is pushed or deleted. A push only
+#   fires from branches that already contain this file.
+# - schedule: a full sync every 30 minutes from the default branch catches anything
+#   the push trigger missed (older branches that don't have this file yet).
+#
+# Needs the repository secret PERSONAL_MIRROR_TOKEN: a fine-grained token from the
+# ClydeAntonio account limited to the mirror repositories, with Contents and Workflows
+# read/write. Without it the job skips with a warning instead of failing.
+# Branches and tags deleted here are deleted in the mirror too.
+name: Mirror to personal account
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  delete:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-to-personal
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    # Only in the org repository, never in the mirror that receives this file.
+    if: github.repository_owner == 'FORHU'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Copy all branches and tags
+        env:
+          MIRROR_TOKEN: ${{ secrets.PERSONAL_MIRROR_TOKEN }}
+          SOURCE_TOKEN: ${{ github.token }}
+          MIRROR_OWNER: ClydeAntonio
+        run: |
+          set -euo pipefail
+          if [ -z "${MIRROR_TOKEN}" ]; then
+            echo "::warning::PERSONAL_MIRROR_TOKEN is not set, so nothing was mirrored."
+            exit 0
+          fi
+          name="${GITHUB_REPOSITORY#*/}"
+          src="https://github.com/${GITHUB_REPOSITORY}.git"
+          dst="https://github.com/${MIRROR_OWNER}/${name}.git"
+          basic() { printf 'x-access-token:%s' "$1" | base64 -w0; }
+
+          git init --quiet --bare repo.git
+          cd repo.git
+          git config "http.${src}.extraheader" "AUTHORIZATION: basic $(basic "${SOURCE_TOKEN}")"
+          git config "http.${dst}.extraheader" "AUTHORIZATION: basic $(basic "${MIRROR_TOKEN}")"
+
+          git fetch --quiet --prune "${src}" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          git push --force --prune "${dst}" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+          echo "Mirrored $(git for-each-ref refs/heads | wc -l) branches and $(git for-each-ref refs/tags | wc -l) tags to ${MIRROR_OWNER}/${name}."

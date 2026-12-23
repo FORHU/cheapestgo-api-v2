@@ -1,3 +1,4 @@
+import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { Router, Request, Response } from 'express';
 import { HotelsController } from '@/controllers/hotels.controller';
 import { requireAuth } from '@/middleware/auth.middleware';
@@ -39,14 +40,14 @@ async function photoFromEtg(hotelCode: string): Promise<string | null> {
     if (!ETG_KEY_ID || !ETG_API_KEY) return null;
     const token = Buffer.from(`${ETG_KEY_ID}:${ETG_API_KEY}`).toString('base64');
     try {
-        const res = await fetch('https://api.worldota.net/api/b2b/v3/hotel/info/', {
+        const res = await supplierFetch('etg', 'lookup', 'https://api.worldota.net/api/b2b/v3/hotel/info/', {
             method:  'POST',
             headers: { Authorization: `Basic ${token}`, 'Content-Type': 'application/json' },
             body:    JSON.stringify({ id: hotelCode, language: 'en' }),
             signal:  AbortSignal.timeout(5000),
         });
         if (!res.ok) return null;
-        const json = await res.json() as any;
+        const json = await supplierJson(res) as any;
         const images: string[] = (json?.data?.images ?? [])
             .map((u: string) => typeof u === 'string' ? u.replace('{size}', '640x400') : '')
             .filter(Boolean);

@@ -7,8 +7,10 @@ import { logAdminAction } from '@/lib/admin/audit';
 import { openEventStream } from '@/lib/support/stream';
 import multer from 'multer';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/support/attachments';
+import { privateAttachmentResponse, sendAttachment } from '@/lib/support/sendAttachment';
 import { attachmentsConfigured } from '@/lib/support/attachmentStorage';
 import { DEPARTMENTS, departmentForRole } from '@/lib/support/departments';
+import { readBrand } from '@/lib/admin/staffBrand';
 import { createEscalation, departmentQueue, handleEscalation, threadEscalations } from '@/services/supportEscalations.service';
 import { logPermissionRefusal } from '@/lib/auth/permissionLog';
 
@@ -30,6 +32,7 @@ const svc = new SupportService();
 
 // The role is read from the database for every request here: the service decides what an actor
 // may do by `actor.role`, and a token's copy of it outlives a demotion by up to a day.
+router.use('/attachments', privateAttachmentResponse);
 router.use(requireAuth, withCurrentRole);
 
 const actorOf = (req: Request): SupportActor => ({ id: req.user!.sub, role: req.user!.role });
@@ -43,7 +46,7 @@ router.get('/escalations', receive, async (req, res, next) => {
     try {
         const { status, page } = z.object({ status: z.enum(['open', 'handled']).default('open'),
             page: z.coerce.number().int().min(1).max(1000000).default(1) }).parse(req.query);
-        res.json({ success: true, data: await departmentQueue(departmentForRole(req.user!.role)!, status, page) });
+        res.json({ success: true, data: await departmentQueue(departmentForRole(req.user!.role)!, status, page, readBrand(req.query.brand)) });
     } catch (err) { next(err); }
 });
 
@@ -60,6 +63,20 @@ router.post('/escalations/:id/handle', receive, async (req, res, next) => {
 router.get('/conversations/:id/escalations', requirePermission(senderGrant), async (req, res, next) => {
     try {
         res.json({ success: true, data: await threadEscalations(uuid.parse(req.params.id)) });
+    } catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/take', requirePermission('support.conversations.reply'), async (req, res, next) => {
+    try { await svc.take(actorOf(req), uuid.parse(req.params.id)); res.sendStatus(204); }
+    catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/progress', requirePermission('support.conversations.reply'), async (req, res, next) => {
+    try {
+        const input = z.object({ waitingOn: z.enum(['team','hotel','payment','traveler']),
+            nextUpdateAt: z.string().datetime().refine(s => Date.parse(s) > Date.now(), 'Choose a future time.').nullable() }).parse(req.body);
+        await svc.updateProgress(actorOf(req), uuid.parse(req.params.id), input.waitingOn, input.nextUpdateAt);
+        res.sendStatus(204);
     } catch (err) { next(err); }
 });
 
@@ -109,7 +126,7 @@ router.get('/conversations', async (req: Request, res: Response, next: NextFunct
         const { filter } = z.object({
             filter: z.enum(['unassigned', 'mine', 'assigned', 'resolved']).default('unassigned'),
         }).parse(req.query);
-        const data = await svc.listInbox(actorOf(req), filter);
+        const data = await svc.listInbox(actorOf(req), filter, readBrand(req.query.brand));
         return res.json({ success: true, data });
     } catch (err) { next(err); }
 });
@@ -133,8 +150,16 @@ router.get('/stream', async (req: Request, res: Response, next: NextFunction) =>
 router.get('/conversations/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        const data = await svc.getForAgent(actorOf(req), id);
+        const data = await svc.getForAgent(actorOf(req), id, readBrand(req.query.brand));
         return res.json({ success: true, data });
+    } catch (err) { next(err); }
+});
+
+router.post('/conversations/:id/messages/:messageId/translation', async (req, res, next) => {
+    try {
+        const { id, messageId } = z.object({ id: z.string().uuid(), messageId: z.string().uuid() }).parse(req.params);
+        await svc.retryCustomerTranslation(actorOf(req), id, messageId);
+        res.status(200).json({ success: true });
     } catch (err) { next(err); }
 });
 
@@ -160,8 +185,7 @@ router.post('/conversations/:id/attachments', upload.single('file'), async (req:
 router.get('/attachments/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        const url = await svc.attachmentUrl(actorOf(req), id);
-        return res.redirect(302, url);
+        await sendAttachment(res, await svc.readableAttachment(actorOf(req), id));
     } catch (err) { next(err); }
 });
 
@@ -237,7 +261,7 @@ router.get('/agents', requirePermission('support.conversations.assign'), async (
 /** Two integers for the sidebar badge, which renders on every admin page and polls. */
 router.get('/counts', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        return res.json({ success: true, data: await svc.counts(actorOf(req)) });
+        return res.json({ success: true, data: await svc.counts(actorOf(req), readBrand(req.query.brand)) });
     } catch (err) { next(err); }
 });
 
@@ -262,7 +286,7 @@ router.patch('/conversations/:id/priority', async (req: Request, res: Response, 
 router.get('/conversations/:id/bookings', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-        return res.json({ success: true, data: await svc.linkedBookings(actorOf(req), id) });
+        return res.json({ success: true, data: await svc.linkedBookings(actorOf(req), id, readBrand(req.query.brand)) });
     } catch (err) { next(err); }
 });
 

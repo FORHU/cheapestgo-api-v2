@@ -6,7 +6,7 @@
  * about the schema enforces any of them.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { SupportService, normaliseLocale, toPublicConversation, canWriteIn } from '@/services/support.service';
 import type { SupportConversationRow, SupportMessageRow, SupportStatus } from '@/repositories/support.repository';
 
@@ -129,6 +129,20 @@ describe('the customer view of a conversation', () => {
 });
 
 describe('sending a message', () => {
+    it.each([
+        ['CheapestGo', 'AirangGo', 'CheapestGo'],
+        ['GeomeeGo', 'CheapestGo', 'AirangGo'],
+    ])('records the %s storefront on a guest reply in an existing %s conversation', async (deployment, original, expected) => {
+        vi.stubEnv('BRAND_NAME', deployment);
+        try {
+            repo.byId = conversation({ source_brand: original });
+            await svc.sendMessage(USER, CONV, 'following up');
+            expect(repo.appended[0]).toMatchObject({ conversationId: CONV, sourceBrand: expected });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('refuses a conversation belonging to someone else, as if it did not exist', async () => {
         // 404 rather than 403: a conversation id is a plain uuid that appears in a customer's
         // own payloads, and confirming that one exists is itself a disclosure.
@@ -203,13 +217,10 @@ describe('answering a customer', () => {
         await expect(svc.agentReply(agent, CONV, 'hello')).rejects.toMatchObject({ statusCode: 409 });
     });
 
-    it('moves the chat out of Waiting, without assigning it', async () => {
-        // ADR-0041: answering is not taking. The status moves because somebody is in it now;
-        // ownership still has to be given by an admin.
+    it('passes the replying admin to the atomic message and assignment write', async () => {
         repo.byId = conversation({ status: 'waiting_human', assigned_admin_id: null });
         await svc.agentReply(admin, CONV, 'hello');
-        expect(repo.statuses).toEqual(['human_active']);
-        expect(repo.assigned).toHaveLength(0);
+        expect(repo.appended[0]).toMatchObject({senderAdminId: admin.id, adminOverride: true});
     });
 });
 

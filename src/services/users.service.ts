@@ -4,6 +4,7 @@ import { usersRepository, UsersRepository } from '@/repositories/users.repositor
 import { checkName } from '@/lib/users/names';
 import { assertPasswordAcceptable } from '@/lib/auth/password';
 import { checkBirthDate, checkNationality, checkPhone, FieldCheck } from '@/lib/users/travellerDetails';
+import { isStaffRole } from '@/lib/auth/roles';
 
 /**
  * What an account holder may change about their own account: their name, their password, their
@@ -115,6 +116,40 @@ export class UsersService {
         }
 
         return this.repo.saveDetails(userId, checked);
+    }
+
+    /**
+     * The account holder deletes their own account.
+     *
+     * Asked for twice: `confirm` is the box the person ticked, and an account with a password
+     * proves it again, so a session left open on a shared computer cannot delete the account.
+     * An account with no password (made through Google or SHOPRO) has nothing to prove it with;
+     * its session is the proof, and a SHOPRO session is re-checked with SHOPRO every few minutes.
+     *
+     * Staff accounts are refused: a back-office account is removed by an administrator, with
+     * the audit that comes with it, never by itself.
+     */
+    async deleteAccount(userId: string, input: { confirm?: unknown; password?: unknown }): Promise<void> {
+        if (input.confirm !== true) {
+            throw new AppError(400, 'Confirm that you want to delete your account', 'CONFIRMATION_REQUIRED');
+        }
+
+        const account = await this.repo.findForDeletion(userId);
+        if (!account) throw new AppError(404, 'User not found', 'NOT_FOUND');
+        if (isStaffRole(account.role)) {
+            throw new AppError(403, 'Staff accounts are removed by an administrator', 'FORBIDDEN');
+        }
+
+        if (account.password_hash) {
+            if (typeof input.password !== 'string' || !input.password) {
+                throw new AppError(400, 'Enter your password to delete your account', 'PASSWORD_REQUIRED');
+            }
+            if (!await bcrypt.compare(input.password, account.password_hash)) {
+                throw new AppError(400, 'Password is incorrect', 'INVALID_CREDENTIALS');
+            }
+        }
+
+        await this.repo.deleteAccountData(userId);
     }
 }
 

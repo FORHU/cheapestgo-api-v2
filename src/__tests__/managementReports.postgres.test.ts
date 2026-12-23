@@ -22,7 +22,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
     const id = randomUUID();
     const users: string[] = [];
     const conversations: string[] = [];
-    let userId: string, cookie: string, denied: string, origin: string, server: Server;
+    let hotelId: string, userId: string, cookie: string, denied: string, origin: string, server: Server;
     type ReportGroup = {
         brand: string;
         product: string;
@@ -80,7 +80,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
                 charged_price: 120,
                 supplier_cost: 100,
                 currency: 'USD',
-                provider_metadata: { markupAmount: 18, supplierCurrency: 'USD' },
+                provider_metadata: { markupAmount: 18, supplierCurrency: 'USD', stripeFee: 3.60, stripeNet: 116.40, stripeFeeCurrency: 'USD' },
                 created_at: at,
                 status: 'confirmed',
                 property_name: 'Test Hotel',
@@ -92,6 +92,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
                 holder_last_name: 'Customer',
             },
         });
+        hotelId = hotel.id;
         await prisma.hotel_bookings.create({
             data: {
                 booking_reference: id,
@@ -171,14 +172,28 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
             const message = { conversation_id: chat.id, body: 'private message', created_at: at };
             await prisma.support_messages.createMany({
                 data: [
-                    { ...message, sender_type: 'guest' },
+                    { ...message, sender_type: 'guest', body: reply ? 'Can I get a refund for my payment?' : 'Hello' },
                     { ...message, sender_type: 'ai' },
                     ...(reply ? [{ ...message, sender_type: 'agent', created_at: new Date(+at + reply * 60000) }] : []),
                 ],
             });
         }
+        const event = { conversation_id: conversations[0], locale: 'en', created_at: at };
+        await prisma.support_suggestion_events.createMany({
+            data: [
+                { ...event, article_id: 'changes', outcome: 'sent_anyway' },
+                { ...event, article_id: 'changes', outcome: 'sent_anyway' },
+                { ...event, article_id: 'confirmation', outcome: 'shown' },
+                { ...event, article_id: 'confirmation', outcome: 'sent_anyway', created_at: new Date(+at + 7200000) },
+            ],
+        });
+        const empty = await prisma.support_conversations.create({
+            data: { source_brand: 'CheapestGo', created_at: new Date(+at - 86400000) },
+        });
+        conversations.push(empty.id);
         const app = express();
         app.use(cookieParser());
+        app.use(express.json());
         app.use('/admin', admin);
         app.use(errorMiddleware);
         await new Promise<void>((done) => {
@@ -188,6 +203,7 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
     });
     afterAll(async () => {
         if (server) await new Promise<void>((done) => server.close(() => done()));
+        await prisma.support_suggestion_events.deleteMany({ where: { conversation_id: { in: conversations } } });
         await prisma.support_conversations.deleteMany({ where: { id: { in: conversations } } });
         if (userId) {
             await prisma.staff_refunds.deleteMany({ where: { requested_by: userId } });
@@ -201,6 +217,67 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
         await prisma.users.deleteMany({ where: { id: { in: users } } });
         await prisma.$disconnect();
     });
+    it('limits pricing changes to admins, isolates brands and preserves recorded markup after a switch', async () => {
+        const endpoint = origin + '/admin/settings/hotel-markup';
+        function change(payload: unknown, token = cookie) {
+            return fetch(endpoint, { method: 'PATCH', headers: { cookie: token, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        }
+        expect((await change({ brand: 'AirangGo', enabled: false }, denied)).status).toBe(403);
+        expect((await change({ brand: 'All', enabled: false })).status).toBe(422);
+        expect((await change({ brand: 'AirangGo', enabled: 'false' })).status).toBe(422);
+        expect((await change({ brand: 'CheapestGo', enabled: false })).status).toBe(200);
+        try {
+            const response = await fetch(endpoint, { headers: { cookie } });
+            expect(await response.json()).toEqual({ settings: [
+                { brand: 'CheapestGo', enabled: false }, { brand: 'AirangGo', enabled: true },
+            ] });
+            const report = await read('markup', { brand: 'CheapestGo' });
+            const group = report.groups.find(g => g.segment === 'Markup charged')!;
+            expect(group).toMatchObject({ product: 'Hotel', currency: 'USD', count: 1 });
+            expect(Number(group.value)).toBe(18);
+            expect(Number(group.base)).toBe(120);
+            const records = await details('markup', { group: groupKey(group) });
+            expect(records.items.map(r => Number(r.value))).toEqual([18]);
+            expect((await read('markup', { brand: 'AirangGo' })).groups).toEqual([]);
+            expect((await change({ brand: 'CheapestGo', enabled: true })).status).toBe(200);
+        } finally {
+            await prisma.hotel_markup_settings.deleteMany({ where: { brand: 'CheapestGo' } });
+        }
+    });
+    it('distinguishes zero from missing markup and keeps charge currencies separate', async () => {
+        const date = '2003-05-12';
+        const created = new Date(date + 'T02:00:00Z');
+        const room = {
+            user_id: userId, provider: 'test', source_brand: 'AirangGo', total_price: 120,
+            status: 'confirmed', property_name: 'Hotel', room_name: 'Room', created_at: created,
+            check_in: at, check_out: at, holder_email: 'fixture@example.test', holder_first_name: 'Test', holder_last_name: 'Guest',
+        };
+        await prisma.bookings.createMany({ data: [
+            { ...room, booking_id: randomUUID(), currency: 'USD', provider_metadata: { markupAmount: 0 } },
+            { ...room, booking_id: randomUUID(), currency: 'USD', provider_metadata: {} },
+            { ...room, booking_id: randomUUID(), currency: 'PHP', provider_metadata: { markupAmount: 10 } },
+            { ...room, booking_id: randomUUID(), currency: 'PHP', provider_metadata: { markupAmount: 50 }, status: 'cancelled' },
+        ] });
+        const result = await body('markup', { from: date, to: date, charts: '1', brand: 'AirangGo' }) as {
+            groups: ReportGroup[]; sales: {currency: string; periods: {amount: string | null}[]}[];
+        };
+        expect(result.groups.map(g => [g.segment, g.currency, g.value === null ? null : Number(g.value), g.count])).toEqual([
+            ['Markup charged', 'PHP', 10, 1], ['Markup unavailable', 'USD', null, 1], ['No markup charged', 'USD', 0, 1],
+        ]);
+        expect(result.sales.map(s => [s.currency, s.periods[0].amount === null ? null : Number(s.periods[0].amount)]))
+            .toEqual([['PHP', 10], ['USD', null]]);
+    });
+    it('serves the booking financial breakdown within the selected brand and report permissions', async () => {
+        const url = origin + '/admin/bookings/bookings/' + hotelId + '/earnings';
+        const res = await fetch(url + '?brand=CheapestGo', { headers: { cookie } });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ supplierCost: { amount: 100, currency: 'USD' }, markup: { amount: 18 },
+            travelerPaid: { amount: 120 }, stripeFee: { amount: 3.6 }, stripeNet: { amount: 116.4 },
+            income: { amount: 16.4, currency: 'USD' }, converted: false });
+        expect((await fetch(url + '?brand=AirangGo', { headers: { cookie } })).status).toBe(404);
+        expect((await fetch(url, { headers: { cookie: denied } })).status).toBe(403);
+    });
+
     it('requires report permission, validates dates and rejects malformed drill-downs', async () => {
         expect((await get('revenue', {}, '')).status).toBe(401);
         expect((await get('support', { group: '{}' }, denied)).status).toBe(403);
@@ -220,6 +297,15 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
         const g = groups.find((row) => row.currency === 'KRW')!;
         expect(g).toMatchObject({ brand: 'AirangGo', product: 'Flight', count: 27 });
         expect(Number(g.value)).toBe(27000);
+        const { sales } = (await body('revenue', { brand: 'AirangGo', charts: '1', from: '2003-05-13' })) as {
+            sales: { currency: string; periods: { from: string; amount: string | null }[] }[];
+        };
+        expect(sales.map((s) => s.currency)).toEqual(groups.map((row) => row.currency).sort());
+        const krw = sales.find((s) => s.currency === 'KRW')!;
+        expect(krw.periods.map((p) => [p.from, Number(p.amount)])).toEqual([
+            ['2003-05-13', 0],
+            [day, 27000],
+        ]);
         const filter = { group: groupKey(g), brand: 'AirangGo' };
         const first = await details('revenue', filter),
             next = await details('revenue', { ...filter, page: '2' });
@@ -366,5 +452,32 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('management reports o
             'Answered',
             'Awaiting reply',
         ]);
+    });
+    it('counts customer chats once and groups issues using the selected brand, dates and cutoff', async () => {
+        async function chart(filters: Record<string, string>) {
+            return (await body('support', filters)) as {
+                activity: {
+                    topics: { key: string; count: number }[];
+                    volume: { from: string; to: string; count: number }[];
+                };
+            };
+        }
+        const query = { charts: '1', from: '2003-05-13', to: '2003-05-17' };
+        const { activity } = await chart(query);
+        expect(activity.volume).toEqual([
+            { from: '2003-05-13', to: '2003-05-13', count: 0 },
+            { from: day, to: day, count: 3 },
+        ]);
+        expect(activity.topics).toHaveLength(4);
+        for (const key of ['changes', 'refunds', 'payment', 'unclassified']) {
+            expect(activity.topics).toContainEqual({ key, count: 1 });
+        }
+        const empty = await chart({ ...query, brand: 'CheapestGo' });
+        expect(empty.activity.topics).toEqual([]);
+        expect(empty.activity.volume.map((v: { count: number }) => v.count)).toEqual([0, 0]);
+        const long = await chart({ ...query, from: '2000-01-01' });
+        expect(long.activity.volume.length).toBeLessThanOrEqual(62);
+        expect(long.activity.volume.at(-1)?.to).toBe(day);
+        expect((await get('support', query, denied)).status).toBe(403);
     });
 });

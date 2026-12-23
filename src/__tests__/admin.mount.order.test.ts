@@ -84,6 +84,11 @@ for (const m of [
     'vouchers.route', 'golf.route', 'photos.route', 'chat.route', 'referrals.route', 'mobile.route',
     'weather.route', 'invoices.route', 'price-alerts.route', 'saved-trips.route',
     'support.route', 'autocomplete.route', 'google.route', 'email.route', 'cron.route',
+    // Mounted path-less, so it is in this list for the usual reason and one extra: unstubbed
+    // it opens a Redis client at import, which outlives the server this suite closes.
+    'oauth.route',
+    // Same reason: it reaches Redis and the mailer at import.
+    'shopro.route',
 ]) {
     vi.doMock(`@/routes/${m}`, () => ({ default: express.Router() }));
 }

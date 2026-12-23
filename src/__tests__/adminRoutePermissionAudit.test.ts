@@ -33,6 +33,7 @@ vi.mock('@/services/adminPayments.service',  () => ({ adminPaymentsService: {} }
 vi.mock('@/services/paymentEvidence.service', () => ({ paymentEvidenceService: {} }));
 vi.mock('@/services/hotels.service',         () => ({ HotelsService: class {} }));
 vi.mock('@/services/flights.service',        () => ({ FlightsService: class {} }));
+vi.mock('@/services/scheduleChanges.service', () => ({ changeStates: ['open', 'resolved', 'all'] }));
 vi.mock('@/services/bookingRebuild.service', () => ({ bookingRebuildService: {}, REBUILD_STATUSES: [] }));
 vi.mock('@/lib/admin/reconciliation',        () => ({ findUnrecordedReservations: vi.fn(), findBookingsMissingBrand: vi.fn() }));
 vi.mock('@/lib/admin/audit',                 () => ({ logAdminAction: vi.fn() }));

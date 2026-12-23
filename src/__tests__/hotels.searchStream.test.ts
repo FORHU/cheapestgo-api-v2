@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 
+vi.mock('@/lib/hotels/markupPolicy', () => ({ hotelMarkupEnabled: vi.fn(async () => true) }));
+
 vi.mock('@/config', () => ({ config: { GOOGLE_PLACES_API_KEY: '' } }));
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/prisma', () => ({ prisma: {} }));
@@ -114,8 +116,12 @@ describe('HotelsController.searchStream', () => {
         });
         setHotelProviderForTests(provider);
 
-        await new HotelsController().searchStream(fakeReq(BODY), fakeRes().res);
-
+        const { res, events } = fakeRes();
+        vi.mocked(fetchHotelContentPatches).mockResolvedValue(new Map([['H2', { images: ['photo'] }]]));
+        await new HotelsController().searchStream(fakeReq(BODY), res);
+        expect(events().slice(-2)).toMatchObject([
+            { type: 'done', collecting: true, contentPending: true }, { type: 'content', data: { H2: { images: ['photo'] } } },
+        ]);
         expect(getInstantHotelCatalog).toHaveBeenCalledTimes(1);
         expect(fetchHotelContentPatches).toHaveBeenCalledWith(['H2'], 8_000);
     });

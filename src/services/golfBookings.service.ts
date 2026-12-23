@@ -1,3 +1,4 @@
+import { workflowStep } from '@/lib/observability/workflow';
 /**
  * Golf bookings (CONTEXT.md, "Golf Booking"), written down once.
  *
@@ -371,6 +372,7 @@ export class GolfBookingsService {
                     markupRate:       String(q.markupRate),
                 },
             });
+            workflowStep('booking', 'started', intent.id, true);
             await this.repo.attachPaymentIntent(booking.id, intent.id);
             return started({ ...booking, paymentIntentId: intent.id }, intent.clientSecret);
         } catch (err) {
@@ -423,10 +425,14 @@ export class GolfBookingsService {
         try {
             await this.payments.capture(booking.paymentIntentId, `golf-capture-${booking.id}`);
         } catch (err) {
+            workflowStep('payment', 'failed', booking.paymentIntentId);
             throw new AppError(502, (err as Error)?.message || 'The payment could not be captured.', 'CAPTURE_FAILED');
         }
         const confirmed = await this.repo.markConfirmed(booking.id, now);
-        if (confirmed) await this.tell(() => this.email('confirmed', confirmed));
+        if (confirmed) {
+            workflowStep('confirmation', 'succeeded', booking.paymentIntentId);
+            await this.tell(() => this.email('confirmed', confirmed));
+        }
         return confirmed ?? booking;
     }
 

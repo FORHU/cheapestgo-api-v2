@@ -6,6 +6,8 @@ export interface JwtPayload {
     email: string;
     role: UserRole;
     sid?: string;
+    /** A session SHOPRO sign-in opened, checked against SHOPRO's own (`services/shopro.service.ts`). */
+    sso?: string;
     iat?: number;
     exp?: number;
 }

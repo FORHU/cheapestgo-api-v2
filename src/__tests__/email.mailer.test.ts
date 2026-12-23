@@ -6,7 +6,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const cfg = vi.hoisted(() => ({
     EMAIL_TRANSPORT:      'smtp' as string | undefined,
-    RESEND_API_KEY:       undefined as string | undefined,
     SMTP_HOST:            'smtp.example.com' as string | undefined,
     SMTP_PORT:            587,
     SMTP_SECURE:          undefined as string | undefined,
@@ -31,7 +30,7 @@ const MESSAGE = { to: 'juan@example.com', subject: 'Reset your password', html: 
 
 beforeEach(() => {
     Object.assign(cfg, {
-        EMAIL_TRANSPORT: 'smtp', RESEND_API_KEY: undefined, SMTP_HOST: 'smtp.example.com', SMTP_PORT: 587,
+        EMAIL_TRANSPORT: 'smtp', SMTP_HOST: 'smtp.example.com', SMTP_PORT: 587,
         SMTP_SECURE: undefined, SMTP_USER: 'mailer', SMTP_PASS: 'secret', SMTP_MAX_CONNECTIONS: 5, SMTP_RATE_PER_SECOND: undefined,
     });
     vi.restoreAllMocks();
@@ -92,14 +91,20 @@ describe('sendMail over SMTP', () => {
 });
 
 describe('sendMail — the other transports', () => {
-    it('defaults to Resend while EMAIL_TRANSPORT is unset — the rollback', async () => {
+    it('defaults to SMTP while EMAIL_TRANSPORT is unset, and never reaches for HTTP', async () => {
+        // The default used to be `resend`, which is how production sent through Resend with the
+        // variable unset on every container (#266). One provider now, and no fetch anywhere.
         cfg.EMAIL_TRANSPORT = undefined;
-        cfg.RESEND_API_KEY = 're_test';
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-            new Response(JSON.stringify({ id: 'r1' }), { status: 200 }),
-        );
-        expect(await sendMail(MESSAGE)).toEqual({ ok: true, id: 'r1' });
-        expect(fetchSpy).toHaveBeenCalledWith('https://api.resend.com/emails', expect.anything());
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        expect(await sendMail(MESSAGE)).toEqual({ ok: true, id: '<m1@example.com>' });
+        expect(smtp.sendMail).toHaveBeenCalledTimes(1);
+        expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('tells the caller SMTP_HOST is missing rather than silently doing nothing', async () => {
+        cfg.SMTP_HOST = undefined;
+        expect(mailConfigured()).toBe(false);
+        expect(await sendMail(MESSAGE)).toEqual({ ok: false, error: 'SMTP_HOST is not set' });
         expect(smtp.sendMail).not.toHaveBeenCalled();
     });
 
@@ -133,16 +138,17 @@ describe('sendBulk', () => {
         expect(most).toBeLessThanOrEqual(3);
     });
 
-    it('still uses Resend\'s batch endpoint on Resend, fifty to a request', async () => {
-        cfg.EMAIL_TRANSPORT = 'resend';
-        cfg.RESEND_API_KEY = 're_test';
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]', { status: 200 }));
+    it('has no batch path left: 120 recipients are 120 sends, not 3 requests', async () => {
+        // Resend's batch endpoint took 50 a request and is gone (#266). SES has no batch call, so
+        // the pool's connection cap and SMTP_RATE_PER_SECOND are the only throttle — which is why
+        // the rate has to be set to the account's granted rate before a blast finds it.
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
         const recipients = Array.from({ length: 120 }, (_, i) => `u${i}@example.com`);
 
         const result = await sendBulk(recipients, { subject: 'News', html: '<p>news</p>' });
 
         expect(result).toEqual({ sent: 120, failed: [] });
-        expect(fetchSpy).toHaveBeenCalledTimes(3);
-        expect(fetchSpy.mock.calls[0][0]).toBe('https://api.resend.com/emails/batch');
+        expect(smtp.sendMail).toHaveBeenCalledTimes(120);
+        expect(fetchSpy).not.toHaveBeenCalled();
     });
 });

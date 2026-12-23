@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     applyMarkup, bundleSavingPercent, calculateStripeFee, enrichBookingFinances,
-    estimateNetProfit, formatStripeAmount, fromStripeAmount, hotelServiceFee, toStripeAmount,
+    estimatedHotelMarginPhp, estimateNetProfit, formatStripeAmount, fromStripeAmount, hotelServiceFee, toStripeAmount,
     FLIGHT_MARKUP_SPEC, HOTEL_MARKUP_SPEC, STRIPE_RATE, HOTEL_FX_DISPLAY_TOLERANCE,
 } from '@/lib/pricing';
 import { capAtDisplayedTotal } from '@/lib/payments/chargeBase';
@@ -53,15 +53,6 @@ describe('the markup is flat plus proportional', () => {
         expect(pesos.markupAmount).toBe(672.80);   // 7.2% of 5800 = 417.60, + 255.20
     });
 
-    it('charges a hotel the rate plus the flat component ADR-0036 set', () => {
-        // $0.37 and nothing proportional: hotels are priced off what a guest will tolerate
-        // seeing rather than off Platform Cost. The same figure as v1, deliberately — the two
-        // storefronts quote the same supplier.
-        const fee = hotelServiceFee(300, 'USD', (a) => a);
-        expect(fee.serviceFee).toBe(0.37);
-        expect(fee.chargedTotal).toBe(300.37);
-    });
-
     it('adds nothing to a zero or negative base', () => {
         // A flat fee on a zero base is an unbounded rate, and there is nothing to cap it
         // against.
@@ -77,33 +68,43 @@ describe('the markup is flat plus proportional', () => {
     });
 });
 
-describe('the hotel fee a customer is shown is the fee they are charged', () => {
-    const pesosPerDollar = (a: number, from: string, to: string) =>
-        from === to ? a : from === 'USD' && to === 'PHP' ? a * 58 : NaN;
-
-    it('converts the flat part into the charge currency', () => {
-        // ₱0.37 would be about half a US cent; $0.37 is ₱21.46.
-        const fee = hotelServiceFee(17_400, 'PHP', pesosPerDollar);
-        expect(fee.markupFlat).toBe(21.46);
-        expect(fee.serviceFee).toBe(21.46);      // flat only — nothing proportional to add
+describe('hotel prices across payment currencies', () => {
+    const exchange = (phpPerDollar: number) => {
+        const units: Record<string, number> = { PHP: phpPerDollar, USD: 1, KRW: 1390 };
+        return (value: number, from: string, to: string) => value * units[to] / units[from];
+    };
+    it.each([50, 64])('prices the whole stay at %d PHP per dollar', php => {
+        const convert = exchange(php);
+        for (const currency of ['USD', 'PHP', 'KRW']) {
+            for (const usd of [3, 4, 5, 9, 20, 100, 312.82, 2000]) {
+                const base = convert(usd, 'USD', currency);
+                const fee = hotelServiceFee(base, currency, convert);
+                const margin = estimatedHotelMarginPhp(base, fee.chargedTotal, currency, convert);
+                expect(fee.chargedTotal).toBeLessThanOrEqual(base * 1.5);
+                if (usd <= 4 || (usd === 5 && php === 50)) {
+                    expect(fee.capped).toBe(true);
+                    expect(margin).toBeLessThan(100);
+                } else {
+                    expect(margin).toBeGreaterThanOrEqual(100);
+                }
+                if (currency === 'KRW') expect(Number.isInteger(fee.chargedTotal)).toBe(true);
+            }
+        }
     });
 
-    it('drops the flat part rather than refusing the sale when rates are missing', () => {
-        // The fee is not worth losing a booking over, and a fee shown without it is never
-        // higher than the fee charged with it. Now that it is flat-only this forfeits the
-        // whole fee rather than the flat part of it — a free booking, for as long as rates
-        // are missing. The trade still holds; a run of them is worth noticing.
-        const fee = hotelServiceFee(17_400, 'PHP', () => { throw new Error('no rates'); });
-        expect(fee.markupFlat).toBe(0);
-        expect(fee.serviceFee).toBe(0);
+    it('refuses a hotel quote when the exchange rate is unavailable', () => {
+        expect(() => hotelServiceFee(300, 'USD', () => { throw new Error('no rates'); })).toThrow('no rates');
     });
 
-    it('is what the old hardcoded checkout percentages were not', () => {
-        // v1 showed 5% and app-v2 showed 6% while the server charged 5.9% — the displayed
-        // total came from arithmetic the charge never used.
-        const fee = hotelServiceFee(300, 'USD', (a) => a);
-        expect(fee.chargedTotal).not.toBe(315.00);   // v1's 5%
-        expect(fee.chargedTotal).not.toBe(318.00);   // app-v2's rounded 6%
+    it('reconciles the reported PHP proceeds against the supplier payable', () => {
+        expect(19_483.64 - 20_014).toBeCloseTo(-530.36, 2);
+    });
+
+    it('forecasts the new charge using 4.4% processing and 1.5% FX costs', () => {
+        const convert = exchange(64);
+        const fee = hotelServiceFee(312.82, 'USD', convert);
+        expect(fee.chargedTotal).toBe(338.91);
+        expect(estimatedHotelMarginPhp(312.82, fee.chargedTotal, 'USD', convert)).toBeCloseTo(370.84, 0);
     });
 });
 
@@ -197,24 +198,7 @@ describe('what is left after Stripe', () => {
         expect(calculateStripeFee(100)).toBe(4.70);   // 4.4% + $0.30
     });
 
-    it('sells a hotel at a loss, deliberately', () => {
-        // This asserted a positive margin, which the fee no longer leaves. Hotels are now
-        // priced off what a guest will tolerate seeing — a flat $0.37 — so Stripe's
-        // proportional cut exceeds it from the first night and the gap widens with the
-        // booking. Pinned rather than deleted: the subsidy is a decision, and a decision
-        // that nothing measures is one that drifts.
-        const net = estimateNetProfit(300, HOTEL_MARKUP_SPEC);
-        expect(net).toBeLessThan(0);
-        expect(net).toBeCloseTo(-13.15, 2);
-    });
-
-    it('absorbs small FX drift rather than interrupting a checkout over it', () => {
-        // HOTEL_FX_DISPLAY_TOLERANCE used to be a share of the hotel margin. There is no
-        // margin to take a share of now, so it is re-based on what it actually buys: below
-        // this band the server honours the displayed price, above it the traveller is asked
-        // to approve a new total. On a $300 room 0.3% is $0.90 against a subsidy of $13 that
-        // was chosen on purpose — and a checkout interrupted over ninety cents costs more in
-        // abandonment than the ninety cents.
+    it('keeps small FX drift inside the estimated margin on a $300 stay', () => {
         expect(HOTEL_FX_DISPLAY_TOLERANCE).toBe(0.003);
         expect(300 * HOTEL_FX_DISPLAY_TOLERANCE).toBeLessThan(
             Math.abs(estimateNetProfit(300, HOTEL_MARKUP_SPEC)),

@@ -2,7 +2,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const cfg = vi.hoisted(() => ({
-    RESEND_API_KEY: 're_test' as string | undefined,
     EMAIL_TRANSPORT: undefined as string | undefined,
     HOTEL_PROVIDER: undefined as string | undefined,
     SMTP_HOST: 'smtp.example.com' as string | undefined,
@@ -15,9 +14,8 @@ vi.mock('@/lib/brand', async (importOriginal) => ({
 vi.mock('@/lib/prisma', () => ({
     prisma: { email_logs: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({}) } },
 }));
-// The real mailer, with `sendMail` behind a spy: the Resend cases call through to it (and so to
-// `fetch`), the SMTP cases stub what the transport answered. The transport itself is
-// email.mailer.test's subject.
+// The real mailer, with `sendMail` behind a spy: the default cases call through to it, the rest
+// stub what the transport answered. The transport itself is email.mailer.test's subject.
 const mailer = vi.hoisted(() => ({ sendMail: vi.fn(), actualSendMail: null as null | ((...a: any[]) => any) }));
 vi.mock('@/lib/email/mailer', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/email/mailer')>();
@@ -31,7 +29,6 @@ import { prisma } from '@/lib/prisma';
 const MAIL = { bookingId: 'CG-1', to: 'juan@example.com', subject: 'Booking Confirmed', html: '<p>hi</p>', emailType: 'confirmation' as const };
 
 beforeEach(() => {
-    cfg.RESEND_API_KEY = 're_test';
     cfg.EMAIL_TRANSPORT = undefined;
     cfg.HOTEL_PROVIDER = undefined;
     cfg.SMTP_HOST = 'smtp.example.com';
@@ -41,10 +38,16 @@ beforeEach(() => {
 });
 
 describe('sendTransactionalEmail — transport', () => {
-    it('sends through Resend by default', async () => {
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response);
+    it('sends over SMTP by default, with no HTTP call anywhere', async () => {
+        // The default was Resend until #266, so this asserted a `fetch` to api.resend.com. The
+        // whole point of the change is that there is no HTTP mail path left to reach for.
+        mailer.sendMail.mockResolvedValue({ ok: true, id: '<m1>' });
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
         expect(await sendTransactionalEmail(MAIL)).toEqual({ success: true });
-        expect(fetchSpy).toHaveBeenCalledWith('https://api.resend.com/emails', expect.anything());
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(mailer.sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'juan@example.com' }));
     });
 
     it('logs instead of sending when the hotel provider is the mock', async () => {
@@ -94,18 +97,20 @@ describe('sendTransactionalEmail — transport', () => {
         });
     });
 
-    it('honours an explicit transport over the provider default', async () => {
+    it('honours an explicit transport over the provider default, both ways', async () => {
+        // A mock hotel provider logs rather than sends, so a real inbox never hears about a
+        // reservation that does not exist — but an explicit `smtp` overrides that.
         cfg.HOTEL_PROVIDER = 'mock';
-        cfg.EMAIL_TRANSPORT = 'resend';
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as Response);
+        cfg.EMAIL_TRANSPORT = 'smtp';
+        mailer.sendMail.mockResolvedValue({ ok: true, id: '<m1>' });
         await sendTransactionalEmail(MAIL);
-        expect(fetchSpy).toHaveBeenCalled();
+        expect(mailer.sendMail).toHaveBeenCalledTimes(1);
 
         cfg.HOTEL_PROVIDER = undefined;
         cfg.EMAIL_TRANSPORT = 'log';
-        fetchSpy.mockClear();
+        mailer.sendMail.mockClear();
         vi.spyOn(console, 'info').mockImplementation(() => undefined);
         await sendTransactionalEmail(MAIL);
-        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(mailer.sendMail).not.toHaveBeenCalled();
     });
 });

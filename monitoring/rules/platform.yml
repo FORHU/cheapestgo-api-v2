@@ -1,0 +1,159 @@
+# Alert rules for the booking platform (#214).
+#
+# Thresholds live here, in a file bind-mounted from the host (`./rules:/etc/prometheus/rules`),
+# so changing one is an edit and a reload — not a deploy:
+#
+#     vi monitoring/rules/platform.yml
+#     docker compose -f monitoring/compose.yml kill -s SIGHUP prometheus
+#
+# Two conventions, both load-bearing:
+#
+#   - Every rule carries `severity` and `service`. Alertmanager routes on `severity` and the
+#     incident recorder files on `service`, so a rule without them is an alert nobody receives.
+#   - Anything that depends on the application reporting is suppressed while the database is
+#     down, with the same `unless on (environment)` clause the Discord rules use. A database
+#     outage otherwise fans out into a dozen alerts about its symptoms, which is how the one
+#     that matters gets lost.
+#
+# `for:` is the dedupe that matters at this layer — a rule only fires once its condition has
+# held. Alertmanager's `group_by` and `repeat_interval` handle the rest, in alertmanager.yml.
+
+groups:
+  - name: cheapestgo-platform
+    interval: 30s
+    rules:
+
+      # ── The API itself ──────────────────────────────────────────────────────
+      # `cheapestgo_health_requests` is exported on every flush, so its absence means the
+      # process is not reporting: either down, or unable to reach the collector. Both want
+      # a person. 3m rather than 1m because a deploy restarts the container.
+      - alert: ApiNotReporting
+        expr: |
+          absent_over_time(cheapestgo_health_requests_total{environment=~"production|staging"}[3m])
+        for: 3m
+        labels: {severity: critical, service: api}
+        annotations:
+          summary: "API has not reported for 3 minutes"
+          description: "No telemetry from the booking API. It may be down, or unable to reach the collector."
+
+      - alert: ApiErrorRateHigh
+        expr: |
+          (
+            sum by (brand, environment) (rate(cheapestgo_api_server_errors_total[5m]))
+            /
+            clamp_min(sum by (brand, environment) (rate(cheapestgo_http_requests_total[5m])), 0.001)
+          ) > 0.05
+          unless on (environment) (max by (environment) (min_over_time(cheapestgo_database_available[5m])) == 0)
+        for: 5m
+        labels: {severity: critical, service: api}
+        annotations:
+          summary: "More than 5% of requests are failing"
+          description: "5xx rate over 5 minutes exceeded 5% on {{ $labels.brand }}/{{ $labels.environment }}."
+
+      # ── Money ───────────────────────────────────────────────────────────────
+      # Payment and confirmation failures are the ones that cost a customer their booking,
+      # so they are separated from the generic error rate and given a lower bar.
+      - alert: PaymentFailures
+        expr: |
+          sum by (brand, environment) (increase(cheapestgo_operational_failures_total{category="payment"}[10m])) >= 3
+        for: 2m
+        labels: {severity: critical, service: payments}
+        annotations:
+          summary: "Payments are failing"
+          description: "{{ $value }} payment failures in 10 minutes on {{ $labels.brand }}/{{ $labels.environment }}."
+
+      - alert: BookingConfirmationFailures
+        expr: |
+          sum by (brand, environment) (increase(cheapestgo_operational_failures_total{category="booking"}[10m])) >= 2
+        for: 2m
+        labels: {severity: critical, service: bookings}
+        annotations:
+          summary: "Bookings are failing to confirm"
+          description: >-
+            {{ $value }} confirmation failures in 10 minutes. A supplier reservation may exist
+            that the platform has not been paid for — check NEEDS_REVIEW before releasing anything.
+
+      # ── Suppliers ───────────────────────────────────────────────────────────
+      # Warning, not critical: one supplier failing degrades search, it does not stop the
+      # platform, and the booking paths refuse rather than guess.
+      - alert: SupplierFailures
+        expr: |
+          sum by (brand, environment, provider) (increase(cheapestgo_provider_failures_total[10m])) >= 5
+        for: 5m
+        labels: {severity: warning, service: suppliers}
+        annotations:
+          summary: "{{ $labels.provider }} is failing repeatedly"
+          description: "{{ $value }} failures from {{ $labels.provider }} in 10 minutes."
+
+      # ── The database ────────────────────────────────────────────────────────
+      # Not suppressed by anything: this is the cause the other rules are suppressed for.
+      - alert: DatabaseUnavailable
+        expr: min by (environment) (cheapestgo_database_available) == 0
+        for: 1m
+        labels: {severity: critical, service: database}
+        annotations:
+          summary: "The database is unreachable"
+          description: "The API cannot reach Postgres on {{ $labels.environment }}."
+
+      # ── Host capacity ───────────────────────────────────────────────────────
+      # Disk is critical and the others are warnings: a full disk stops Postgres and the
+      # log stack together, and is the one that cannot be waited out.
+      - alert: HostCpuHigh
+        expr: |
+          100 * (1 - sum by (instance) (rate(cheapestgo_host_cpu_seconds_total{mode="idle"}[5m]))
+                   / sum by (instance) (rate(cheapestgo_host_cpu_seconds_total[5m]))) > 85
+        for: 15m
+        labels: {severity: warning, service: host}
+        annotations:
+          summary: "CPU above 85% for 15 minutes on {{ $labels.instance }}"
+
+      - alert: HostMemoryHigh
+        expr: |
+          100 * (1 - sum by (instance) (cheapestgo_host_memory_bytes{kind="MemAvailable"})
+                   / sum by (instance) (cheapestgo_host_memory_bytes{kind="MemTotal"})) > 90
+        for: 15m
+        labels: {severity: warning, service: host}
+        annotations:
+          summary: "Memory above 90% for 15 minutes on {{ $labels.instance }}"
+
+      - alert: DiskSpaceLow
+        expr: |
+          100 * (1 - sum by (instance, mount) (cheapestgo_host_disk_bytes{kind="available"})
+                   / sum by (instance, mount) (cheapestgo_host_disk_bytes{kind="total"})) > 85
+        for: 10m
+        labels: {severity: critical, service: host}
+        annotations:
+          summary: "Disk above 85% on {{ $labels.mount }}"
+          description: "A full disk stops Postgres and the log stack at the same time."
+
+      # ── Background work ─────────────────────────────────────────────────────
+      - alert: ScheduledJobFailures
+        expr: |
+          sum by (brand, environment) (increase(cheapestgo_operational_failures_total{category="job"}[30m])) >= 3
+        for: 5m
+        labels: {severity: warning, service: jobs}
+        annotations:
+          summary: "Scheduled jobs are failing"
+          description: "{{ $value }} failed scheduled runs or queue retries in 30 minutes."
+
+      - alert: WebhookDeliveriesRejected
+        expr: |
+          sum by (brand, environment) (increase(cheapestgo_operational_failures_total{category="webhook"}[15m])) >= 5
+        for: 5m
+        labels: {severity: warning, service: webhooks}
+        annotations:
+          summary: "Webhooks are being rejected"
+          description: >-
+            {{ $value }} webhooks failed verification in 15 minutes. Either a sender is
+            misconfigured, or a signing secret has rotated on one side only.
+
+      # ── Telemetry itself ────────────────────────────────────────────────────
+      # The monitoring noticing its own loss. Not a substitute for the off-host check (#216),
+      # which covers the case where this stack is the thing that died.
+      - alert: TelemetryDropped
+        expr: sum by (environment, signal) (increase(cheapestgo_telemetry_dropped_total[15m])) > 0
+        for: 5m
+        labels: {severity: warning, service: monitoring}
+        annotations:
+          summary: "Telemetry is being dropped ({{ $labels.signal }})"
+          description: "The collector is refusing or the buffer is full. Dashboards and alerts are now incomplete."

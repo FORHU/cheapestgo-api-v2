@@ -1,5 +1,10 @@
+import { canonicalBrandName } from '@/lib/brand';
+import { databaseReady } from '@/lib/observability/readiness';
+import { mount } from '@/lib/observability/request';
 import { Router } from 'express';
 import authRoutes          from './auth.route';
+import oauthRoutes         from './oauth.route';
+import shoproRoutes        from './shopro.route';
 import flightRoutes        from './flights.route';
 import hotelRoutes         from './hotels.route';
 import bookingRoutes       from './bookings.route';
@@ -8,6 +13,7 @@ import airportsRoutes      from './airports.route';
 import usersRoutes         from './users.route';
 import cronRoutes          from './cron.route';
 import internalRoutes      from './internal.route';
+import { adminAi, internalAi } from './ai-workspace.route';
 import voucherRoutes       from './vouchers.route';
 import adminRoutes         from './admin.route';
 import photosRoutes        from './photos.route';
@@ -25,26 +31,39 @@ import googleRoutes        from './google.route';
 import emailRoutes         from './email.route';
 import golfRoutes          from './golf.route';
 import adminGolfRoutes     from './admin-golf.route';
+import monitoringRoutes from './admin-monitoring.route';
+import adminOperationsRoutes from './admin-operations.route';
 import adminAuditRoutes    from './admin-audit.route';
 import adminLoungesRoutes  from './admin-lounges.route';
 import { staffInvitationsAdminRouter, staffInvitationsPublicRouter } from './staff-invitations.route';
 
 const router: Router = Router();
 
-router.get('/health', (_req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
+router.get('/health', (_req, res) => {
+    const brand = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
+    res.set('Cache-Control', 'no-store').json({ status: 'ok', brand, timestamp: new Date().toISOString() });
+});
 
-router.use('/auth',           authRoutes);
-router.use('/auth/staff',     staffInvitationsPublicRouter);
-router.use('/flights',        flightRoutes);
-router.use('/hotels',         hotelRoutes);
-router.use('/bookings',       bookingRoutes);
-router.use('/exchange-rates', exchangeRatesRoutes);
-router.use('/airports',       airportsRoutes);
-router.use('/users',          usersRoutes);
-router.use('/cron',           cronRoutes);
-router.use('/internal',       internalRoutes);
-router.use('/vouchers',       voucherRoutes);
-router.use('/golf',           golfRoutes);
+router.get('/health/ready', async (_req, res) => {
+    const ready = await databaseReady();
+    res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' });
+});
+
+// SHOPRO sign-in (AirangGo only; every route 404s elsewhere). Before `/auth` so its paths are its own.
+mount(router, '/auth/shopro',    shoproRoutes);
+mount(router, '/auth',           authRoutes);
+mount(router, '/auth/staff',     staffInvitationsPublicRouter);
+mount(router, '/flights',        flightRoutes);
+mount(router, '/hotels',         hotelRoutes);
+mount(router, '/bookings',       bookingRoutes);
+mount(router, '/exchange-rates', exchangeRatesRoutes);
+mount(router, '/airports',       airportsRoutes);
+mount(router, '/users',          usersRoutes);
+mount(router, '/cron',           cronRoutes);
+mount(router, '/internal',       internalAi);
+mount(router, '/internal',       internalRoutes);
+mount(router, '/vouchers',       voucherRoutes);
+mount(router, '/golf',           golfRoutes);
 // Before '/admin', so that router's guard and routes never get the first look at these.
 //
 // `/admin` carries `requireRole('admin')` as a path-less `router.use`, so it matches every path
@@ -58,24 +77,31 @@ router.use('/golf',           golfRoutes);
 // itself — see admin-support.route.ts and admin-audit.route.ts.
 //
 // Anything added here goes ABOVE `/admin`, and `admin.mount.order.test.ts` is what says so.
-router.use('/admin/golf',              adminGolfRoutes);
-router.use('/admin/support',           adminSupportRoutes);
-router.use('/admin/audit-logs',        adminAuditRoutes);
-router.use('/admin/lounges',           adminLoungesRoutes);
-router.use('/admin/staff/invitations', staffInvitationsAdminRouter);
-router.use('/admin',                   adminRoutes);
-router.use('/photos',         photosRoutes);
-router.use('/chat',           chatRoutes);
-router.use('/referrals',      referralsRoutes);
-router.use('/mobile',         mobileRoutes);
-router.use('/weather',        weatherRoutes);
-router.use('/invoices',       invoicesRoutes);
-router.use('/price-alerts',   priceAlertsRoutes);
-router.use('/saved-trips',    savedTripsRoutes);
-router.use('/support',        supportRoutes);
-router.use('/autocomplete',   autocompleteRoutes);
-router.use('/google',         googleRoutes);
-router.use('/email',          emailRoutes);
+mount(router, '/admin/monitoring', monitoringRoutes);
+mount(router, '/admin/operations', adminOperationsRoutes);
+mount(router, '/admin/golf',              adminGolfRoutes);
+mount(router, '/admin/support',           adminSupportRoutes);
+mount(router, '/admin/audit-logs',        adminAuditRoutes);
+mount(router, '/admin/lounges',           adminLoungesRoutes);
+mount(router, '/admin/staff/invitations', staffInvitationsAdminRouter);
+mount(router, '/admin',                   adminAi);
+mount(router, '/admin',                   adminRoutes);
+mount(router, '/photos',         photosRoutes);
+mount(router, '/chat',           chatRoutes);
+mount(router, '/referrals',      referralsRoutes);
+mount(router, '/mobile',         mobileRoutes);
+mount(router, '/weather',        weatherRoutes);
+mount(router, '/invoices',       invoicesRoutes);
+mount(router, '/price-alerts',   priceAlertsRoutes);
+mount(router, '/saved-trips',    savedTripsRoutes);
+mount(router, '/support',        supportRoutes);
+mount(router, '/autocomplete',   autocompleteRoutes);
+mount(router, '/google',         googleRoutes);
+// The OIDC provider. Mounted path-less because it owns two '/.well-known/*' paths as well as
+// '/oauth/*', and those must sit directly under the API prefix where discovery says they are.
+// Every route inside answers 404 while OIDC_PRIVATE_KEY is unset.
+mount(router, '/',               oauthRoutes);
+mount(router, '/email',          emailRoutes);
 
 // NOTE: /webhooks is mounted directly on the Express app (in app.ts) BEFORE
 // the global JSON body parser, so it does NOT appear here.

@@ -76,6 +76,41 @@ export function resolveReturnOrigin(candidate: string | null | undefined): strin
 }
 
 /**
+ * The path within an allowlisted origin to return to, or '' for that origin's root.
+ *
+ * The origin is the security boundary and is settled by `resolveReturnOrigin`; this only
+ * decides where inside it the browser lands. So the job here is narrow: make sure what comes
+ * back is a *path* and cannot smuggle in an authority component, because `${origin}${path}`
+ * with a path of `//evil.example` is the string `https://ours.com//evil.example` — which a
+ * browser reads as a protocol-relative URL pointing at evil.example, and the allowlisted
+ * origin in front of it buys nothing.
+ *
+ * Hence: must start with a single `/`, and the second character may not be `/` or `\` — a
+ * backslash because browsers fold it into `/` when parsing an authority. Control characters
+ * are refused outright rather than stripped; a newline in a Location header is response
+ * splitting, and there is no benign reason for one to be here.
+ *
+ * Anything that does not qualify returns '', which lands on the origin's root — the same
+ * place the flow went before it could carry a path at all.
+ */
+export function safeReturnPath(candidate: string | null | undefined): string {
+    if (typeof candidate !== 'string' || candidate.length === 0) return '';
+    // Long enough for an authorize URL with its PKCE challenge, state and nonce; short enough
+    // that a cookie carrying it stays well inside the 4 KB a browser will store.
+    if (candidate.length > 2048) return '';
+    // Character codes rather than a regex: `no-control-regex` exists because a control
+    // character written as a literal is invisible in review, which is the same reason it must
+    // not reach a Location header.
+    for (let i = 0; i < candidate.length; i++) {
+        const code = candidate.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) return '';
+    }
+    if (candidate[0] !== '/') return '';
+    if (candidate[1] === '/' || candidate[1] === '\\') return '';
+    return candidate;
+}
+
+/**
  * The origin a request was made to, from its own headers.
  *
  * `x-forwarded-proto` is read because the app sits behind a proxy that terminates TLS, so

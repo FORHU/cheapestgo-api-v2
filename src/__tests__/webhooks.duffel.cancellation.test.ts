@@ -40,16 +40,15 @@ function fakeRes() {
     return res;
 }
 
-/** A delivery as Duffel sends it: the resource at `data.object`, signed `t=…,v1=…`. */
-async function deliver(type: string, object: Record<string, unknown>) {
+async function deliver(type: string, object: Record<string, unknown>, version = 'v1', secret = SECRET) {
     const body = Buffer.from(JSON.stringify({
         id: 'wev_1', type, live_mode: false, idempotency_key: 'idem', created_at: '2026-11-06T10:00:00Z',
         data: { object },
     }));
     const t = '1762423200';
-    const v1 = crypto.createHmac('sha256', SECRET).update(`${t}.${body.toString('utf8')}`).digest('hex');
+    const signature = crypto.createHmac('sha256', secret).update(t + '.').update(body).digest('hex');
     const res = fakeRes();
-    await duffelHandler()({ headers: { 'x-duffel-signature': `t=${t},v1=${v1}` }, body }, res);
+    await duffelHandler()({ headers: { 'x-duffel-signature': `t=${t},${version}=${signature}` }, body }, res);
     return res;
 }
 
@@ -88,6 +87,20 @@ describe('POST /flight-supplier — an order cancelled at Duffel', () => {
         const res = fakeRes();
         await duffelHandler()({ headers: {}, body: Buffer.from('{}') }, res);
 
+        expect(res.statusCode).toBe(401);
+        expect(syncSupplierCancellation).not.toHaveBeenCalled();
+    });
+});
+
+describe('Duffel webhook signature versions', () => {
+    it('accepts the v2 signature used by live Duffel pings', async () => {
+        const res = await deliver('ping.triggered', {}, 'v2');
+        expect(res.statusCode).toBe(200);
+        expect(logger.info).toHaveBeenCalledWith('[webhooks/flight-supplier] Received event', { type: 'ping.triggered', id: 'wev_1' });
+    });
+
+    it('rejects a v2 delivery signed with a different endpoint secret', async () => {
+        const res = await deliver('order_cancellation.confirmed', { order_id: 'ord_1' }, 'v2', 'different-secret');
         expect(res.statusCode).toBe(401);
         expect(syncSupplierCancellation).not.toHaveBeenCalled();
     });
