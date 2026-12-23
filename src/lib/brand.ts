@@ -25,9 +25,14 @@ export function canonicalBrandName(brandName?: string | null): string {
     return RENAMED_BRANDS[raw] ?? raw;
 }
 
+/** The brand this process serves, as it is called now: BRAND_NAME, else NEXT_PUBLIC_BRAND_NAME; CheapestGo when unset. */
+export function currentBrandName(): string {
+    return canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
+}
+
 /** The address customer email is sent from, named for the brand the recipient actually used. */
 export function fromNoReply(): string {
-    const name = canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME);
+    const name = currentBrandName();
     const email = process.env.BRAND_EMAIL
         ?? process.env.NEXT_PUBLIC_BRAND_EMAIL
         ?? 'no-reply@mail.cheapestgo.com';

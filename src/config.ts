@@ -64,6 +64,21 @@ const schema = z.object({
     // credential: servers only, never in app code. With either unset there are no lounges.
     LOUNGEPAIR_CLIENT_ID: z.string().optional(),
     LOUNGEPAIR_CLIENT_SECRET: z.string().optional(),
+    // Deemples' golf courses, tee times and prices, shown beside our own and booked on deemples.com
+    // (lib/golf/partner; app-v2 spec 2026-12-23-golf-deemples-partner): `off`, none; `deemples`, its
+    // partner API (lib/golf/partner/deemples.ts); `mock`, made up (lib/golf/partner/mock.ts). On any
+    // brand but CheapestGo it stays off (ADR-0007). Plain strings below, checked where they are used:
+    // an empty line in .env must not stop the server.
+    GOLF_PARTNER: z.enum(['off', 'deemples', 'mock']).default('off'),
+    // The sandbox address from Deemples' email, or https://api.deemples.com once live keys arrive.
+    DEEMPLES_API_URL: z.string().optional(),
+    // The site "Book on Deemples" opens: the sandbox's copy of it now, https://deemples.com live.
+    DEEMPLES_SITE_URL: z.string().optional(),
+    // The origin Deemples registered for our keys, as a host name: v2.cheapestgo.com for the sandbox.
+    DEEMPLES_ORIGIN: z.string().optional(),
+    // Deemples' keys. The secret signs each call's token: servers only, never logged, never in app code.
+    DEEMPLES_PUBLIC_KEY: z.string().optional(),
+    DEEMPLES_SECRET_KEY: z.string().optional(),
     GOOGLE_PLACES_API_KEY: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
