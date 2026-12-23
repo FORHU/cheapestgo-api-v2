@@ -24,6 +24,7 @@ const fx = vi.hoisted(() => ({
     shoproBase:  '',
     brand:       'AirangGo',
     store:       new Map<string, string>(),
+    sets:        new Map<string, Set<string>>(),
     users:       new Map<string, { id: string; email: string; role: string; banned_at: Date | null; password_hash: string | null; first_name: string | null }>(),
     links:       [] as Array<{ user_id: string; provider: string; external_subject: string; created_user: boolean }>,
     events:      new Map<string, { completed_at: Date | null; outcome: string | null }>(),
@@ -55,7 +56,15 @@ vi.mock('@/lib/redis', () => ({
             return 'OK';
         },
         get: async (k: string) => fx.store.get(k) ?? null,
-        del: async (k: string) => (fx.store.delete(k) ? 1 : 0),
+        del: async (...keys: string[]) => keys.filter(k => fx.store.delete(k) || fx.sets.delete(k)).length,
+        sadd: async (k: string, member: string) => {
+            const set = fx.sets.get(k) ?? new Set<string>();
+            set.add(member);
+            fx.sets.set(k, set);
+            return 1;
+        },
+        smembers: async (k: string) => [...(fx.sets.get(k) ?? [])],
+        expire: async () => 1,
     },
 }));
 
@@ -499,6 +508,8 @@ describe('withdrawal events', () => {
         const browser = new Browser();
         await firstVisitByEmail(browser, 'leaving@example.com');
         const userId = (await signedInUser(browser)).body.user!.sub;
+        const records = [...(fx.sets.get(`shopro:user-sessions:${userId}`) ?? [])];
+        expect(records.length).toBeGreaterThan(0);
 
         const jti = 'withdraw-1';
         const res = await send(event(idp.sub, jti));
@@ -507,6 +518,9 @@ describe('withdrawal events', () => {
         expect(fx.users.get(userId)?.email).toBe(`withdrawn+${userId}@withdrawn.invalid`);
         expect(fx.links.some(l => l.user_id === userId)).toBe(false);
         expect((await signedInUser(browser)).status).toBe(401);
+        // Every SHOPRO session record goes, and the refresh token each held with it.
+        for (const id of records) expect(fx.store.has(`shopro:session:${id}`)).toBe(false);
+        expect(fx.sets.has(`shopro:user-sessions:${userId}`)).toBe(false);
 
         // A resend is acknowledged and changes nothing.
         const again = await send(event(idp.sub, jti));

@@ -54,6 +54,31 @@ function issuer(req: Request): string {
     return config.OIDC_ISSUER || `${req.protocol}://${req.get('host')}/api/v2`;
 }
 
+/** For an attribute value: the reload target holds the partner's query string. */
+function escapeHtml(value: string): string {
+    return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/**
+ * Re-request `url` from a page of our own, so the browser treats the request as same-site.
+ *
+ * A meta refresh rather than a script, so helmet's script policy has nothing to block, with a
+ * link for the rare browser that has refresh turned off. Never cached: the query holds the
+ * partner's one-time state and PKCE challenge.
+ */
+function sameSiteReload(res: Response, url: string) {
+    const target = escapeHtml(url);
+    res.set('Cache-Control', 'no-store');
+    return res.status(200).type('html').send(
+        '<!doctype html><html><head><meta charset="utf-8">'
+        + '<meta name="robots" content="noindex">'
+        + `<meta http-equiv="refresh" content="0;url=${target}">`
+        + '<title>Continue</title></head>'
+        + `<body><a href="${target}">Continue</a></body></html>`,
+    );
+}
+
 /** RFC 6749 §5.2 error body. */
 function tokenError(res: Response, status: number, error: string, description: string) {
     return res.status(status).json({ error, error_description: description });
@@ -156,11 +181,23 @@ router.get('/oauth/authorize', async (req: Request, res: Response) => {
 
     const scopes = grantableScopes(client, scope);
     const user = await currentUser(req);
+    const here = `${issuer(req)}/oauth/authorize?${new URLSearchParams(req.query as Record<string, string>).toString()}`;
+
+    // Arrived from the partner's site with no session cookie at all: load this same address
+    // once more from our own page before deciding the visitor is signed out. Password sign-in
+    // sets the session `SameSite=Strict`, and a browser withholds a Strict cookie from a
+    // navigation another site started, so a customer signed in with email and password looked
+    // signed out here and was sent to log in again (SHOPRO QA, 2026-12-23). A navigation our
+    // own page starts is same-site, so the second request carries the cookie, and the cookie
+    // keeps its Strict protection everywhere else. The second request is `same-origin`, so this
+    // happens at most once; a browser that sends no Sec-Fetch-Site falls through as before.
+    if (!user && prompt !== 'login' && !readSessionToken(req) && req.get('sec-fetch-site') === 'cross-site') {
+        return sameSiteReload(res, here);
+    }
 
     // No session, or the partner demanded a fresh one. Hand off to the storefront login and
     // come back: `returnTo` is this very URL, so the flow resumes where it left off.
     if (!user || prompt === 'login') {
-        const here = `${issuer(req)}/oauth/authorize?${new URLSearchParams(req.query as Record<string, string>).toString()}`;
         const login = new URL('/login', config.SITE_URL);
         login.searchParams.set('returnTo', here);
         return res.redirect(login.toString());
