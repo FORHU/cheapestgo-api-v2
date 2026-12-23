@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '@/middleware/auth.middleware';
 import { usersController } from '@/controllers/users.controller';
+import { authRateLimit } from '@/middleware/rate-limit.middleware';
 
 /**
  * The account holder's own account: preferences, password, name.
@@ -24,5 +25,8 @@ router.patch('/profile', usersController.updateProfile);
 // onboarding fills in and a later booking then does not have to ask for again. See mobile #62.
 router.get('/details', usersController.getDetails);
 router.patch('/details', usersController.updateDetails);
+
+// The account holder deletes their own account. Rate limited as sign-in is: it checks a password.
+router.delete('/me', authRateLimit, usersController.deleteAccount);
 
 export default router;

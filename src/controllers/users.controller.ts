@@ -2,6 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import { usersService, UsersService } from '@/services/users.service';
 import { clearSessionCookies } from '@/lib/auth/cookie';
 import { revokeSessions } from '@/lib/auth/sessionRevocation';
+import { recordOAuthEvent } from '@/lib/auth/oauthClients';
+import { closeSession, closeUserSessions } from '@/services/shopro.service';
 
 /**
  * The account holder acting on their own account. Every handler here reads the caller from the
@@ -70,6 +72,27 @@ export class UsersController {
             const { firstName, lastName } = req.body as { firstName?: string; lastName?: string };
             const user = await this.service.updateProfile(req.user!.sub, firstName, lastName);
             res.json({ success: true, user });
+        } catch (err) { next(err); }
+    };
+
+    /**
+     * DELETE /users/me. Personal data goes, booking and payment records stay (UsersRepository),
+     * and every session ends: our JWTs, and any SHOPRO session with the refresh token it holds,
+     * as a SHOPRO withdrawal event does. The SHOPRO link is removed with the data, so a later
+     * SHOPRO sign-in by the same person starts as a new visitor.
+     */
+    deleteAccount = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const userId = req.user!.sub;
+            const body = (req.body ?? {}) as { confirm?: unknown; password?: unknown };
+            await this.service.deleteAccount(userId, { confirm: body.confirm, password: body.password });
+
+            await revokeSessions(userId, { includeThisSecond: true });
+            await closeSession(req.user!.sso);
+            await closeUserSessions(userId);
+            clearSessionCookies(res);
+            await recordOAuthEvent({ event: 'account_deleted', userId, ip: req.ip ?? null });
+            res.json({ success: true, deleted: true });
         } catch (err) { next(err); }
     };
 }
