@@ -299,6 +299,15 @@ describe('golf bookings', () => {
         expect(bookings.quote).not.toHaveBeenCalled();
     });
 
+    it("refuses a partner's tee time: those are booked on the partner's site, never here", async () => {
+        expect((await call('GET', '/golf/tee-times/dm-205537/quote')).status).toBe(404);
+        expect(bookings.quote).not.toHaveBeenCalled();
+        const res = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, teeTimeId: 'dm-205537' } });
+        expect(res.status).toBe(422);
+        expect(res.body.details).toHaveProperty('teeTimeId');
+        expect(bookings.start).not.toHaveBeenCalled();
+    });
+
     it('needs a session to start a booking', async () => {
         expect((await call('POST', '/golf/bookings', { body: START })).status).toBe(401);
         expect(bookings.start).not.toHaveBeenCalled();
