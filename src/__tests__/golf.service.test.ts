@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+// The partner's list is handed to the service below; this keeps the real one, and the Redis and
+// settings it loads, out of these tests (golfPartner.service.test.ts tests it).
+vi.mock('@/services/golfPartner.service', () => ({ partnerCourses: vi.fn(async () => []), logClashes: vi.fn() }));
 
 import { GolfService, type GolfStore } from '@/services/golf.service';
 import type { GolfCourse, GolfCourseRecord } from '@/repositories/golf.repository';
@@ -8,6 +12,8 @@ import type { ExtraOffer } from '@/lib/golf/extras';
 import type { RatesResult } from '@/services/exchange-rates.service';
 import { AppError } from '@/middleware/error.middleware';
 import { golfCourseInputSchema, type GolfCourseStatus } from '@/lib/golf/courseInput';
+import type { PartnerCourse } from '@/lib/golf/partner/types';
+import { partnerCourse } from './golfPartner.fixtures';
 
 /**
  * The catalogue's two rules: a customer sees published courses only, and a "from" fee is restated
@@ -47,13 +53,15 @@ function fakeRepo() {
 let repo: ReturnType<typeof fakeRepo>;
 let rates: ReturnType<typeof vi.fn<() => Promise<RatesResult | null>>>;
 let generate: ReturnType<typeof vi.fn<(courseId: string) => Promise<number>>>;
+let partner: ReturnType<typeof vi.fn<() => Promise<PartnerCourse[]>>>;
 let svc: GolfService;
 
 beforeEach(() => {
     repo     = fakeRepo();
     rates    = vi.fn<() => Promise<RatesResult | null>>(async () => RATES);
     generate = vi.fn<(courseId: string) => Promise<number>>(async () => 0);
-    svc      = new GolfService(repo, rates, generate);
+    partner  = vi.fn<() => Promise<PartnerCourse[]>>(async () => []);
+    svc      = new GolfService(repo, rates, generate, partner);
 });
 
 describe('published means bookable', () => {
@@ -219,5 +227,65 @@ describe('the admin list', () => {
         const out = await svc.listForAdmin({ page: '3', q: ' wack ' });
         expect(repo.listForAdmin).toHaveBeenCalledWith({ query: 'wack', page: 3, pageSize: 20 });
         expect(out).toMatchObject({ total: 41, page: 3, pageSize: 20, totalPages: 3 });
+    });
+});
+
+describe('partner courses', () => {
+    const alpine = () => partnerCourse({ id: 'deemples:c-2', slug: 'alpine', name: 'Alpine Golf Club', country: 'Thailand' });
+
+    it('are listed beside ours, by name, each with its cover photo only', async () => {
+        repo.listPublished.mockResolvedValueOnce([course()]);
+        partner.mockResolvedValueOnce([partnerCourse(), alpine()]);
+        const out = await svc.listPublished();
+        expect(out.courses.map((c) => [c.name, c.partner?.id ?? null, c.venue, c.imageUrls.length])).toEqual([
+            ['Alpine Golf Club', 'deemples', 'course', 1],
+            ['Palm Ridge Golf Club', 'deemples', 'course', 1],
+            ['Wack Wack', null, 'course', 0],
+        ]);
+    });
+
+    it('add their countries to the filter, and are narrowed by it like ours', async () => {
+        repo.listPublishedCountries.mockResolvedValueOnce(['Philippines']);
+        partner.mockResolvedValue([partnerCourse(), alpine()]);
+        const out = await svc.listPublished({ country: 'Thailand' });
+        expect(out.countries).toEqual(['Malaysia', 'Philippines', 'Thailand']);
+        expect(out.courses.map((c) => c.name)).toEqual(['Alpine Golf Club']);
+        expect(repo.listPublished).toHaveBeenCalledWith('Thailand');
+        expect(repo.listPublished).toHaveBeenCalledWith(); // every one of ours, for the clash rule
+    });
+
+    it('hide behind one of ours that is the same course, whatever the country filter', async () => {
+        const ours = course({ slug: 'palm-ridge', name: 'Palm Ridge Golf Club', country: 'Malaysia' });
+        repo.listPublished.mockImplementation(async (country?: string) => (!country || country === 'Malaysia' ? [ours] : []));
+        partner.mockResolvedValue([partnerCourse()]);
+        expect((await svc.listPublished()).courses.map((c) => c.slug)).toEqual(['palm-ridge']);
+        expect((await svc.listPublished({ country: 'Malaysia' })).courses.map((c) => c.slug)).toEqual(['palm-ridge']);
+    });
+
+    it("have their 'from' fee restated in the viewer's currency like ours", async () => {
+        partner.mockResolvedValueOnce([partnerCourse({ greenFeeFrom: 230, currency: 'MYR' })]);
+        rates.mockResolvedValueOnce({ ...RATES, rates: { ...RATES.rates, MYR: 0.25 } });
+        expect((await svc.listPublished({ currency: 'USD' })).courses[0]).toMatchObject({ greenFeeFrom: 57.5, currency: 'USD' });
+    });
+
+    it('have their own page with every photo, unless one of ours has that slug', async () => {
+        partner.mockResolvedValue([partnerCourse()]);
+        expect(await svc.getPublished('palm-ridge-golf-club')).toMatchObject({ partner: { id: 'deemples' }, imageUrls: partnerCourse().imageUrls });
+        repo.findBySlug.mockResolvedValueOnce(course({ slug: 'palm-ridge-golf-club' }));
+        expect(await svc.getPublished('palm-ridge-golf-club')).toMatchObject({ partner: null, venue: 'course' });
+    });
+
+    it('show behind a draft of ours with that slug, but not behind a published one of that name', async () => {
+        partner.mockResolvedValue([partnerCourse()]);
+        repo.findBySlug.mockResolvedValueOnce(course({ slug: 'palm-ridge-golf-club', status: 'draft' }));
+        expect((await svc.getPublished('palm-ridge-golf-club'))?.partner?.id).toBe('deemples');
+        repo.listPublished.mockResolvedValueOnce([course({ slug: 'palm-ridge', name: 'Palm Ridge Golf Club', country: 'Malaysia' })]);
+        expect(await svc.getPublished('palm-ridge-golf-club')).toBeNull();
+    });
+
+    it('never take our own list down with them', async () => {
+        repo.listPublished.mockResolvedValueOnce([course()]);
+        partner.mockRejectedValueOnce(new Error('boom'));
+        expect((await svc.listPublished()).courses).toHaveLength(1);
     });
 });
