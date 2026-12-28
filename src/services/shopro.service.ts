@@ -63,6 +63,9 @@ const SEAL_REFRESH = 'shopro-refresh-token';
 const pendingKey = (id: string) => `shopro:pending:${id}`;
 const sessionKey = (id: string) => `shopro:session:${id}`;
 const lockKey    = (id: string) => `shopro:session-lock:${id}`;
+// Every open session record of one account, so all of them can be ended at once — by a
+// withdrawal event, or by the person deleting their account — not only the one in hand.
+const userSessionsKey = (userId: string) => `shopro:user-sessions:${userId}`;
 
 /** Our longest-lived token, so a record never outlives every session that could name it. */
 function sessionRecordTtl(): number {
@@ -166,7 +169,28 @@ async function openSession(userId: string, identity: ShoproIdentity, tokens: Sho
         validatedAt:  now(),
     };
     await redis.set(sessionKey(id), JSON.stringify(record), 'EX', sessionRecordTtl());
+    // Best effort: a missing index entry costs only the early end of that one record, which
+    // still expires and whose JWT is revoked anyway.
+    try {
+        await redis.sadd(userSessionsKey(userId), id);
+        await redis.expire(userSessionsKey(userId), sessionRecordTtl());
+    } catch { /* see above */ }
     return id;
+}
+
+/**
+ * End every SHOPRO session record an account holds, and with them the refresh tokens.
+ *
+ * Revoking our JWTs already stops them being used; this also discards SHOPRO's refresh tokens
+ * rather than leaving them in Redis until they expire.
+ */
+export async function closeUserSessions(userId: string): Promise<void> {
+    try {
+        const ids = await redis.smembers(userSessionsKey(userId));
+        await redis.del(...ids.map(sessionKey), userSessionsKey(userId));
+    } catch (err) {
+        logger.warn('[shopro] could not close every session record', { error: (err as Error).message });
+    }
 }
 
 /** Forget a session record — on sign-out, so the refresh token it holds is gone too. */
@@ -454,6 +478,7 @@ export async function handleWithdrawal(event: ShoproEvent): Promise<WithdrawalOu
     let outcome: WithdrawalOutcome = 'no_account';
     if (linked) {
         await revokeSessions(linked.user_id, { includeThisSecond: true });
+        await closeUserSessions(linked.user_id);
 
         await prisma.$transaction(async tx => {
             await tx.$executeRaw`DELETE FROM identity_links WHERE provider = ${issuer} AND external_subject = ${event.subject}`;

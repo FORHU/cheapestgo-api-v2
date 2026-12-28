@@ -294,6 +294,64 @@ describe('the partner sign-in flow, end to end', () => {
         expect(location.searchParams.get('returnTo')).toContain('/oauth/authorize');
     });
 
+    it('reloads once from our own page when a partner-started request carries no cookie', async () => {
+        // Password sign-in sets the session SameSite=Strict, which the browser withholds from a
+        // navigation the partner's site started. One reload from our page is same-site and gets it.
+        const { challenge } = pkce();
+        const url = authorizeUrl(challenge);
+        const res = await fetch(url, { headers: { 'sec-fetch-site': 'cross-site' }, redirect: 'manual' });
+
+        expect(res.status).toBe(200);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        const html = await res.text();
+        const refresh = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html);
+        expect(refresh).not.toBeNull();
+        const target = new URL(refresh![1].replace(/&amp;/g, '&'));
+        expect(target.pathname).toBe('/api/v2/oauth/authorize');
+        expect(target.searchParams.get('state')).toBe('st-123');
+        expect(target.searchParams.get('code_challenge')).toBe(challenge);
+        expect(target.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
+    });
+
+    it('goes to login on the reloaded, same-origin request when there is still no session', async () => {
+        const { challenge } = pkce();
+        const res = await fetch(authorizeUrl(challenge), { headers: { 'sec-fetch-site': 'same-origin' }, redirect: 'manual' });
+
+        expect(res.status).toBe(302);
+        expect(new URL(res.headers.get('location')!).pathname).toBe('/login');
+    });
+
+    it('skips the reload when the partner-started request already carries a session', async () => {
+        fixture.consents.add(`${USER_ID}:${CLIENT_ID}`);
+        const { challenge } = pkce();
+        const res = await fetch(authorizeUrl(challenge), {
+            headers: { 'sec-fetch-site': 'cross-site', cookie: sessionCookie(USER_ID) }, redirect: 'manual',
+        });
+
+        expect(res.status).toBe(302);
+        expect(new URL(res.headers.get('location')!).searchParams.get('code')).toBeTruthy();
+    });
+
+    it('does not reload on prompt=login, which asks for a fresh sign-in anyway', async () => {
+        const { challenge } = pkce();
+        const res = await fetch(authorizeUrl(challenge, { prompt: 'login' }), {
+            headers: { 'sec-fetch-site': 'cross-site' }, redirect: 'manual',
+        });
+
+        expect(res.status).toBe(302);
+        expect(new URL(res.headers.get('location')!).pathname).toBe('/login');
+    });
+
+    it('escapes the partner query in the reload page', async () => {
+        const { challenge } = pkce();
+        const res = await fetch(authorizeUrl(challenge, { state: '"><script>x</script>' }), {
+            headers: { 'sec-fetch-site': 'cross-site' }, redirect: 'manual',
+        });
+        const html = await res.text();
+        expect(html).not.toContain('<script>');
+        expect(html).not.toMatch(/content="0;url=[^"]*"[^>]*"/);
+    });
+
     it('shows the consent screen once, then never again', async () => {
         fixture.consents.delete(`${USER_ID}:${CLIENT_ID}`);
         const { challenge } = pkce();

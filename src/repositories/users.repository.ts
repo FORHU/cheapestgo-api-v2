@@ -56,7 +56,7 @@ export class UsersRepository {
         const [user, profile] = await Promise.all([
             prisma.users.findUnique({
                 where:  { id: userId },
-                select: { first_name: true, last_name: true, email: true, birth_date: true },
+                select: { first_name: true, last_name: true, email: true, birth_date: true, password_hash: true },
             }),
             prisma.profiles.findUnique({
                 where:  { id: userId },
@@ -74,6 +74,8 @@ export class UsersRepository {
             birthDate:   user.birth_date ? user.birth_date.toISOString().slice(0, 10) : null,
             phone:       profile?.phone ?? null,
             nationality: profile?.nationality ?? null,
+            // Whether deleting the account asks for the password. Never the hash itself.
+            hasPassword: user.password_hash !== null,
         };
     }
 
@@ -125,6 +127,63 @@ export class UsersRepository {
                 updated_at: new Date(),
             },
             select: { first_name: true, last_name: true },
+        });
+    }
+
+    /** What deciding whether an account may delete itself needs: its role and password hash. */
+    async findForDeletion(userId: string) {
+        return prisma.users.findUnique({
+            where:  { id: userId },
+            select: { role: true, password_hash: true },
+        });
+    }
+
+    /**
+     * Delete the account holder's personal data, keeping the booking and payment records the
+     * law requires (see the delete-account page in app-v2).
+     *
+     * The `users` row stays, emptied, because bookings, payments and refunds point at it and
+     * must keep pointing somewhere. Its address becomes unique and undeliverable (`.invalid` is
+     * reserved by RFC 2606), so nothing is ever sent to it, nobody can sign in as it, and a new
+     * account can be made with the old address. Everything else that exists only to serve the
+     * person, and not a booking, is deleted outright. One transaction: half-deleted would leave
+     * an account that is neither usable nor gone.
+     */
+    async deleteAccountData(userId: string): Promise<void> {
+        const now = new Date();
+        await prisma.$transaction(async tx => {
+            // Raw SQL for the two tables the OIDC migrations own outside the Prisma schema.
+            await tx.$executeRaw`DELETE FROM identity_links WHERE user_id = ${userId}::uuid`;
+            await tx.$executeRaw`DELETE FROM oauth_consents WHERE user_id = ${userId}::uuid`;
+
+            await tx.saved_trips.deleteMany({ where: { user_id: userId } });
+            await tx.price_alerts.deleteMany({ where: { user_id: userId } });
+            await tx.flight_searches.deleteMany({ where: { user_id: userId } });
+            await tx.notifications.deleteMany({ where: { user_id: userId } });
+            await tx.device_push_tokens.deleteMany({ where: { user_id: userId } });
+            await tx.password_reset_tokens.deleteMany({ where: { user_id: userId } });
+            await tx.api_keys.deleteMany({ where: { user_id: userId } });
+            await tx.sessions.deleteMany({ where: { user_id: userId } });
+
+            await tx.users.update({
+                where: { id: userId },
+                data: {
+                    email:         `deleted+${userId}@deleted.invalid`,
+                    password_hash: null,
+                    first_name:    null,
+                    last_name:     null,
+                    avatar_url:    null,
+                    birth_date:    null,
+                    updated_at:    now,
+                },
+            });
+            await tx.profiles.updateMany({
+                where: { id: userId },
+                data: {
+                    email: null, full_name: null, phone: null, avatar_url: null, nationality: null,
+                    preferences: {}, updated_at: now,
+                },
+            });
         });
     }
 }
