@@ -7,6 +7,8 @@ import { DEFAULT_PLAYERS, cancellationFor } from '@/lib/golf/rules';
 import { isBookingReference } from '@/lib/payments/bookingReference';
 import { GolfBookingsService } from '@/services/golfBookings.service';
 import type { GolfBooking } from '@/repositories/golfBookings.repository';
+import { golfReceiptState } from '@/lib/golf/receipt';
+import { createGolfReceiptPdf } from '@/services/invoicePdf.service';
 
 /** Golf bookings over HTTP (CONTEXT.md, "Golf Booking"). The rules are GolfBookingsService's. */
 
@@ -18,13 +20,23 @@ const quoteQuery = z.object({
     extras:   z.string().max(100).optional().catch(undefined),
 });
 
+/** Dial code and number as typed: E.164 allows 15 digits, and under six is nobody's number. */
+const contactPhone = z.string().trim().max(32)
+    .refine((v) => v === '' || (/^\+?[\d\s().-]+$/.test(v) && /^\d{6,15}$/.test(v.replace(/\D/g, ''))), 'Not a phone number')
+    .optional().nullable();
+
 const startBody = z.object({
-    teeTimeId:  z.string().regex(UUID, 'Not a tee time'),
-    players:    z.coerce.number().int().min(1, 'At least 1 player').max(4, 'At most 4 players'),
-    leadName:   z.string().trim().min(1, 'Required').max(120),
-    currency:   z.string().trim().max(3).optional(),
-    shownTotal: z.number().nonnegative().optional(),
-    extras:     extraChoicesSchema,
+    teeTimeId:    z.string().regex(UUID, 'Not a tee time'),
+    players:      z.coerce.number().int().min(1, 'At least 1 player').max(4, 'At most 4 players'),
+    leadName:     z.string().trim().min(1, 'Required').max(120),
+    currency:     z.string().trim().max(3).optional(),
+    shownTotal:   z.number().nonnegative().optional(),
+    extras:       extraChoicesSchema,
+    contactPhone,
+    /** The other players, lead player not included. Blank entries are dropped. */
+    playerNames:  z.array(z.string().trim().max(120)).max(3).optional(),
+}).refine((b) => (b.playerNames ?? []).filter(Boolean).length <= b.players - 1, {
+    message: 'More names than other players', path: ['playerNames'],
 });
 
 const adminQuery = z.object({
@@ -49,6 +61,8 @@ function forCustomer(b: GolfBooking) {
         players:       b.players,
         leadName:      b.leadName,
         contactEmail:  b.contactEmail,
+        contactPhone:  b.contactPhone,
+        playerNames:   b.playerNames,
         currency:      b.currency,
         greenFee:      b.greenFee,
         extras:        customerExtras(b.extras),
@@ -64,6 +78,8 @@ function forCustomer(b: GolfBooking) {
         refundAmount:  b.refundAmount,
         /** Whether the cancel button works right now, so the page need not know the rule. */
         cancellable:   cancellation.allowed,
+        /** Whether there is a receipt to download: only once the card was charged. */
+        receipt:       golfReceiptState(b),
         course:        b.course,
     };
 }
@@ -111,6 +127,24 @@ export class GolfBookingsController {
             const booking = await this.svc.getForUser(req.params.reference, req.user!.sub);
             if (!booking) throw notFound();
             res.json({ success: true, data: forCustomer(booking) });
+        } catch (err) { next(err); }
+    };
+
+    /** The customer's own receipt, as a PDF. None until the card was charged: a hold is not a payment. */
+    receipt = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            if (!isBookingReference(req.params.reference)) throw notFound();
+            const booking = await this.svc.getForUser(req.params.reference, req.user!.sub);
+            if (!booking) throw notFound();
+            const pdf = await createGolfReceiptPdf(booking);
+            if (!pdf) throw new AppError(409, 'There is no receipt until the course confirms and your card is charged.', 'RECEIPT_NOT_AVAILABLE');
+            res.set({
+                'Content-Type':        'application/pdf',
+                'Content-Disposition': `attachment; filename="${pdf.filename}"`,
+                'Content-Length':      String(pdf.buffer.length),
+                'Cache-Control':       'private, no-store',
+            });
+            res.send(pdf.buffer);
         } catch (err) { next(err); }
     };
 

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { optionalAuth, requireAuth } from '@/middleware/auth.middleware';
-import { golfBookingRateLimit } from '@/middleware/rate-limit.middleware';
+import { golfBookingRateLimit, invoiceRateLimit } from '@/middleware/rate-limit.middleware';
 import { GolfController } from '@/controllers/golf.controller';
 import { GolfBookingsController } from '@/controllers/golfBookings.controller';
 
@@ -22,6 +22,7 @@ router.get('/tee-times/:id/quote',  optionalAuth, bookings.quote);
 router.post('/bookings',            requireAuth, golfBookingRateLimit, bookings.start);
 router.get('/bookings',             requireAuth, bookings.list);
 router.get('/bookings/:reference',  requireAuth, bookings.get);
+router.get('/bookings/:reference/receipt', requireAuth, invoiceRateLimit, bookings.receipt);
 router.post('/bookings/:reference/cancel', requireAuth, golfBookingRateLimit, bookings.cancel);
 
 export default router;

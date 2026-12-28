@@ -212,7 +212,7 @@ export class GolfBookingsService {
     constructor(
         private readonly repo: Pick<GolfBookingsRepository,
             'findTeeTime' | 'listDayTeeTimes' | 'listCourseExtras' | 'findByReference' | 'findByPaymentIntent' | 'findLiveHold' | 'listForUser' | 'referenceExists' | 'hold'
-            | 'attachPaymentIntent' | 'markRequested' | 'markConfirmed' | 'close' | 'dueForSweep' | 'claimReminders' | 'listForAdmin'
+            | 'attachPaymentIntent' | 'updateContact' | 'markRequested' | 'markConfirmed' | 'close' | 'dueForSweep' | 'claimReminders' | 'listForAdmin'
         > = new GolfBookingsRepository(),
         private readonly payments: GolfPayments = stripePayments,
         private readonly rates: () => Promise<RatesResult | null> = () => new ExchangeRatesService().getLiveRates(),
@@ -278,17 +278,30 @@ export class GolfBookingsService {
      */
     async start(
         user: { id: string; email: string },
-        input: { teeTimeId: string; players: number; leadName: string; currency?: string; shownTotal?: number; extras?: ExtraChoice[] },
+        input: {
+            teeTimeId: string; players: number; leadName: string; currency?: string; shownTotal?: number; extras?: ExtraChoice[];
+            /** Dial code first. Optional: older clients send none. */
+            contactPhone?: string | null;
+            /** The other players. Optional, and never more than `players - 1`. */
+            playerNames?: string[];
+        },
         now = new Date(),
     ): Promise<StartedBooking> {
         const teeTime = await this.repo.findTeeTime(input.teeTimeId);
         if (!teeTime) throw unavailable();
         await this.assertOfferedToParty(teeTime, input.players, this.assertBookable(teeTime, now));
         const choices = input.extras ?? [];
+        const contact = {
+            leadName:     input.leadName,
+            contactPhone: input.contactPhone?.trim() || null,
+            playerNames:  (input.playerNames ?? []).map((n) => n.trim()).filter(Boolean).slice(0, Math.max(0, input.players - 1)),
+        };
 
         const existing = await this.repo.findLiveHold(user.id, input.teeTimeId);
         if (existing?.paymentIntentId && existing.players === input.players && sameExtras(existing.extras, choices)
             && new Date(existing.holdExpiresAt) > now) {
+            // The same hold, picked up again: the details typed this time are the ones the team sees.
+            if (!sameContact(existing, contact)) await this.repo.updateContact(existing.id, contact);
             const intent = await this.payments.retrieve(existing.paymentIntentId);
             if (intent.status === 'requires_capture') {
                 const moved = await this.moveToRequested(existing.id, now, teeTime.startsAt);
@@ -322,8 +335,10 @@ export class GolfBookingsService {
             courseId:       teeTime.courseId,
             teeTimeId:      teeTime.id,
             players:        input.players,
-            leadName:       input.leadName,
+            leadName:       contact.leadName,
             contactEmail:   user.email,
+            contactPhone:   contact.contactPhone,
+            playerNames:    contact.playerNames,
             courseCurrency: teeTime.currency,
             pricePerPlayer: teeTime.pricePerPlayer,
             currency:       q.currency,
@@ -704,6 +719,11 @@ export class GolfBookingsService {
             throw new AppError(503, 'This tee time cannot be priced right now. Please try again shortly.', 'PRICE_UNAVAILABLE');
         }
     }
+}
+
+function sameContact(b: GolfBooking, c: { leadName: string; contactPhone: string | null; playerNames: string[] }): boolean {
+    return b.leadName === c.leadName && (b.contactPhone ?? null) === c.contactPhone
+        && b.playerNames.length === c.playerNames.length && b.playerNames.every((n, i) => n === c.playerNames[i]);
 }
 
 function started(b: GolfBooking, clientSecret: string | null): StartedBooking {

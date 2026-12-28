@@ -33,6 +33,10 @@ export interface GolfBooking {
     players:         number;
     leadName:        string;
     contactEmail:    string;
+    /** The lead player's number, dial code first, as they gave it. Null on bookings from older clients. */
+    contactPhone:    string | null;
+    /** The other players, in the order given. The lead player is `leadName`, never in here. */
+    playerNames:     string[];
     /** What the course asks per player, in its own currency. */
     courseCurrency:  string;
     pricePerPlayer:  number;
@@ -66,6 +70,8 @@ export interface GolfBooking {
         country:  string;
         timezone: string | null;
         imageUrl: string | null;
+        /** The course's street address, when it has one. */
+        address?: string | null;
     };
 }
 
@@ -100,6 +106,8 @@ export interface NewHold {
     players:        number;
     leadName:       string;
     contactEmail:   string;
+    contactPhone:   string | null;
+    playerNames:    string[];
     courseCurrency: string;
     pricePerPlayer: number;
     currency:       string;
@@ -120,6 +128,7 @@ export type HoldOutcome =
 type Row = {
     id: string; reference: string; user_id: string; course_id: string; tee_time_id: string;
     players: number; lead_name: string; contact_email: string;
+    contact_phone: string | null; player_names: string[] | null;
     course_currency: string; price_per_player: Prisma.Decimal | string | number;
     currency: string; fx_rate: Prisma.Decimal | string | number;
     green_fee: Prisma.Decimal | string | number; extras_total: Prisma.Decimal | string | number;
@@ -131,7 +140,7 @@ type Row = {
     free_cancel_until: Date; refund_amount: Prisma.Decimal | string | number;
     starts_at: Date;
     course_slug: string; course_name: string; course_city: string; course_country: string;
-    course_timezone: string | null; course_image: string | null;
+    course_timezone: string | null; course_image: string | null; course_address?: string | null;
 };
 
 const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null);
@@ -146,6 +155,8 @@ function toBooking(r: Row): GolfBooking {
         players:         Number(r.players),
         leadName:        r.lead_name,
         contactEmail:    r.contact_email,
+        contactPhone:    r.contact_phone ?? null,
+        playerNames:     r.player_names ?? [],
         courseCurrency:  r.course_currency.trim(),
         pricePerPlayer:  Number(r.price_per_player),
         currency:        r.currency.trim(),
@@ -176,6 +187,7 @@ function toBooking(r: Row): GolfBooking {
             country:  r.course_country,
             timezone: r.course_timezone,
             imageUrl: r.course_image,
+            address:  r.course_address ?? null,
         },
     };
 }
@@ -184,7 +196,7 @@ function toBooking(r: Row): GolfBooking {
 const SELECT_BOOKING = `
     SELECT b.*, t.starts_at,
            c.slug AS course_slug, c.name AS course_name, c.city AS course_city, c.country AS course_country,
-           c.timezone AS course_timezone, c.image_urls[1] AS course_image,
+           c.timezone AS course_timezone, c.image_urls[1] AS course_image, c.address AS course_address,
            (SELECT json_agg(json_build_object('code', e.code, 'quantity', e.quantity, 'unit_price', e.unit_price, 'total', e.total))
             FROM golf_booking_extras e WHERE e.booking_id = b.id) AS extras
     FROM golf_bookings b
@@ -300,11 +312,12 @@ export class GolfBookingsRepository {
             const [inserted] = await tx.$queryRaw<Array<{ id: string }>>`
                 INSERT INTO golf_bookings (
                     reference, user_id, course_id, tee_time_id, players, lead_name, contact_email,
+                    contact_phone, player_names,
                     course_currency, price_per_player, currency, fx_rate, green_fee, extras_total, service_fee, total,
                     status, hold_expires_at, free_cancel_until, source_brand)
                 VALUES (
                     ${h.reference}, ${h.userId}::uuid, ${h.courseId}::uuid, ${h.teeTimeId}::uuid, ${h.players},
-                    ${h.leadName}, ${h.contactEmail}, ${h.courseCurrency}, ${h.pricePerPlayer}, ${h.currency},
+                    ${h.leadName}, ${h.contactEmail}, ${h.contactPhone}, ${h.playerNames}::text[], ${h.courseCurrency}, ${h.pricePerPlayer}, ${h.currency},
                     ${h.fxRate}, ${h.greenFee}, ${h.extrasTotal}, ${h.serviceFee}, ${h.total}, 'held', ${h.holdExpiresAt}, ${h.freeCancelUntil}, ${canonicalBrandName(process.env.BRAND_NAME ?? process.env.NEXT_PUBLIC_BRAND_NAME)})
                 RETURNING id`;
             for (const e of h.extras) {
@@ -315,6 +328,17 @@ export class GolfBookingsRepository {
             const rows = await tx.$queryRawUnsafe<Row[]>(`${SELECT_BOOKING} WHERE b.id = $1::uuid`, inserted.id);
             return { result: 'held', booking: toBooking(rows[0]), released };
         });
+    }
+
+    /** Who to reach and who is playing, for a hold that is being picked up again with new details. */
+    async updateContact(id: string, contact: { leadName: string; contactPhone: string | null; playerNames: string[] }): Promise<GolfBooking | null> {
+        await prisma.$executeRaw`
+            UPDATE golf_bookings
+            SET lead_name = ${contact.leadName}, contact_phone = ${contact.contactPhone},
+                player_names = ${contact.playerNames}::text[], updated_at = now()
+            WHERE id = ${id}::uuid AND status = 'held'`;
+        const rows = await prisma.$queryRawUnsafe<Row[]>(`${SELECT_BOOKING} WHERE b.id = $1::uuid`, id);
+        return rows[0] ? toBooking(rows[0]) : null;
     }
 
     async attachPaymentIntent(id: string, paymentIntentId: string): Promise<void> {

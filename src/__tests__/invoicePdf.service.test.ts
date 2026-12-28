@@ -14,7 +14,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: db }));
 vi.mock('@react-pdf/renderer', () => ({ renderToBuffer: pdf.renderToBuffer }));
 vi.mock('@/components/InvoicePdfDocument', () => ({ InvoicePdfDocument: pdf.document }));
 
-import { createBookingInvoicePdf } from '@/services/invoicePdf.service';
+import { createBookingInvoicePdf, createGolfReceiptPdf } from '@/services/invoicePdf.service';
+import type { GolfBooking } from '@/repositories/golfBookings.repository';
 import type { InvoicePdfProps } from '@/components/InvoicePdfDocument';
 
 beforeEach(() => {
@@ -112,6 +113,55 @@ describe('createBookingInvoicePdf', () => {
         db.bookings.findUnique.mockResolvedValue(null);
 
         await expect(createBookingInvoicePdf('missing-id', 'hotel')).resolves.toBeNull();
+        expect(pdf.renderToBuffer).not.toHaveBeenCalled();
+    });
+});
+
+describe('createGolfReceiptPdf', () => {
+    const golf = (over: Partial<GolfBooking> = {}): GolfBooking => ({
+        id: 'b-1', reference: 'CG-ABC123', userId: 'u-1', courseId: 'c-1', teeTimeId: 't-1', players: 2,
+        leadName: 'Pat Golfer', contactEmail: 'pat@example.com', contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'],
+        courseCurrency: 'THB', pricePerPlayer: 3000, currency: 'USD', fxRate: 0.03, greenFee: 180, extrasTotal: 26.46,
+        extras: [{ code: 'caddie', quantity: 2, unitPrice: 450, total: 26.46 }], serviceFee: 0.74, total: 207.2,
+        paymentIntentId: 'pi_1', status: 'confirmed', holdExpiresAt: '2026-12-28T09:19:00Z', requestedAt: '2026-12-28T09:04:00Z',
+        decideBy: '2026-12-30T09:04:00Z', confirmedAt: '2026-12-29T02:00:00Z', closedAt: null, closeReason: null,
+        freeCancelUntil: '2027-01-12T23:00:00Z', refundAmount: 0, createdAt: '2026-12-28T09:04:00Z', startsAt: '2027-01-13T23:00:00Z',
+        course: { slug: 'andaman', name: 'Andaman Coast Golf Club', city: 'Phuket', country: 'Thailand', timezone: 'Asia/Bangkok', imageUrl: null, address: '1 Coast Road' },
+        ...over,
+    });
+
+    it('gives a confirmed booking a paid receipt with every line of the price, on the course clock', async () => {
+        const result = await createGolfReceiptPdf(golf());
+        const props = pdf.document.mock.calls[0][0] as InvoicePdfProps;
+        expect(result?.filename).toMatch(/-Receipt-INV-CG-ABC123\.pdf$/);
+        expect(props).toMatchObject({
+            paymentState: 'paid', bookingRef: 'CG-ABC123', currencyCode: 'USD', formattedTotal: '$207.20',
+            billedTo: { name: 'Pat Golfer', email: 'pat@example.com' },
+            golfDetails: {
+                courseName: 'Andaman Coast Golf Club', place: '1 Coast Road · Phuket, Thailand',
+                teeTime: 'Thu, 14 Jan 2027, 6:00 AM (Phuket time)', players: '2 players: Pat Golfer, Sam Golfer',
+            },
+            lines: [
+                { label: 'Green fees', amount: '$180.00' },
+                { label: 'Caddie × 2', amount: '$26.46' },
+                { label: 'Service fee', amount: '$0.74' },
+            ],
+        });
+        expect(props.paidOn).toBeTruthy();
+    });
+
+    it('marks a cancelled and refunded booking as refunded, for the amount that went back', async () => {
+        await createGolfReceiptPdf(golf({ status: 'cancelled', closeReason: 'cancelled_by_customer', refundAmount: 207.2 }));
+        expect(pdf.document.mock.calls[0][0]).toMatchObject({ paymentState: 'refunded', formattedTotal: '$207.20' });
+    });
+
+    it.each([
+        ['a hold', { status: 'held' as const }],
+        ['a request still with the course', { status: 'requested' as const, confirmedAt: null }],
+        ['a declined request', { status: 'declined' as const, confirmedAt: null }],
+        ['a request cancelled before it was charged', { status: 'cancelled' as const, confirmedAt: null, refundAmount: 0 }],
+    ])('gives no receipt for %s, because nothing was paid', async (_what, over) => {
+        expect(await createGolfReceiptPdf(golf(over))).toBeNull();
         expect(pdf.renderToBuffer).not.toHaveBeenCalled();
     });
 });

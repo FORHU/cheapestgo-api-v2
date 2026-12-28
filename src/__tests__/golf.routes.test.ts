@@ -20,8 +20,10 @@ const bookings = vi.hoisted(() => ({
     cancelByCustomer: vi.fn(), cancelByTeam: vi.fn(),
 }));
 const audit = vi.hoisted(() => vi.fn(async () => undefined));
+const receiptPdf = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/services/invoicePdf.service', () => ({ createGolfReceiptPdf: receiptPdf }));
 vi.mock('@/services/golf.service', () => ({ GolfService: vi.fn(function () { return svc; }) }));
 vi.mock('@/services/golfTeeTimes.service', () => ({ GolfTeeTimesService: vi.fn(function () { return teeTimes; }) }));
 vi.mock('@/services/golfBookings.service', () => ({ GolfBookingsService: vi.fn(function () { return bookings; }) }));
@@ -335,6 +337,28 @@ describe('golf bookings', () => {
         expect(bookings.start).not.toHaveBeenCalled();
     });
 
+    it('passes the phone and the other players on, and takes a request from an older client without them', async () => {
+        bookings.start.mockResolvedValue({ reference: REF, clientSecret: 'secret' });
+        await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, contactPhone: ' +63 917 123 4567 ', playerNames: [' Sam Golfer '] } });
+        expect(bookings.start).toHaveBeenLastCalledWith(expect.anything(),
+            expect.objectContaining({ contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] }));
+
+        await call('POST', '/golf/bookings', { role: 'customer', body: START });
+        expect(bookings.start).toHaveBeenLastCalledWith(expect.anything(), { ...START, leadName: 'Pat Golfer', extras: [] });
+    });
+
+    it('refuses a phone that is not one, and more names than there are other players', async () => {
+        bookings.start.mockClear();
+        const phone = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, contactPhone: 'call me' } });
+        expect(phone.status).toBe(422);
+        expect(Object.keys(phone.body.details ?? {})).toEqual(['contactPhone']);
+
+        const names = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, playerNames: ['Sam', 'Lee'] } });
+        expect(names.status).toBe(422);
+        expect(Object.keys(names.body.details ?? {})).toEqual(['playerNames']);
+        expect(bookings.start).not.toHaveBeenCalled();
+    });
+
     it('names what is wrong with a booking request', async () => {
         const res = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, players: 5, leadName: ' ' } });
         expect(res.status).toBe(422);
@@ -359,6 +383,32 @@ describe('golf bookings', () => {
         for (const hidden of ['paymentIntentId', 'userId', 'fxRate', 'pricePerPlayer', 'courseCurrency', 'id']) {
             expect(data).not.toHaveProperty(hidden);
         }
+    });
+
+    it('says whether there is a receipt: none while the course is still being asked', async () => {
+        bookings.getForUser.mockResolvedValue(BOOKING);
+        expect((await call('GET', `/golf/bookings/${REF}`, { role: 'customer' })).body.data).toMatchObject({ receipt: null });
+        bookings.getForUser.mockResolvedValue({ ...BOOKING, status: 'confirmed' });
+        expect((await call('GET', `/golf/bookings/${REF}`, { role: 'customer' })).body.data).toMatchObject({ receipt: 'paid' });
+    });
+
+    it("sends a customer their own receipt as a PDF, and refuses one for a booking not yet charged", async () => {
+        bookings.getForUser.mockResolvedValue({ ...BOOKING, status: 'confirmed' });
+        receiptPdf.mockResolvedValueOnce({ buffer: Buffer.from('%PDF-1.4'), filename: 'CheapestGo-Receipt-INV-CG-ABC123.pdf' });
+        const res = await fetch(`${base}/golf/bookings/${REF}/receipt`, { headers: { 'x-test-role': 'customer' } });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toBe('application/pdf');
+        expect(res.headers.get('content-disposition')).toContain('CheapestGo-Receipt-INV-CG-ABC123.pdf');
+        expect(bookings.getForUser).toHaveBeenLastCalledWith(REF, 'admin-1');
+
+        receiptPdf.mockResolvedValueOnce(null);
+        const pending = await call('GET', `/golf/bookings/${REF}/receipt`, { role: 'customer' });
+        expect(pending.status).toBe(409);
+        expect(pending.body).toMatchObject({ error: 'RECEIPT_NOT_AVAILABLE' });
+
+        bookings.getForUser.mockResolvedValue(null);
+        expect((await call('GET', `/golf/bookings/${REF}/receipt`, { role: 'customer' })).status).toBe(404);
+        expect((await call('GET', `/golf/bookings/${REF}/receipt`)).status).toBe(401);
     });
 
     it("shows a customer what they pay for each extra, never what the course asks", async () => {
