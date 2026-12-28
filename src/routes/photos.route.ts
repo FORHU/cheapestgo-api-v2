@@ -4,6 +4,7 @@
  * GET /api/v2/photos/place?photo_reference=<ref>&maxwidth=400   — Google Places photo
  * GET /api/v2/photos/poi?name=&lat=&lng=[&full=true]                  — nearby place photo / details
  * GET /api/v2/photos/destination?iata=SIN                       — destination photo by IATA
+ *     (&fallback=404: answer 404 instead of the placeholder, so the page can show its own)
  */
 
 import { Router, Request, Response, NextFunction } from 'express';
@@ -260,6 +261,13 @@ const PLACEHOLDER_SVG = Buffer.from(
 router.get('/destination', async (req: Request, res: Response) => {
     const iata  = (req.query.iata as string)?.toUpperCase() ?? '';
     const cityQ = (req.query.q as string)?.trim() ?? '';
+    // With fallback=404 a miss is a 404, so an <img> can fall back to a photo of the page's own; the
+    // grey placeholder would load as if it were the photo.
+    const placeholder = () => {
+        if (req.query.fallback === '404') return res.status(404).set('Cache-Control', 'public, max-age=60').end();
+        res.set({ 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=60' });
+        return res.send(PLACEHOLDER_SVG);
+    };
 
     // City / freetext query — used by trending-destinations
     if (cityQ && !iata) {
@@ -273,8 +281,7 @@ router.get('/destination', async (req: Request, res: Response) => {
                     return res.send(fetched.buf);
                 }
             }
-            res.set({ 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=60' });
-            return res.send(PLACEHOLDER_SVG);
+            return placeholder();
         }
         let photoUrl = await fetchGoogleDestPhoto(cityQ);
         if (!photoUrl) photoUrl = await fetchWikimediaPhoto(cityQ);
@@ -286,14 +293,12 @@ router.get('/destination', async (req: Request, res: Response) => {
                 return res.send(fetched.buf);
             }
         }
-        res.set({ 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=60' });
-        return res.send(PLACEHOLDER_SVG);
+        return placeholder();
     }
 
     const query = PLACE_QUERIES[iata];
     if (!query) {
-        res.set({ 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=60' });
-        return res.send(PLACEHOLDER_SVG);
+        return placeholder();
     }
 
     const cached = destCache.get(iata);
@@ -305,8 +310,7 @@ router.get('/destination', async (req: Request, res: Response) => {
                 return res.send(fetched.buf);
             }
         }
-        res.set({ 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=60' });
-        return res.send(PLACEHOLDER_SVG);
+        return placeholder();
     }
 
     let photoUrl = await fetchGoogleDestPhoto(query);
@@ -322,8 +326,7 @@ router.get('/destination', async (req: Request, res: Response) => {
         }
     }
 
-    res.set({ 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=60' });
-    return res.send(PLACEHOLDER_SVG);
+    return placeholder();
 });
 
 export default router;
