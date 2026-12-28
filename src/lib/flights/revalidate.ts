@@ -14,6 +14,7 @@ import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { config } from '@/config';
 import { getFlightPriceTolerance } from '@/lib/pricing';
 import { getDuffelOffer } from '@/lib/flights/duffel';
+import { isOfferGoneError } from '@/lib/flights/duffelErrors';
 
 export interface RevalidateResult {
     success: boolean;
@@ -76,11 +77,18 @@ export async function revalidateFlight(input: { provider?: string; flightPayload
                 'Content-Type':    'application/json',
                 'Idempotency-Key': crypto.randomUUID(),
             },
+            // Required even with nothing to say: without it Duffel answers 400, which soft-passes below.
+            body: JSON.stringify({ data: {} }),
             signal: AbortSignal.timeout(12_000),
         });
 
         if (!res.ok) {
             console.warn(`[revalidate] Duffel price action ${res.status} for ${offerId}`);
+            // A 422 that says the fare is sold out or expired is the airline's own answer. The offer
+            // can still be read after it, but not booked: the order is refused with the same error.
+            if (res.status === 422 && isOfferGoneError(await supplierJson(res).catch(() => null))) {
+                return { success: true, seatsAvailable: false, priceChanged: false, offerExpired: true };
+            }
             // A 404 is usually the offer having expired. Said so only once the offer read agrees —
             // the read the checkout and `book` call a fare gone on, so the results page and the
             // checkout cannot disagree about it — and a "gone" here sends the traveller back to
