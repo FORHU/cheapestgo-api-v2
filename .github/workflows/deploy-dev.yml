@@ -468,6 +468,17 @@ jobs:
           LOUNGE_PROVIDER: ${{ vars.LOUNGE_PROVIDER }}
           LOUNGEPAIR_CLIENT_ID: ${{ secrets.LOUNGEPAIR_CLIENT_ID || vars.LOUNGEPAIR_CLIENT_ID }}
           LOUNGEPAIR_CLIENT_SECRET: ${{ secrets.LOUNGEPAIR_CLIENT_SECRET }}
+          # Deemples' golf courses beside ours (api-v2 ADR-0007, CheapestGo only). GOLF_PARTNER is
+          # `deemples` or `mock` to show them; unset, it falls back to off, which is where every
+          # environment starts. Leave it unset until app-v2 has the partner course pages: today's pages
+          # would offer a partner's tee time to our own checkout, which refuses it. The secret key signs
+          # every call, so it is read from secrets only, never vars.
+          GOLF_PARTNER: ${{ vars.GOLF_PARTNER }}
+          DEEMPLES_API_URL: ${{ vars.DEEMPLES_API_URL }}
+          DEEMPLES_SITE_URL: ${{ vars.DEEMPLES_SITE_URL }}
+          DEEMPLES_ORIGIN: ${{ vars.DEEMPLES_ORIGIN }}
+          DEEMPLES_PUBLIC_KEY: ${{ secrets.DEEMPLES_PUBLIC_KEY || vars.DEEMPLES_PUBLIC_KEY }}
+          DEEMPLES_SECRET_KEY: ${{ secrets.DEEMPLES_SECRET_KEY }}
         run: |
           set -euo pipefail
           umask 077
@@ -625,6 +636,14 @@ jobs:
           add LOUNGE_PROVIDER                  "${LOUNGE_PROVIDER:-}"
           add LOUNGEPAIR_CLIENT_ID             "${LOUNGEPAIR_CLIENT_ID:-}"
           add LOUNGEPAIR_CLIENT_SECRET         "${LOUNGEPAIR_CLIENT_SECRET:-}"
+
+          # Golf partner courses (see the env block above). Unset, nothing is written and it stays off.
+          add GOLF_PARTNER                     "${GOLF_PARTNER:-}"
+          add DEEMPLES_API_URL                 "${DEEMPLES_API_URL:-}"
+          add DEEMPLES_SITE_URL                "${DEEMPLES_SITE_URL:-}"
+          add DEEMPLES_ORIGIN                  "${DEEMPLES_ORIGIN:-}"
+          add DEEMPLES_PUBLIC_KEY              "${DEEMPLES_PUBLIC_KEY:-}"
+          add DEEMPLES_SECRET_KEY              "${DEEMPLES_SECRET_KEY:-}"
 
           # The whole env file is one parameter, and a Standard-tier parameter holds at most
           # 4096 characters. Adding the 1.7 KB OIDC signing key pushed it over, and the deploy

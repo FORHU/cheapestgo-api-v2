@@ -294,13 +294,13 @@ describe('a partner course', () => {
         expect(f.partner.day).toHaveBeenCalledWith('c-1', '2026-12-23');
     });
 
-    it('lists tee times in time order, without those that have started', async () => {
+    it('lists tee times in time order, without those starting in under two hours', async () => {
         expect((await ask({ date: '2026-12-24' }))!.teeTimes.map((t) => [t.id, t.localTime, t.startsAt])).toEqual([
             ['dm-101', '08:50', '2026-12-24T00:50:00.000Z'],
             ['dm-102', '13:50', '2026-12-24T05:50:00.000Z'],
         ]);
-        f.partner.day.mockResolvedValueOnce({ currency: 'MYR', teeTimes: [partnerTeeTime({ id: '103', time: '17:59' }), partnerTeeTime({ id: '104', time: '18:30' })] });
-        expect((await ask({ date: '2026-12-23' }))!.teeTimes.map((t) => t.id)).toEqual(['dm-104']);
+        f.partner.day.mockResolvedValueOnce({ currency: 'MYR', teeTimes: [partnerTeeTime({ id: '103', time: '17:59' }), partnerTeeTime({ id: '104', time: '19:59' }), partnerTeeTime({ id: '105', time: '20:00' })] });
+        expect((await ask({ date: '2026-12-23' }))!.teeTimes.map((t) => t.id)).toEqual(['dm-105']);
     });
 
     it('answers a closed day with no tee times, without asking for them', async () => {
