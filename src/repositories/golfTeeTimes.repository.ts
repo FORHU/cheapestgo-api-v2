@@ -184,14 +184,19 @@ export class GolfTeeTimesRepository {
         return created;
     }
 
-    /** When the earliest open tee time with a spot left starts, from `from` to `to`, if there is one. */
-    async firstOpenTeeTime(courseId: string, from: Date, to: Date): Promise<Date | null> {
-        const rows = await prisma.$queryRaw<Array<{ starts_at: Date }>>`
-            SELECT starts_at FROM golf_tee_times
+    /**
+     * The days, on the course's clock (`tz`), with at least one open tee time that has a spot left,
+     * from `from` (inclusive) to `to` (exclusive), earliest first, as "YYYY-MM-DD". The course page
+     * opens on the first of them and greys the others out.
+     */
+    async openTeeTimeDates(courseId: string, from: Date, to: Date, tz: string): Promise<string[]> {
+        const rows = await prisma.$queryRaw<Array<{ day: string }>>`
+            SELECT DISTINCT to_char(starts_at AT TIME ZONE ${tz}, 'YYYY-MM-DD') AS day
+            FROM golf_tee_times
             WHERE course_id = ${courseId}::uuid AND status = 'open' AND spots_left > 0
               AND starts_at >= ${from} AND starts_at < ${to}
-            ORDER BY starts_at LIMIT 1`;
-        return rows[0] ? new Date(rows[0].starts_at) : null;
+            ORDER BY day`;
+        return rows.map((r) => r.day);
     }
 
     /**

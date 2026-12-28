@@ -47,7 +47,7 @@ function fakes() {
         generationSources: vi.fn(async (_c?: string) => [] as GenerationSource[]),
         insertTeeTimes:    vi.fn(async (rows: NewTeeTime[]) => rows.length),
         listDayTeeTimes:  vi.fn(async (_c: string, _f: Date, _t: Date) => [] as DayTeeTime[]),
-        firstOpenTeeTime:  vi.fn(async (_c: string, _f: Date, _t: Date) => null as Date | null),
+        openTeeTimeDates:  vi.fn(async (_c: string, _f: Date, _t: Date, _tz: string) => [] as string[]),
     };
     const courses = {
         findById:   vi.fn(async (_id: string) => course() as GolfCourse | null),
@@ -224,17 +224,35 @@ describe('availability', () => {
         expect((await svc.availability('wack-wack', { date: '2026-11-01', players: 2 }, NOW))?.date).toBe('2026-11-05');
     });
 
-    it('with no date asked, answers the first date that has an open tee time', async () => {
+    it('with no date asked, answers the first date that has an open tee time, and says which days have them', async () => {
         // Tomorrow's morning tee times fall inside the lead time, so the first one listable is on the 6th.
-        f.teeTimes.firstOpenTeeTime.mockResolvedValueOnce(new Date('2026-11-05T22:00:00Z')); // 06:00 on 6 Nov, Manila
+        f.teeTimes.openTeeTimeDates.mockResolvedValueOnce(['2026-11-06', '2026-11-09']);
         const out = await svc.availability('wack-wack', { players: 2 }, NOW);
-        expect(out?.date).toBe('2026-11-06');
-        const [, from] = f.teeTimes.firstOpenTeeTime.mock.calls[0];
+        expect(out).toMatchObject({ date: '2026-11-06', openDates: ['2026-11-06', '2026-11-09'] });
+        const [, from, , tz] = f.teeTimes.openTeeTimeDates.mock.calls[0];
         expect(from.toISOString()).toBe('2026-11-05T03:00:00.000Z');
+        expect(tz).toBe('Asia/Manila');
     });
 
     it('with no date asked and no tee times at all, answers the first date in range', async () => {
         expect((await svc.availability('wack-wack', { players: 2 }, NOW))?.date).toBe('2026-11-05');
+    });
+
+    it('tops up a course whose tee times ran out, once, and lists what that made', async () => {
+        f.teeTimes.generationSources.mockResolvedValueOnce([{ ...schedule(), timezone: 'Asia/Manila', currency: 'USD', windowDays: 14 }]);
+        f.teeTimes.openTeeTimeDates.mockResolvedValueOnce([]).mockResolvedValueOnce(['2026-11-07']);
+        const out = await svc.availability('wack-wack', { players: 2 }, NOW);
+        expect(f.teeTimes.generationSources).toHaveBeenCalledWith(COURSE);
+        expect(f.teeTimes.insertTeeTimes).toHaveBeenCalled();
+        expect(out).toMatchObject({ date: '2026-11-07', openDates: ['2026-11-07'] });
+    });
+
+    it('does not try to top up a course that has open tee times, or no schedules', async () => {
+        f.teeTimes.openTeeTimeDates.mockResolvedValueOnce(['2026-11-06']);
+        await svc.availability('wack-wack', { players: 2 }, NOW);
+        f.courses.findBySlug.mockResolvedValueOnce(course({ scheduleCount: 0 }));
+        await svc.availability('wack-wack', { players: 2 }, NOW);
+        expect(f.teeTimes.generationSources).not.toHaveBeenCalled();
     });
 
     it("prices each tee time all-in per player in the visitor's currency", async () => {
@@ -261,7 +279,6 @@ describe('availability', () => {
     it('has no partner details for our own courses, and asks no partner', async () => {
         f.teeTimes.listDayTeeTimes.mockResolvedValueOnce([teeTime()]);
         const out = await svc.availability('wack-wack', { date: '2026-11-15', players: 2 }, NOW);
-        expect(out).toMatchObject({ openDates: null });
         expect(out!.teeTimes[0].partner).toBeNull();
         expect(f.partner.course).not.toHaveBeenCalled();
     });
