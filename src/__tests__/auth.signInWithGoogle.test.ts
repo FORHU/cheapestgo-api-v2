@@ -11,6 +11,12 @@ import jwt from 'jsonwebtoken';
  * `signInWithGoogle`, so the first real sign-in would have been a ReferenceError.
  */
 
+vi.mock('@/services/emailConfirmation.service', () => ({
+    // Address confirmation has its own PostgreSQL test (emailConfirmation.postgres.test.ts).
+    isEmailVerified:    async () => true,
+    markEmailVerified:  async () => undefined,
+    secureGoogleSignIn: async () => ({ passwordCleared: false }),
+}));
 vi.mock('@/config', () => ({
     config: {
         JWT_SECRET: 'test-secret', JWT_EXPIRES_IN: '1d',

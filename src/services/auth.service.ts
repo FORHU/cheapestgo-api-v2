@@ -15,6 +15,7 @@ import { isStaffRole } from '@/lib/auth/roles';
 import { sessionIsActive, sessionTokens } from '@/lib/auth/staffSessions';
 import { beginStaffMfa, countStaffAttempt } from './staffMfa.service';
 import { publicEmail } from '@/lib/users/accountEmail';
+import { secureGoogleSignIn } from './emailConfirmation.service';
 
 export class AuthService {
     private repo = new AuthRepository();
@@ -102,6 +103,11 @@ export class AuthService {
         // Checked after the upsert, as `login` checks it after finding the user: a suspended
         // account is refused whichever door it comes to.
         if (user.banned_at) throw new AppError(403, 'Account suspended', 'ACCOUNT_BANNED');
+
+        // `verifyGoogleIdToken` refuses an address Google has not verified, so this one is proved.
+        const secured = await secureGoogleSignIn(user, true);
+        // What the account now holds, for the staff challenge that compares it.
+        if (secured.passwordCleared) user.password_hash = null;
 
         if (isStaffRole(user.role)) {
             await countStaffAttempt(user);

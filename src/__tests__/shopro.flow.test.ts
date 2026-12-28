@@ -33,6 +33,12 @@ const fx = vi.hoisted(() => ({
     mail:        [] as Array<{ to: string; html: string }>,
 }));
 
+vi.mock('@/services/emailConfirmation.service', () => ({
+    // Address confirmation has its own PostgreSQL test (emailConfirmation.postgres.test.ts).
+    isEmailVerified:    async () => true,
+    markEmailVerified:  async () => undefined,
+    secureGoogleSignIn: async () => ({ passwordCleared: false }),
+}));
 vi.mock('@/config', () => ({
     config: {
         NODE_ENV: 'test',
