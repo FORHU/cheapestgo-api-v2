@@ -75,6 +75,27 @@ describe('revalidateFlight', () => {
         ]);
     });
 
+    it('sends the body Duffel requires, without which every check is refused and passes unread', async () => {
+        const fetchSpy = vi.fn(async (_url: string, _init?: RequestInit) => priced('250.00'));
+        vi.stubGlobal('fetch', fetchSpy);
+        await revalidateFlight({ provider: 'duffel', flightPayload: offer(250) });
+        expect(JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))).toEqual({ data: {} });
+    });
+
+    it('says the offer is gone when the airline has stopped selling it, and only then', async () => {
+        const refused = (code: string, message: string) => vi.stubGlobal('fetch', vi.fn(async () =>
+            new Response(JSON.stringify({ errors: [{ code, message }] }), { status: 422 })));
+
+        refused('offer_no_longer_available', 'Please select another offer, or create a new offer request to get the latest availability.');
+        await expect(revalidateFlight({ provider: 'duffel', flightPayload: offer(250) }))
+            .resolves.toMatchObject({ success: true, seatsAvailable: false, offerExpired: true });
+
+        refused('validation_error', 'Field is invalid');
+        const other = await revalidateFlight({ provider: 'duffel', flightPayload: offer(250) });
+        expect(other).toMatchObject({ success: true, seatsAvailable: true, priceChanged: false });
+        expect(other.offerExpired).toBeUndefined();
+    });
+
     it("does not call an offer gone on the price check's word alone", async () => {
         // A 404 from the price check with the offer still there to read: the booking goes ahead,
         // and the order path says what is wrong, if anything is.
