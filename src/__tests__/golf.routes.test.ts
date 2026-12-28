@@ -20,8 +20,10 @@ const bookings = vi.hoisted(() => ({
     cancelByCustomer: vi.fn(), cancelByTeam: vi.fn(),
 }));
 const audit = vi.hoisted(() => vi.fn(async () => undefined));
+const receiptPdf = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/services/invoicePdf.service', () => ({ createGolfReceiptPdf: receiptPdf }));
 vi.mock('@/services/golf.service', () => ({ GolfService: vi.fn(function () { return svc; }) }));
 vi.mock('@/services/golfTeeTimes.service', () => ({ GolfTeeTimesService: vi.fn(function () { return teeTimes; }) }));
 vi.mock('@/services/golfBookings.service', () => ({ GolfBookingsService: vi.fn(function () { return bookings; }) }));
@@ -381,6 +383,32 @@ describe('golf bookings', () => {
         for (const hidden of ['paymentIntentId', 'userId', 'fxRate', 'pricePerPlayer', 'courseCurrency', 'id']) {
             expect(data).not.toHaveProperty(hidden);
         }
+    });
+
+    it('says whether there is a receipt: none while the course is still being asked', async () => {
+        bookings.getForUser.mockResolvedValue(BOOKING);
+        expect((await call('GET', `/golf/bookings/${REF}`, { role: 'customer' })).body.data).toMatchObject({ receipt: null });
+        bookings.getForUser.mockResolvedValue({ ...BOOKING, status: 'confirmed' });
+        expect((await call('GET', `/golf/bookings/${REF}`, { role: 'customer' })).body.data).toMatchObject({ receipt: 'paid' });
+    });
+
+    it("sends a customer their own receipt as a PDF, and refuses one for a booking not yet charged", async () => {
+        bookings.getForUser.mockResolvedValue({ ...BOOKING, status: 'confirmed' });
+        receiptPdf.mockResolvedValueOnce({ buffer: Buffer.from('%PDF-1.4'), filename: 'CheapestGo-Receipt-INV-CG-ABC123.pdf' });
+        const res = await fetch(`${base}/golf/bookings/${REF}/receipt`, { headers: { 'x-test-role': 'customer' } });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toBe('application/pdf');
+        expect(res.headers.get('content-disposition')).toContain('CheapestGo-Receipt-INV-CG-ABC123.pdf');
+        expect(bookings.getForUser).toHaveBeenLastCalledWith(REF, 'admin-1');
+
+        receiptPdf.mockResolvedValueOnce(null);
+        const pending = await call('GET', `/golf/bookings/${REF}/receipt`, { role: 'customer' });
+        expect(pending.status).toBe(409);
+        expect(pending.body).toMatchObject({ error: 'RECEIPT_NOT_AVAILABLE' });
+
+        bookings.getForUser.mockResolvedValue(null);
+        expect((await call('GET', `/golf/bookings/${REF}/receipt`, { role: 'customer' })).status).toBe(404);
+        expect((await call('GET', `/golf/bookings/${REF}/receipt`)).status).toBe(401);
     });
 
     it("shows a customer what they pay for each extra, never what the course asks", async () => {

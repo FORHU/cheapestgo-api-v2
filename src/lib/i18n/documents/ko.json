@@ -90,5 +90,8 @@
   "receipt.route": "구간",
   "receipt.flight": "항공편",
   "receipt.flightItinerary": "항공 일정",
-  "receipt.passengers": "탑승객"
+  "receipt.passengers": "탑승객",
+  "receipt.golfTeeTime": "골프 티타임",
+  "receipt.greenFees": "그린피",
+  "receipt.players": "플레이어"
 }

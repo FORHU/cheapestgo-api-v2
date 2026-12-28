@@ -90,5 +90,8 @@
   "receipt.route": "Route",
   "receipt.flight": "Flight",
   "receipt.flightItinerary": "Flight Itinerary",
-  "receipt.passengers": "Passengers"
+  "receipt.passengers": "Passengers",
+  "receipt.golfTeeTime": "Golf tee time",
+  "receipt.greenFees": "Green fees",
+  "receipt.players": "Players"
 }

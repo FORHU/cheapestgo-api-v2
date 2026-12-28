@@ -70,6 +70,8 @@ export interface GolfBooking {
         country:  string;
         timezone: string | null;
         imageUrl: string | null;
+        /** The course's street address, when it has one. */
+        address?: string | null;
     };
 }
 
@@ -138,7 +140,7 @@ type Row = {
     free_cancel_until: Date; refund_amount: Prisma.Decimal | string | number;
     starts_at: Date;
     course_slug: string; course_name: string; course_city: string; course_country: string;
-    course_timezone: string | null; course_image: string | null;
+    course_timezone: string | null; course_image: string | null; course_address?: string | null;
 };
 
 const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null);
@@ -185,6 +187,7 @@ function toBooking(r: Row): GolfBooking {
             country:  r.course_country,
             timezone: r.course_timezone,
             imageUrl: r.course_image,
+            address:  r.course_address ?? null,
         },
     };
 }
@@ -193,7 +196,7 @@ function toBooking(r: Row): GolfBooking {
 const SELECT_BOOKING = `
     SELECT b.*, t.starts_at,
            c.slug AS course_slug, c.name AS course_name, c.city AS course_city, c.country AS course_country,
-           c.timezone AS course_timezone, c.image_urls[1] AS course_image,
+           c.timezone AS course_timezone, c.image_urls[1] AS course_image, c.address AS course_address,
            (SELECT json_agg(json_build_object('code', e.code, 'quantity', e.quantity, 'unit_price', e.unit_price, 'total', e.total))
             FROM golf_booking_extras e WHERE e.booking_id = b.id) AS extras
     FROM golf_bookings b

@@ -90,5 +90,8 @@
   "receipt.route": "区間",
   "receipt.flight": "便名",
   "receipt.flightItinerary": "フライト日程",
-  "receipt.passengers": "ご搭乗者"
+  "receipt.passengers": "ご搭乗者",
+  "receipt.golfTeeTime": "ゴルフ ティータイム",
+  "receipt.greenFees": "グリーンフィー",
+  "receipt.players": "プレーヤー"
 }

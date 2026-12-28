@@ -4,6 +4,10 @@ import { receiptBrand, airlineLogoUrl } from '@/lib/receipts/artwork';
 import { bookedHotelPhoto, pdfImage } from '@/lib/receipts/bookingPhotos';
 import { documentText } from '@/lib/i18n/t';
 import { prisma } from '@/lib/prisma';
+import { EXTRA_NAMES_EN } from '@/lib/golf/extras';
+import { when } from '@/lib/golf/emailParts';
+import { courseClock, golfReceiptState } from '@/lib/golf/receipt';
+import type { GolfBooking } from '@/repositories/golfBookings.repository';
 
 export type InvoiceBookingType = 'hotel' | 'flight';
 
@@ -201,5 +205,50 @@ export async function createBookingInvoicePdf(
         bookingType: `Flight · ${booking.trip_type ?? 'one-way'}`,
         provider: booking.provider || '',
         formattedTotal: formatCurrency(totalPaid, currency, locale),
+    });
+}
+
+/**
+ * The receipt for a golf booking, once the card has been charged (see `golfReceiptState`). Null when
+ * there is nothing to give a receipt for yet: a hold, a request still with the course, or one that
+ * ended without a charge. The caller has already checked whose booking it is.
+ *
+ * In English: golf bookings do not record the language they were made in.
+ */
+export async function createGolfReceiptPdf(b: GolfBooking): Promise<BookingInvoicePdf | null> {
+    const state = golfReceiptState(b);
+    if (!state) return null;
+
+    const money = (n: number) => formatCurrency(n, b.currency, 'en');
+    const players = [b.leadName, ...b.playerNames].join(', ');
+    return renderPdf({
+        brand:         null,
+        invoiceNumber: `INV-${b.reference}`,
+        issuedDate:    formatDate(b.createdAt, 'en'),
+        billedTo:      { name: b.leadName, email: b.contactEmail },
+        isHotel:       false,
+        hotelDetails:  null,
+        flightDetails: null,
+        golfDetails:   {
+            photo:      await pdfImage(b.course.imageUrl),
+            courseName: b.course.name,
+            place:      [b.course.address, `${b.course.city}, ${b.course.country}`].filter(Boolean).join(' · '),
+            teeTime:    `${when(b.startsAt, b.course.timezone)} (${courseClock(b)})`,
+            players:    `${b.players} ${b.players === 1 ? 'player' : 'players'}: ${players}`,
+        },
+        bookingRef:    b.reference,
+        bookingType:   'Golf tee time',
+        provider:      b.course.name,
+        paymentState:  state,
+        currencyCode:  b.currency.toUpperCase(),
+        locale:        'en',
+        // Charged when the team confirmed: that is when the money moved.
+        paidOn:        b.confirmedAt ? formatDate(b.confirmedAt, 'en') : null,
+        lines: [
+            { label: 'Green fees', amount: money(b.greenFee) },
+            ...b.extras.map((e) => ({ label: `${EXTRA_NAMES_EN[e.code]} × ${e.quantity}`, amount: money(e.total) })),
+            { label: 'Service fee', amount: money(b.serviceFee) },
+        ],
+        formattedTotal: money(state === 'refunded' ? b.refundAmount : b.total),
     });
 }

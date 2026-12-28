@@ -18,6 +18,7 @@ import { config } from '@/config';
 import { createNotification } from '@/lib/admin/notify';
 import { sendTransactionalEmail } from '@/lib/email/send';
 import { money, renderGolfEmail, when } from '@/lib/golf/emailParts';
+import { courseClock } from '@/lib/golf/receipt';
 import { EXTRA_NAMES_EN, extrasCourseTotal } from '@/lib/golf/extras';
 import { prisma } from '@/lib/prisma';
 import type { GolfBooking } from '@/repositories/golfBookings.repository';
@@ -45,7 +46,7 @@ function render(heading: string, lead: string, b: GolfBooking, action: string): 
     const rows: Array<[string, string]> = [
         ['Reference', b.reference],
         ['Course', `${b.course.name}, ${b.course.city}`],
-        ['Tee time', `${when(b.startsAt, b.course.timezone)} (course time)`],
+        ['Tee time', `${when(b.startsAt, b.course.timezone)} (${courseClock(b)})`],
         ['Players', String(b.players)],
         ['Lead player', b.leadName],
         ...((b.playerNames ?? []).length > 0 ? [['Other players', b.playerNames.join(', ')] as [string, string]] : []),
@@ -55,7 +56,7 @@ function render(heading: string, lead: string, b: GolfBooking, action: string): 
         ...b.extras.map((e): [string, string] => [`${EXTRA_NAMES_EN[e.code]} × ${e.quantity}`, money(e.unitPrice * e.quantity, b.courseCurrency)]),
         ['Course price', money(b.pricePerPlayer * b.players + extrasCourseTotal(b.extras), b.courseCurrency)],
         ['Customer pays', money(b.total, b.currency)],
-        ...(b.decideBy ? [['Answer by', `${when(b.decideBy, b.course.timezone)} (course time)`] as [string, string]] : []),
+        ...(b.decideBy ? [['Answer by', `${when(b.decideBy, b.course.timezone)} (${courseClock(b)})`] as [string, string]] : []),
     ];
     return renderGolfEmail({
         heading,

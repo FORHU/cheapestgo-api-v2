@@ -55,6 +55,24 @@ describe("the customer's email", () => {
 });
 
 describe('who is told', () => {
+    it("names the course's clock on the golfer's email, and points to the receipt once charged", () => {
+        const requested = buildGolfBookingEmail('requested', booking()).html;
+        expect(requested).toContain('(Gotemba time)');
+        expect(requested).not.toContain('receipt');
+
+        const confirmed = buildGolfBookingEmail('confirmed', booking({ status: 'confirmed', confirmedAt: '2026-11-06T00:00:00Z', freeCancelUntil: '2026-11-18T00:00:00Z' })).html;
+        expect(confirmed).toContain('your receipt is on your booking page');
+
+        const refunded = buildGolfBookingEmail('cancelled', booking({ status: 'cancelled', refundAmount: 204500, freeCancelUntil: '2026-11-18T00:00:00Z' })).html;
+        expect(refunded).toContain('marked refunded');
+    });
+
+    it('gives the course address and the other players when there are some', () => {
+        const html = buildGolfBookingEmail('requested', booking({ playerNames: ['Sam Golfer'], course: { slug: 'fuji', name: 'Fuji Lakeside', city: 'Gotemba', country: 'Japan', timezone: 'Asia/Tokyo', imageUrl: null, address: '1 Lake Road' } })).html;
+        expect(html).toContain('1 Lake Road');
+        expect(html).toContain('Sam Golfer');
+    });
+
     it('tells every admin account when no team address is set', async () => {
         await golfTeamAlerts.newRequest(booking());
         expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { role: 'admin' } }));
@@ -85,7 +103,7 @@ describe('what they are told', () => {
         expect(html).toContain('Pat Golfer');
         expect(html).toContain('pat@example.com');
         // 00:00 UTC is 9:00 AM in Tokyo.
-        expect(html).toContain('Fri, 20 Nov 2026, 9:00 AM');
+        expect(html).toContain('Fri, 20 Nov 2026, 9:00 AM (Gotemba time)');
         expect(html).toContain('Sat, 7 Nov 2026, 9:00 AM');
         expect(html).toContain('₩204,500');
         // What to quote to the course: its own price, in its own currency.
