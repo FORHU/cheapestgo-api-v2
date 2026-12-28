@@ -81,6 +81,20 @@ describe('golfPartner', () => {
         expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('DEEMPLES_SITE_URL'));
     });
 
+    it('never serves the made-up one on the live deployment', () => {
+        vi.stubEnv('DEPLOY_ENV', 'production');
+        Object.assign(cfg, { NODE_ENV: 'production', GOLF_PARTNER: 'mock', DEEMPLES_SITE_URL: 'https://site.example' });
+        expect(golfPartner()).toBeNull();
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('live deployment'));
+    });
+
+    it('serves the made-up one on staging, which is a production build too, and warns', () => {
+        vi.stubEnv('DEPLOY_ENV', 'staging');
+        Object.assign(cfg, { NODE_ENV: 'production', GOLF_PARTNER: 'mock', DEEMPLES_SITE_URL: 'https://site.example' });
+        expect(golfPartner()).toBeInstanceOf(MockGolfPartner);
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('made up'));
+    });
+
     it('warns when the made-up one runs in production', () => {
         Object.assign(cfg, { NODE_ENV: 'production', GOLF_PARTNER: 'mock', DEEMPLES_SITE_URL: 'https://site.example' });
         golfPartner();

@@ -8,6 +8,12 @@ import { addDays, localDate } from '@/lib/golf/time';
 
 /** The team needs time to check with the course, so tee times sooner than this are not offered. */
 export const MIN_LEAD_HOURS = 24;
+/**
+ * A partner's tee time (CONTEXT.md, "Partner Course") is listed only this far ahead of now: the golfer
+ * still has to open the partner's site, pick the time again and pay there, so one starting in minutes
+ * is likely gone, or past, by then. Shorter than ours, because the partner confirms on its own sheet.
+ */
+export const PARTNER_MIN_LEAD_HOURS = 2;
 /** A course's booking window unless it sets its own: how far ahead tee times are generated. */
 export const DEFAULT_BOOKING_WINDOW_DAYS = 60;
 export const MAX_BOOKING_WINDOW_DAYS = 90;

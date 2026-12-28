@@ -16,7 +16,7 @@ import { makeStrictConverter } from '@/lib/payments/convertStrict';
 import { roundToCurrency } from '@/lib/pricing';
 import { expandSchedule } from '@/lib/golf/schedule';
 import { addDays, localDate, localTime, zonedTimeToUtc } from '@/lib/golf/time';
-import { MIN_LEAD_HOURS, listingRange, spacedForParty } from '@/lib/golf/rules';
+import { MIN_LEAD_HOURS, PARTNER_MIN_LEAD_HOURS, listingRange, spacedForParty } from '@/lib/golf/rules';
 import { quoteGolf } from '@/lib/golf/quote';
 import { partnerPrice, type PartnerPrice } from '@/lib/golf/partner/pricing';
 import { partnerCourseId, type PartnerCourse, type PartnerDay, type PartnerOpenDay, type PartnerTeeTime } from '@/lib/golf/partner/types';
@@ -251,8 +251,8 @@ export class GolfTeeTimesService {
     /**
      * A partner course's day (app-v2 spec §6.7): its open days in its window from today on its clock
      * (every day of the window when they cannot be had); the day asked when it is in their range, else
-     * the first; none on a day known to be closed, without asking; and that day's tee times not yet
-     * started, in time order, each priced for the party as the partner charges it — in the visitor's
+     * the first; none on a day known to be closed, without asking; and that day's tee times at least
+     * PARTNER_MIN_LEAD_HOURS away, in time order, each priced for the party as the partner charges it — in the visitor's
      * currency when it can be restated, else in the course's. A PartnerUnavailableError when the
      * day's tee times cannot be had.
      */
@@ -277,8 +277,9 @@ export class GolfTeeTimesService {
         const asked = currency?.trim().toUpperCase();
         const to = asked && CURRENCY.test(asked) ? asked : local;
         const startsAt = (t: PartnerTeeTime) => zonedTimeToUtc(day, t.time, tz);
+        const earliest = now.getTime() + PARTNER_MIN_LEAD_HOURS * HOUR;
         const open = sheet.teeTimes
-            .filter((t) => startsAt(t).getTime() > now.getTime())
+            .filter((t) => startsAt(t).getTime() >= earliest)
             .sort((a, b) => a.time.localeCompare(b.time));
         const convert = makeStrictConverter(
             open.length > 0 && to !== local ? await this.rates().catch(() => null) : null,

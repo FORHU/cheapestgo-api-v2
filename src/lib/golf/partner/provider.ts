@@ -29,7 +29,8 @@ function httpsUrl(raw: string | undefined): string | null {
 /**
  * Where partner courses come from, or null for none, and then the storefront shows our own courses
  * only: GOLF_PARTNER `off` (the default); any brand but CheapestGo (ADR-0007); `mock` without
- * DEEMPLES_SITE_URL (its Book links must not reach the real deemples.com); `deemples` without every
+ * DEEMPLES_SITE_URL (its Book links must not reach the real deemples.com), or on the live deployment
+ * (DEPLOY_ENV=production); `deemples` without every
  * DEEMPLES_* setting, or with an address that is not https. A setting that cannot work is said once.
  */
 export function golfPartner(): GolfPartnerProvider | null {
@@ -43,6 +44,11 @@ export function golfPartner(): GolfPartnerProvider | null {
     if (config.GOLF_PARTNER === 'mock') {
         if (!siteUrl) {
             warnOnce('[golf-partner] GOLF_PARTNER=mock without an https DEEMPLES_SITE_URL: no partner courses');
+            return null;
+        }
+        // Staging is a production build too (NODE_ENV), so the live deployment is told apart by DEPLOY_ENV.
+        if (process.env.DEPLOY_ENV === 'production') {
+            warnOnce('[golf-partner] GOLF_PARTNER=mock on the live deployment: made-up courses are never shown there');
             return null;
         }
         if (config.NODE_ENV === 'production') warnOnce('[golf-partner] GOLF_PARTNER=mock in production: the partner courses are made up');
