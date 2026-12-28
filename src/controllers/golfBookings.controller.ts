@@ -18,13 +18,23 @@ const quoteQuery = z.object({
     extras:   z.string().max(100).optional().catch(undefined),
 });
 
+/** Dial code and number as typed: E.164 allows 15 digits, and under six is nobody's number. */
+const contactPhone = z.string().trim().max(32)
+    .refine((v) => v === '' || (/^\+?[\d\s().-]+$/.test(v) && /^\d{6,15}$/.test(v.replace(/\D/g, ''))), 'Not a phone number')
+    .optional().nullable();
+
 const startBody = z.object({
-    teeTimeId:  z.string().regex(UUID, 'Not a tee time'),
-    players:    z.coerce.number().int().min(1, 'At least 1 player').max(4, 'At most 4 players'),
-    leadName:   z.string().trim().min(1, 'Required').max(120),
-    currency:   z.string().trim().max(3).optional(),
-    shownTotal: z.number().nonnegative().optional(),
-    extras:     extraChoicesSchema,
+    teeTimeId:    z.string().regex(UUID, 'Not a tee time'),
+    players:      z.coerce.number().int().min(1, 'At least 1 player').max(4, 'At most 4 players'),
+    leadName:     z.string().trim().min(1, 'Required').max(120),
+    currency:     z.string().trim().max(3).optional(),
+    shownTotal:   z.number().nonnegative().optional(),
+    extras:       extraChoicesSchema,
+    contactPhone,
+    /** The other players, lead player not included. Blank entries are dropped. */
+    playerNames:  z.array(z.string().trim().max(120)).max(3).optional(),
+}).refine((b) => (b.playerNames ?? []).filter(Boolean).length <= b.players - 1, {
+    message: 'More names than other players', path: ['playerNames'],
 });
 
 const adminQuery = z.object({
@@ -49,6 +59,8 @@ function forCustomer(b: GolfBooking) {
         players:       b.players,
         leadName:      b.leadName,
         contactEmail:  b.contactEmail,
+        contactPhone:  b.contactPhone,
+        playerNames:   b.playerNames,
         currency:      b.currency,
         greenFee:      b.greenFee,
         extras:        customerExtras(b.extras),

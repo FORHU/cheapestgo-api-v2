@@ -48,7 +48,9 @@ function render(heading: string, lead: string, b: GolfBooking, action: string): 
         ['Tee time', `${when(b.startsAt, b.course.timezone)} (course time)`],
         ['Players', String(b.players)],
         ['Lead player', b.leadName],
+        ...((b.playerNames ?? []).length > 0 ? [['Other players', b.playerNames.join(', ')] as [string, string]] : []),
         ['Customer email', b.contactEmail],
+        ...(b.contactPhone ? [['Customer phone', b.contactPhone] as [string, string]] : []),
         // What to arrange with the course, at what it asks.
         ...b.extras.map((e): [string, string] => [`${EXTRA_NAMES_EN[e.code]} × ${e.quantity}`, money(e.unitPrice * e.quantity, b.courseCurrency)]),
         ['Course price', money(b.pricePerPlayer * b.players + extrasCourseTotal(b.extras), b.courseCurrency)],

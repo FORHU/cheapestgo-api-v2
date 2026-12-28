@@ -335,6 +335,28 @@ describe('golf bookings', () => {
         expect(bookings.start).not.toHaveBeenCalled();
     });
 
+    it('passes the phone and the other players on, and takes a request from an older client without them', async () => {
+        bookings.start.mockResolvedValue({ reference: REF, clientSecret: 'secret' });
+        await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, contactPhone: ' +63 917 123 4567 ', playerNames: [' Sam Golfer '] } });
+        expect(bookings.start).toHaveBeenLastCalledWith(expect.anything(),
+            expect.objectContaining({ contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] }));
+
+        await call('POST', '/golf/bookings', { role: 'customer', body: START });
+        expect(bookings.start).toHaveBeenLastCalledWith(expect.anything(), { ...START, leadName: 'Pat Golfer', extras: [] });
+    });
+
+    it('refuses a phone that is not one, and more names than there are other players', async () => {
+        bookings.start.mockClear();
+        const phone = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, contactPhone: 'call me' } });
+        expect(phone.status).toBe(422);
+        expect(Object.keys(phone.body.details ?? {})).toEqual(['contactPhone']);
+
+        const names = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, playerNames: ['Sam', 'Lee'] } });
+        expect(names.status).toBe(422);
+        expect(Object.keys(names.body.details ?? {})).toEqual(['playerNames']);
+        expect(bookings.start).not.toHaveBeenCalled();
+    });
+
     it('names what is wrong with a booking request', async () => {
         const res = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, players: 5, leadName: ' ' } });
         expect(res.status).toBe(422);

@@ -38,7 +38,7 @@ const teeTime = (over: Partial<BookableTeeTime> = {}): BookableTeeTime => ({
 
 const booking = (over: Partial<GolfBooking> = {}): GolfBooking => ({
     id: 'b-1', reference: 'CG-ABC123', userId: USER.id, courseId: 'course-1', teeTimeId: TEE, players: 2,
-    leadName: 'Pat Golfer', contactEmail: USER.email, courseCurrency: 'USD', pricePerPlayer: 100, currency: 'USD', fxRate: 1,
+    leadName: 'Pat Golfer', contactEmail: USER.email, contactPhone: null, playerNames: [], courseCurrency: 'USD', pricePerPlayer: 100, currency: 'USD', fxRate: 1,
     greenFee: 200, extrasTotal: 0, extras: [], serviceFee: 10, total: 210, paymentIntentId: 'pi_1', status: 'held',
     holdExpiresAt: holdExpiry(NOW).toISOString(), requestedAt: null, decideBy: null, confirmedAt: null, closedAt: null,
     closeReason: null, createdAt: NOW.toISOString(), startsAt: STARTS.toISOString(),
@@ -65,6 +65,7 @@ function fakes() {
             }),
         })),
         attachPaymentIntent: vi.fn(async () => undefined),
+        updateContact:       vi.fn(async (): Promise<GolfBooking | null> => booking()),
         markRequested:       vi.fn(async (_id: string, at: Date, by: Date): Promise<GolfBooking | null> =>
             booking({ status: 'requested', requestedAt: at.toISOString(), decideBy: by.toISOString() })),
         markConfirmed:       vi.fn(async (): Promise<GolfBooking | null> => booking({ status: 'confirmed' })),
@@ -192,6 +193,27 @@ describe('start', () => {
         expect(out).toMatchObject({ reference: 'CG-ABC123', clientSecret: 'secret_1', total: 210 });
         expect(f.repo.hold).not.toHaveBeenCalled();
         expect(f.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('keeps the phone and the other players on the hold, trimmed and never more than the party', async () => {
+        await f.svc.start(USER, { ...INPUT, contactPhone: ' +63 917 123 4567 ', playerNames: [' Sam Golfer ', '', 'Lee'] }, NOW);
+        expect(f.repo.hold.mock.calls[0][0]).toMatchObject({ contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] });
+    });
+
+    it('holds without a phone or names for an older client', async () => {
+        await f.svc.start(USER, INPUT, NOW);
+        expect(f.repo.hold.mock.calls[0][0]).toMatchObject({ contactPhone: null, playerNames: [] });
+    });
+
+    it('writes new details onto a hold picked up again, and leaves unchanged ones alone', async () => {
+        f.repo.findLiveHold.mockResolvedValueOnce(booking());
+        await f.svc.start(USER, { ...INPUT, contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] }, NOW);
+        expect(f.repo.updateContact).toHaveBeenCalledWith('b-1', { leadName: 'Pat Golfer', contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] });
+
+        f.repo.updateContact.mockClear();
+        f.repo.findLiveHold.mockResolvedValueOnce(booking({ contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] }));
+        await f.svc.start(USER, { ...INPUT, contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] }, NOW);
+        expect(f.repo.updateContact).not.toHaveBeenCalled();
     });
 
     it('makes a new hold when the party changed', async () => {

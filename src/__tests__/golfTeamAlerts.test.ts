@@ -20,7 +20,7 @@ import { buildGolfBookingEmail } from '@/lib/golf/emails';
 
 const booking = (over: Partial<GolfBooking> = {}): GolfBooking => ({
     id: 'b-1', reference: 'CG-ABC123', userId: 'u-1', courseId: 'c-1', teeTimeId: 't-1', players: 2,
-    leadName: 'Pat Golfer', contactEmail: 'pat@example.com', courseCurrency: 'JPY', pricePerPlayer: 12000,
+    leadName: 'Pat Golfer', contactEmail: 'pat@example.com', contactPhone: null, playerNames: [], courseCurrency: 'JPY', pricePerPlayer: 12000,
     currency: 'KRW', fxRate: 8.5, greenFee: 204000, extrasTotal: 0, extras: [], serviceFee: 500, total: 204500, paymentIntentId: 'pi_1',
     status: 'requested', holdExpiresAt: '2026-11-05T00:15:00Z', requestedAt: '2026-11-05T00:00:00Z',
     decideBy: '2026-11-07T00:00:00Z', confirmedAt: null, closedAt: null, closeReason: null,
@@ -90,6 +90,20 @@ describe('what they are told', () => {
         expect(html).toContain('₩204,500');
         // What to quote to the course: its own price, in its own currency.
         expect(html).toContain('¥24,000');
+    });
+
+    it('gives the team the number to reach the group on and the other players, when the customer gave them', async () => {
+        await golfTeamAlerts.newRequest(booking({ contactPhone: '+63 917 123 4567', playerNames: ['Sam Golfer'] }));
+        const { html } = firstMail();
+        expect(html).toContain('+63 917 123 4567');
+        expect(html).toContain('Sam Golfer');
+    });
+
+    it('leaves the phone and other players out when there are none', async () => {
+        await golfTeamAlerts.newRequest(booking());
+        const { html } = firstMail();
+        expect(html).not.toContain('Customer phone');
+        expect(html).not.toContain('Other players');
     });
 
     it('says what to arrange with the course, at what the course asks, and counts it in the course price', async () => {
