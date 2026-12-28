@@ -229,7 +229,7 @@ export class SupportRepository {
         return prisma.$queryRaw<InboxRow[]>(Prisma.sql`
             SELECT ${STAFF_CONVERSATION_COLUMNS},
                    ${Prisma.raw(URGENCY_SQL)} AS urgency_rank,
-                   (SELECT u.email FROM users u WHERE u.id = c.user_id) AS customer_email,
+                   (SELECT public_email(u.email) FROM users u WHERE u.id = c.user_id) AS customer_email,
                    (SELECT count(*)::int FROM support_messages m
                      WHERE m.conversation_id = c.id) AS message_count
               FROM support_conversations c

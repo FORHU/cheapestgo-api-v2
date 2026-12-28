@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth } from '@/middleware/auth.middleware';
 import { prisma } from '@/lib/prisma';
 import { AppError } from '@/middleware/error.middleware';
+import { isDeliverableEmail } from '@/lib/users/accountEmail';
 
 const router: Router = Router();
 router.use(requireAuth);
@@ -42,6 +43,10 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
         if (count >= 10) throw new AppError(422, 'Maximum 10 active alerts allowed', 'VALIDATION_ERROR');
 
         const user = await prisma.users.findUnique({ where: { id: userId }, select: { email: true } });
+        // Alerts arrive by email. An account made by SHOPRO sign-in has none to send them to.
+        if (!isDeliverableEmail(user?.email)) {
+            throw new AppError(422, 'Price alerts are sent by email, and this account has no email address', 'NO_EMAIL');
+        }
 
         const alert = await prisma.price_alerts.create({
             data: {

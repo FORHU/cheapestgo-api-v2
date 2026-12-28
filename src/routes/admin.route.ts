@@ -51,6 +51,7 @@ import { HotelsService } from '@/services/hotels.service';
 import { findUnrecordedReservations, findBookingsMissingBrand } from '@/lib/admin/reconciliation';
 import { bookingRebuildService, REBUILD_STATUSES } from '@/services/bookingRebuild.service';
 import { FlightsService } from '@/services/flights.service';
+import { isDeliverableEmail, publicEmail } from '@/lib/users/accountEmail';
 
 const router: Router = Router();
 
@@ -428,8 +429,8 @@ router.get('/users', requirePermission('users.view'), async (req: Request, res: 
 
         const users = rows.map(u => ({
             id:        u.id,
-            fullName:  [u.first_name, u.last_name].filter(Boolean).join(' ') || u.email.split('@')[0],
-            email:     u.email,
+            fullName:  [u.first_name, u.last_name].filter(Boolean).join(' ') || publicEmail(u.email)?.split('@')[0] || 'No email on file',
+            email:     publicEmail(u.email),
             role:      u.role ?? 'user',
             isBanned:  !!u.banned_at,
             createdAt: u.created_at,
@@ -564,8 +565,8 @@ router.get('/customers', requirePermission('users.view'), async (req: Request, r
 
         const customers = rows.map(r => ({
             id:            r.id,
-            name:          [r.first_name, r.last_name].filter(Boolean).join(' ') || r.email.split('@')[0],
-            email:         r.email,
+            name:          [r.first_name, r.last_name].filter(Boolean).join(' ') || publicEmail(r.email)?.split('@')[0] || 'No email on file',
+            email:         publicEmail(r.email),
             status:        r.banned_at ? 'banned' : 'active',
             totalBookings: Number(r.total_bookings ?? 0),
             totalSpend:    Number(r.total_spend ?? 0),
@@ -764,13 +765,13 @@ router.post('/communication/send', requirePermission('communication.send'), asyn
         if (userId) {
             const user = await prisma.$queryRaw<{ email: string }[]>`SELECT email FROM users WHERE id = ${userId}::uuid LIMIT 1`;
             if (!user.length) throw new AppError(404, 'User not found', 'NOT_FOUND');
-            recipients = [user[0].email];
+            recipients = [user[0].email].filter(isDeliverableEmail);
         } else {
             // Fetch all non-banned user emails
             const rows = await prisma.$queryRaw<{ email: string }[]>`
                 SELECT email FROM users WHERE banned_at IS NULL ORDER BY created_at DESC LIMIT 2000
             `;
-            recipients = rows.map(r => r.email).filter(Boolean);
+            recipients = rows.map(r => r.email).filter(isDeliverableEmail);
         }
 
         if (!recipients.length) return res.json({ ok: true, sent: 0, message: 'No recipients' });

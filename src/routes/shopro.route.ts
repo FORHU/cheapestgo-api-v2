@@ -1,12 +1,11 @@
 /**
  * SHOPRO sign-in for AirangGo: the routes SHOPRO's integration guide asks the client to have.
  *
- *   GET  /auth/shopro/start       SHOPRO's button opens this. Sends the browser to SHOPRO.
+ *   GET  /auth/shopro/start       SHOPRO's Travel button opens this. Sends the browser to SHOPRO.
+ *                                 `?returnTo=/path` is where AirangGo opens afterwards.
+ *                                 `?connect=1` from account settings: attach SHOPRO to the account
+ *                                 signed in to (see shopro.service, "Who the person is").
  *   GET  /auth/shopro/callback    SHOPRO sends the browser back here. The registered callback.
- *   GET  /auth/shopro/pending     For the first-visit page: is a sign-in waiting?
- *   POST /auth/shopro/email       First visit: send a code to the address given.
- *   POST /auth/shopro/verify      First visit: check the code, link or make the account.
- *   POST /auth/shopro/link        First visit: attach SHOPRO to the account just signed in to.
  *   POST /auth/shopro/withdrawal  SHOPRO's signed "this person has left SHOPRO" event.
  *
  * Every route answers 404 unless this process serves AirangGo and SHOPRO is configured
@@ -19,8 +18,7 @@
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { randomBytes } from 'crypto';
 import { config } from '@/config';
-import { authRateLimit } from '@/middleware/rate-limit.middleware';
-import { authenticate } from '@/middleware/auth.middleware';
+import { optionalAuth } from '@/middleware/auth.middleware';
 import { BASE_COOKIE_OPTIONS, SESSION_COOKIE, SESSION_MAX_AGE_MS } from '@/lib/auth/cookie';
 import { sessionTokens } from '@/lib/auth/staffSessions';
 import { challengeFor } from '@/lib/auth/pkce';
@@ -31,26 +29,19 @@ import {
     authorizeUrl, exchangeCode, shoproEnabled, shoproSettings, verifyIdToken, verifySignedEvent,
     ShoproError,
 } from '@/lib/auth/shopro';
-import {
-    completeCallback, startEmail, verifyEmail, linkSignedIn, pendingSummary, handleWithdrawal,
-    traceId, ShoproAccountError, PENDING_TTL_SECONDS, type FinishedSignIn,
-} from '@/services/shopro.service';
+import { completeCallback, handleWithdrawal, traceId, ShoproAccountError } from '@/services/shopro.service';
 
 const router: Router = Router();
 
 const SECURE = config.NODE_ENV === 'production';
 /** State, nonce and PKCE verifier for one sign-in, sealed, bound to this browser. */
 export const FLOW_COOKIE    = SECURE ? '__Host-shopro_flow' : 'shopro_flow';
-/** The first-visit choice waiting for this browser. */
-export const PENDING_COOKIE = SECURE ? '__Host-shopro_pending' : 'shopro_pending';
 const FLOW_TTL_MS = 10 * 60 * 1000;
 const SEAL_FLOW = 'shopro-flow';
-const SEAL_PENDING = 'shopro-pending-cookie';
 
 // `lax`: the browser arrives at the callback on a top-level navigation from SHOPRO's domain, and
 // a strict cookie is not sent on that hop. The same reasoning, and the same choice, as Google's.
 const LAX = { ...BASE_COOKIE_OPTIONS, sameSite: 'lax' as const };
-const STRICT = { ...BASE_COOKIE_OPTIONS, sameSite: 'strict' as const };
 
 interface FlowCookie {
     state:      string;
@@ -58,6 +49,8 @@ interface FlowCookie {
     verifier:   string;
     origin:     string;
     returnPath: string;
+    /** Set when the person started from "Connect SHOPRO": the account to attach SHOPRO to. */
+    linkTo?:    string;
     exp:        number;
 }
 
@@ -68,14 +61,15 @@ router.use((_req: Request, res: Response, next: NextFunction) => {
 
 const random = (bytes: number) => randomBytes(bytes).toString('base64url');
 
-function loginError(res: Response, origin: string, error: string, trace?: string) {
-    const url = new URL('/login', origin);
+/** Where a failed sign-in ends: the sign-in page, or account settings for "Connect SHOPRO". */
+function loginError(res: Response, origin: string, error: string, trace?: string, page = '/login') {
+    const url = new URL(page, origin);
     url.searchParams.set('error', error);
     if (trace) url.searchParams.set('ref', trace);
     return res.redirect(url.toString());
 }
 
-function setSession(res: Response, user: { id: string; email: string; role: string }, sso: string, cookie: typeof LAX | typeof STRICT) {
+function setSession(res: Response, user: { id: string; email: string; role: string }, sso: string, cookie: typeof LAX) {
     const { accessToken } = sessionTokens(user, undefined, { sso });
     res.clearCookie('refresh_token', cookie);
     res.cookie(SESSION_COOKIE, accessToken, { ...cookie, maxAge: SESSION_MAX_AGE_MS });
@@ -83,8 +77,12 @@ function setSession(res: Response, user: { id: string; email: string; role: stri
 
 // ── Start ────────────────────────────────────────────────────────────────────
 
-router.get('/start', async (req: Request, res: Response) => {
+router.get('/start', optionalAuth, async (req: Request, res: Response) => {
     const origin = resolveReturnOrigin(originOfRequest(req.headers));
+    // "Connect SHOPRO" is pressed on our own site, so the session cookie arrives here even though
+    // it is strict; the account it names is the one SHOPRO will be attached to.
+    const connect = req.query.connect === '1';
+    if (connect && !req.user) return loginError(res, origin, 'shopro_connect_signed_out');
     try {
         const flow: FlowCookie = {
             state:      random(24),
@@ -92,6 +90,7 @@ router.get('/start', async (req: Request, res: Response) => {
             verifier:   random(48), // 64 characters: inside RFC 7636's 43–128
             origin,
             returnPath: safeReturnPath(typeof req.query.returnTo === 'string' ? req.query.returnTo : null),
+            ...(connect ? { linkTo: req.user!.sub } : {}),
             exp:        Date.now() + FLOW_TTL_MS,
         };
 
@@ -125,7 +124,7 @@ router.get('/callback', async (req: Request, res: Response) => {
     const trace = traceId();
     const refuse = async (category: string, detail: Record<string, unknown> = {}) => {
         await recordOAuthEvent({ event: 'shopro_refuse', ip: req.ip, detail: { step: 'callback', category, trace, ...detail } });
-        return loginError(res, origin, `shopro_${category}`, trace);
+        return loginError(res, origin, `shopro_${category}`, trace, flow?.linkTo ? '/account' : '/login');
     };
 
     const { code, state, error, iss } = req.query as Record<string, string | undefined>;
@@ -148,75 +147,30 @@ router.get('/callback', async (req: Request, res: Response) => {
         const tokens = await exchangeCode(code, flow.verifier);
         const identity = await verifyIdToken(tokens.id_token, flow.nonce);
 
-        const outcome = await completeCallback(identity, tokens, flow.returnPath);
-        if (outcome.kind === 'signed_in') {
-            await recordOAuthEvent({ event: 'shopro_sign_in', userId: outcome.userId, ip: req.ip, detail: { issuer: identity.issuer } });
-            setSession(res, outcome.user, outcome.sso, LAX);
-            return res.redirect(`${origin}${flow.returnPath}`);
+        const done = await completeCallback(identity, tokens, { linkTo: flow.linkTo });
+        if (done.created) {
+            await recordOAuthEvent({ event: 'shopro_linked', userId: done.user.id, ip: req.ip, detail: { issuer: identity.issuer, created_user: true } });
         }
-
-        // First visit: hold the sign-in, and let the person say which account is theirs.
-        res.cookie(PENDING_COOKIE, seal(SEAL_PENDING, outcome.pendingId), { ...LAX, maxAge: PENDING_TTL_SECONDS * 1000 });
-        return res.redirect(`${origin}/auth/shopro`);
+        if (flow.linkTo) {
+            await recordOAuthEvent({ event: 'shopro_linked', userId: done.user.id, ip: req.ip, detail: { issuer: identity.issuer, created_user: false, merged: done.merged } });
+            const back = new URL(`${origin}${flow.returnPath || '/account'}`);
+            back.searchParams.set('shopro', done.merged ? 'merged' : 'connected');
+            return res.redirect(back.toString());
+        }
+        await recordOAuthEvent({ event: 'shopro_sign_in', userId: done.user.id, ip: req.ip, detail: { issuer: identity.issuer, created_user: done.created } });
+        setSession(res, done.user, done.sso!, LAX);
+        return res.redirect(`${origin}${flow.returnPath}`);
     } catch (err) {
         if (err instanceof ShoproAccountError) {
-            return refuse(err.code === 'account_banned' ? 'banned' : err.code === 'staff_account' ? 'staff' : 'failed', { reason: err.code });
+            const category = err.code === 'account_banned' ? 'banned'
+                : err.code === 'staff_account' ? 'staff'
+                : err.code === 'linked_elsewhere' || err.code === 'already_linked' ? err.code
+                : 'failed';
+            return refuse(category, { reason: err.code });
         }
         if (err instanceof ShoproError) return refuse(err.category, { message: err.message, ...err.detail });
         return refuse('failed', { message: (err as Error).message });
     }
-});
-
-// ── First visit ──────────────────────────────────────────────────────────────
-
-const pendingId = (req: Request) => unseal<string>(SEAL_PENDING, req.cookies?.[PENDING_COOKIE]) ?? undefined;
-
-function accountError(res: Response, err: unknown, next: NextFunction) {
-    if (err instanceof ShoproAccountError) {
-        const status = err.code === 'pending_missing' ? 410
-            : err.code === 'mail_failed' ? 503
-            : err.code === 'too_many_attempts' || err.code === 'too_many_codes' ? 429
-            : err.code === 'linked_elsewhere' || err.code === 'already_linked' ? 409
-            : err.code === 'staff_account' || err.code === 'account_banned' ? 403
-            : 400;
-        return res.status(status).json({ error: err.code.toUpperCase(), message: err.message });
-    }
-    return next(err);
-}
-
-function signedIn(res: Response, done: FinishedSignIn) {
-    res.clearCookie(PENDING_COOKIE, LAX);
-    setSession(res, done.user, done.sso, STRICT);
-    return res.json({ success: true, returnTo: done.returnPath || '/', linkedExisting: done.linkedExisting });
-}
-
-router.get('/pending', async (req: Request, res: Response) => {
-    const summary = await pendingSummary(pendingId(req));
-    res.set('Cache-Control', 'no-store');
-    return res.json(summary ? { pending: true, codeSentTo: summary.email } : { pending: false });
-});
-
-router.post('/email', authRateLimit, async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const { email } = await startEmail(pendingId(req), req.body?.email);
-        return res.json({ success: true, codeSentTo: email });
-    } catch (err) { return accountError(res, err, next); }
-});
-
-router.post('/verify', authRateLimit, async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const done = await verifyEmail(pendingId(req), req.body?.code);
-        await recordOAuthEvent({ event: 'shopro_sign_in', userId: done.user.id, ip: req.ip, detail: { via: 'email' } });
-        return signedIn(res, done);
-    } catch (err) { return accountError(res, err, next); }
-});
-
-router.post('/link', authRateLimit, authenticate, async (req: Request, res: Response, next: NextFunction) => {
-    try {
-        const done = await linkSignedIn(pendingId(req), req.user!.sub);
-        await recordOAuthEvent({ event: 'shopro_sign_in', userId: done.user.id, ip: req.ip, detail: { via: 'existing_account' } });
-        return signedIn(res, done);
-    } catch (err) { return accountError(res, err, next); }
 });
 
 // ── Withdrawal ───────────────────────────────────────────────────────────────

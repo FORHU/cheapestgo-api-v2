@@ -7,6 +7,7 @@ import { DEFAULT_PLAYERS, cancellationFor } from '@/lib/golf/rules';
 import { isBookingReference } from '@/lib/payments/bookingReference';
 import { GolfBookingsService } from '@/services/golfBookings.service';
 import type { GolfBooking } from '@/repositories/golfBookings.repository';
+import { isDeliverableEmail } from '@/lib/users/accountEmail';
 
 /** Golf bookings over HTTP (CONTEXT.md, "Golf Booking"). The rules are GolfBookingsService's. */
 
@@ -25,6 +26,8 @@ const startBody = z.object({
     currency:   z.string().trim().max(3).optional(),
     shownTotal: z.number().nonnegative().optional(),
     extras:     extraChoicesSchema,
+    /** Where the confirmation goes when the account has no email (made by SHOPRO sign-in). */
+    contactEmail: z.string().trim().toLowerCase().email('Enter a valid email').max(254).optional(),
 });
 
 const adminQuery = z.object({
@@ -90,8 +93,12 @@ export class GolfBookingsController {
 
     start = async (req: Request, res: Response, next: NextFunction) => {
         try {
-            const body = startBody.parse(req.body);
-            const started = await this.svc.start({ id: req.user!.sub, email: req.user!.email }, body);
+            const { contactEmail, ...body } = startBody.parse(req.body);
+            // The confirmation goes to the account's address. An account made by SHOPRO sign-in has
+            // none, so the checkout asks for one, as hotel and flight checkouts always do.
+            const email = isDeliverableEmail(req.user!.email) ? req.user!.email : contactEmail;
+            if (!email) throw new AppError(400, 'Enter an email for the booking confirmation', 'EMAIL_REQUIRED');
+            const started = await this.svc.start({ id: req.user!.sub, email }, body);
             res.status(201).json({ success: true, data: started });
         } catch (err) { next(err); }
     };

@@ -98,11 +98,12 @@ describe.skipIf(!process.env.STAFF_AUTH_TEST_DATABASE_URL)('deleting an account 
             // The booking stays, still pointing at the account row.
             expect(await tx.flight_bookings.findUnique({ where: { id: sale.id } })).toMatchObject({ user_id: user.id, pnr: 'PNR1' });
 
-            // The same SHOPRO member comes back: no link, so the first-visit email step again.
+            // The same SHOPRO member comes back: no link, so a new account, never the deleted one.
             expect(await shopro.findLinkedUser(identity(tag))).toBeNull();
-            const again = await shopro.completeCallback(identity(tag), { refresh_token: 'r' }, '/');
-            expect(again.kind).toBe('pending');
-            // Proving the old address makes a new account; the deleted one cannot be found by it.
+            const again = await shopro.completeCallback(identity(tag), { refresh_token: 'r' });
+            expect(again.created).toBe(true);
+            expect(again.user.id).not.toBe(user.id);
+            // The old address is free again, and cannot reach the deleted account.
             const proved = await new AuthRepository().findOrCreateByVerifiedEmail(email);
             expect(proved.created).toBe(true);
             expect(proved.user.id).not.toBe(user.id);

@@ -24,6 +24,7 @@ import { attempt } from '@/lib/observability/suppliers';
 import nodemailer, { type Transporter } from 'nodemailer';
 import { config } from '@/config';
 import { fromNoReply } from '@/lib/brand';
+import { isDeliverableEmail } from '@/lib/users/accountEmail';
 
 export type MailTransport = 'smtp' | 'log';
 
@@ -126,6 +127,10 @@ async function sendSmtp(m: MailMessage & { from: string }): Promise<MailResult> 
 
 /** Sends one message. Resolves, never rejects. */
 export async function sendMail(message: MailMessage): Promise<MailResult> {
+    // An account with no email holds a reserved `.invalid` placeholder (lib/users/accountEmail):
+    // refused here, once, so no caller can mail one by mistake.
+    if (!isDeliverableEmail(message.to)) return { ok: false, error: 'no deliverable address' };
+
     const transport = mailTransport();
     const m = { ...message, from: message.from ?? fromNoReply() };
 
@@ -157,6 +162,8 @@ export async function sendBulk(
     { concurrency = config.SMTP_MAX_CONNECTIONS ?? 5 }: { concurrency?: number } = {},
 ): Promise<BulkResult> {
     const result: BulkResult = { sent: 0, failed: [] };
+    // Accounts with no email are not failures of a blast; they are not in it.
+    recipients = recipients.filter(isDeliverableEmail);
 
     let next = 0;
     const worker = async () => {

@@ -8,6 +8,7 @@ import { STAYS_MAINTENANCE_KEY } from '@/lib/maintenance';
 import {
     tgxGraphQL, getTgxConfig, getTgxSettings, resolveTgxDestinationCode,
 } from '@/lib/hotels/travelgatex';
+import { publicEmail } from '@/lib/users/accountEmail';
 
 /**
  * Settings, the audit trail, back-office search and the supplier health check (C5, ported from
@@ -131,14 +132,14 @@ export class AdminSettingsService {
                 .map(u => ({
                     id:       u.id,
                     type:     'customer' as const,
-                    title:    `${u.first_name ?? ''} ${u.last_name ?? ''}`.trim() || u.email,
-                    subtitle: u.email,
+                    title:    `${u.first_name ?? ''} ${u.last_name ?? ''}`.trim() || publicEmail(u.email) || 'No email on file',
+                    subtitle: publicEmail(u.email) ?? 'No email on file',
                     href:     `/admin/customers/${u.id}`,
                 })),
             users: users.map(u => ({
                 id:       u.id,
                 type:     'user' as const,
-                title:    u.email,
+                title:    publicEmail(u.email) ?? 'No email on file',
                 subtitle: u.role,
                 href:     `/admin/users/${u.id}`,
             })),
