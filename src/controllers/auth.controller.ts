@@ -12,6 +12,11 @@ import type { JwtPayload } from '@/types';
 import { isStaffRole } from '@/lib/auth/roles';
 import { prisma } from '@/lib/prisma';
 import { completeStaffMfa, MFA_WINDOW_MS, prepareAuthenticator } from '@/services/staffMfa.service';
+import {
+    confirmAddress, confirmSignup, resendSignup, startConfirmation, startSignup,
+} from '@/services/emailConfirmation.service';
+import { sessionTokens } from '@/lib/auth/staffSessions';
+import { publicEmail } from '@/lib/users/accountEmail';
 
 // Normalised here, at the boundary, and again where it is stored and looked up
 // (`normaliseEmail`): the address is the account's identity, and `Ana@Example.com` and
@@ -26,6 +31,10 @@ const registerSchema = z.object({
     first_name: z.string().optional(),
     last_name:  z.string().optional(),
 });
+
+const startSignupSchema = registerSchema.extend({ locale: z.string().max(10).optional() });
+const pendingSchema = z.object({ pendingToken: z.string().min(1).max(128) });
+const codeSchema = z.string().trim().regex(/^\d{6}$/);
 
 const loginSchema = z.object({
     email,
@@ -68,6 +77,50 @@ export class AuthController {
             res.cookie(SESSION_COOKIE, result.accessToken, { ...COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE_MS });
             res.cookie('refresh_token', result.refreshToken, { ...COOKIE_OPTIONS, maxAge: 604800_000 });
             res.status(201).json({ user: result.user });
+        } catch (err) { next(err); }
+    };
+
+    /** Sign-up, step one: a code is emailed, and the browser gets the token that finishes it. */
+    startSignup = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const data = startSignupSchema.parse(req.body);
+            const started = await startSignup(data);
+            res.set('Cache-Control', 'no-store').status(202).json(started);
+        } catch (err) { next(err); }
+    };
+
+    resendSignup = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { pendingToken } = pendingSchema.parse(req.body);
+            res.set('Cache-Control', 'no-store').json(await resendSignup(pendingToken));
+        } catch (err) { next(err); }
+    };
+
+    /** Sign-up, step two: the code. The account is made and signed in, answered as `register` was. */
+    confirmSignup = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { pendingToken, code } = pendingSchema.extend({ code: codeSchema }).parse(req.body);
+            const user = await confirmSignup(pendingToken, code);
+            const { accessToken, refreshToken } = sessionTokens(user);
+            const { password_hash: _hash, ...safe } = user;
+            res.cookie(SESSION_COOKIE, accessToken, { ...COOKIE_OPTIONS, maxAge: SESSION_MAX_AGE_MS });
+            res.cookie('refresh_token', refreshToken, { ...COOKIE_OPTIONS, maxAge: 604800_000 });
+            res.status(201).json({ user: { ...safe, email: publicEmail(safe.email) } });
+        } catch (err) { next(err); }
+    };
+
+    startEmailConfirmation = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { locale } = z.object({ locale: z.string().max(10).optional() }).parse(req.body ?? {});
+            res.set('Cache-Control', 'no-store').json(await startConfirmation(req.user!.sub, locale));
+        } catch (err) { next(err); }
+    };
+
+    confirmEmail = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { code } = z.object({ code: codeSchema }).parse(req.body);
+            await confirmAddress(req.user!.sub, code);
+            res.json({ emailVerified: true });
         } catch (err) { next(err); }
     };
 

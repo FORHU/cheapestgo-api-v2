@@ -124,12 +124,15 @@ export interface SubjectProfile {
     first_name: string | null;
     last_name:  string | null;
     avatar_url: string | null;
+    /** Whether the address has been proved (`users.email_verified_at`). */
+    email_verified?: boolean;
 }
 
 /** The account a token will describe. */
 export async function loadSubject(userId: string): Promise<SubjectProfile | null> {
     const [row] = await prisma.$queryRaw<SubjectProfile[]>`
-        SELECT id, email, role, banned_at, first_name, last_name, avatar_url
+        SELECT id, email, role, banned_at, first_name, last_name, avatar_url,
+               email_verified_at IS NOT NULL AS email_verified
         FROM users WHERE id = ${userId}::uuid LIMIT 1
     `;
     return row ?? null;
@@ -138,16 +141,18 @@ export async function loadSubject(userId: string): Promise<SubjectProfile | null
 /**
  * The claims a partner receives, filtered to the scopes actually granted.
  *
- * `email_verified` is hardcoded true because every route to an account with a real address
- * proves that address. An account with no email (made by SHOPRO sign-in) gets no `email` claim
- * at all: its placeholder is bookkeeping, and a partner must never receive it as an address.
+ * `email_verified` says whether the address has been proved: by a code from a confirmation
+ * email, a password reset, a Google sign-in or a staff invitation. An address that was only typed
+ * at sign-up is sent with `email_verified: false`, so a partner does not treat it as the person's.
+ * An account with no email (made by SHOPRO sign-in) gets no `email` claim at all: its placeholder
+ * is bookkeeping, and a partner must never receive it as an address.
  */
 export function claimsFor(user: SubjectProfile, scopes: string[]): Record<string, unknown> {
     const claims: Record<string, unknown> = { sub: user.id };
 
     if (scopes.includes('email') && isDeliverableEmail(user.email)) {
         claims.email = user.email;
-        claims.email_verified = true;
+        claims.email_verified = user.email_verified === true;
     }
 
     if (scopes.includes('profile')) {

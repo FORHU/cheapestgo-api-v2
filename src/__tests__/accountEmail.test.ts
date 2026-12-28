@@ -36,6 +36,8 @@ describe('accounts with no email', () => {
         const { claimsFor } = await import('@/services/oauth.service');
         const base = { id: 'u1', role: 'user', banned_at: null, first_name: null, last_name: null, avatar_url: null };
         expect(claimsFor({ ...base, email: 'partner+u1@no-email.invalid' }, ['openid', 'email'])).toEqual({ sub: 'u1' });
-        expect(claimsFor({ ...base, email: 'ji@example.com' }, ['openid', 'email'])).toEqual({ sub: 'u1', email: 'ji@example.com', email_verified: true });
+        expect(claimsFor({ ...base, email: 'ji@example.com', email_verified: true }, ['openid', 'email'])).toEqual({ sub: 'u1', email: 'ji@example.com', email_verified: true });
+        // Typed at sign-up and never proved: sent, but not as verified.
+        expect(claimsFor({ ...base, email: 'ji@example.com', email_verified: false }, ['openid', 'email'])).toEqual({ sub: 'u1', email: 'ji@example.com', email_verified: false });
     });
 });

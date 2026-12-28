@@ -20,6 +20,7 @@ import { AuthRepository } from '@/repositories/auth.repository';
 import { clearSessionCookies } from '@/lib/auth/cookie';
 import { revokeSessions } from '@/lib/auth/sessionRevocation';
 import { assertPasswordAcceptable } from '@/lib/auth/password';
+import { markEmailVerified, secureGoogleSignIn } from '@/services/emailConfirmation.service';
 import { originOfRequest, resolveCallbackOrigin, resolveReturnOrigin, safeReturnPath } from '@/lib/auth/returnOrigin';
 
 const router: Router = Router();
@@ -45,7 +46,17 @@ function googleRedirectUri(req: Request): string {
 const controller = new AuthController();
 const authRepository = new AuthRepository();
 
+// The phone app's sign-up, which makes the account at once with its address unconfirmed. Kept
+// until the app moves to the three steps below; an account made here is confirmed later, and a
+// Google sign-in to its address ends its password (emailConfirmation.service).
 router.post('/register', authRateLimit, controller.register);
+// Sign-up with an emailed code: start (code sent, no account yet), resend, confirm (account made).
+router.post('/register/start',   authRateLimit, controller.startSignup);
+router.post('/register/resend',  authRateLimit, controller.resendSignup);
+router.post('/register/confirm', authRateLimit, controller.confirmSignup);
+// A signed-in account confirming the address it already has.
+router.post('/email/confirm/start', authenticate, authRateLimit, controller.startEmailConfirmation);
+router.post('/email/confirm',       authenticate, authRateLimit, controller.confirmEmail);
 router.post('/login',    authRateLimit, controller.login);
 router.post('/mfa/enroll', authRateLimit, controller.enroll);
 router.post('/mfa/verify', authRateLimit, controller.verify);
@@ -164,6 +175,8 @@ router.put('/reset-password', authRateLimit, async (req: Request, res: Response,
         // browser's cookies go with them. The next sign-in needs the new password.
         await revokeSessions(resetToken.user_id);
         clearSessionCookies(res);
+        // The reset link went to the account's address, so following it proves that address.
+        await markEmailVerified(resetToken.user_id);
 
         return res.json({ success: true });
     } catch (err) {
@@ -392,6 +405,17 @@ router.get('/google/callback', async (req: Request, res: Response) => {
         // Password sign-in refuses a suspended account; this door must too, or "Sign in with
         // Google" is a way back in for anyone who has been suspended.
         if (user.banned_at) return failRedirect('account_banned');
+
+        // An address nobody had proved: Google has just proved it, so whatever was set on the
+        // account without proof — a password, its sessions — ends here (emailConfirmation.service).
+        try {
+            const secured = await secureGoogleSignIn(user, googleUser.verified_email === true);
+            // What the account now holds, for the staff challenge that compares it.
+            if (secured.passwordCleared) user.password_hash = null;
+        } catch (err) {
+            if (err instanceof AppError && err.code === 'EMAIL_UNVERIFIED') return failRedirect('oauth_unverified_email');
+            throw err;
+        }
 
         if (isStaffRole(user.role)) {
             if (googleUser.verified_email !== true) return failRedirect('oauth_unverified_email');

@@ -14,6 +14,12 @@ import type { AddressInfo } from 'net';
 
 const store = vi.hoisted(() => new Map<string, string>());
 const redisState = vi.hoisted(() => ({ down: false }));
+vi.mock('@/services/emailConfirmation.service', () => ({
+    // Address confirmation has its own PostgreSQL test (emailConfirmation.postgres.test.ts).
+    isEmailVerified:    async () => true,
+    markEmailVerified:  async () => undefined,
+    secureGoogleSignIn: async () => ({ passwordCleared: false }),
+}));
 vi.mock('@/lib/redis', () => ({
     redis: {
         set: vi.fn(async (k: string, v: string) => {

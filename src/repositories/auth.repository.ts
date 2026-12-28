@@ -80,9 +80,15 @@ export class AuthRepository {
         last_name?: string;
         /** Defaults to the column's own default, `'user'` — a staff invitation is the one caller that passes this. */
         role?: string;
+        /** The address was proved on the way in (a staff invitation's emailed link). */
+        email_verified?: boolean;
     }) {
+        const { email_verified, ...fields } = data;
         return prisma.$transaction(async tx => {
-            const user = await tx.users.create({ data: { ...data, email: normaliseEmail(data.email) } });
+            const user = await tx.users.create({ data: { ...fields, email: normaliseEmail(fields.email) } });
+            if (email_verified) {
+                await tx.$executeRaw`UPDATE users SET email_verified_at = now() WHERE id = ${user.id}::uuid`;
+            }
             await tx.profiles.upsert({
                 where:  { id: user.id },
                 update: { preferences: initialPreferences() },

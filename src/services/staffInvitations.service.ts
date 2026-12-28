@@ -154,6 +154,8 @@ export class StaffInvitationsService {
             password_hash,
             role:  found.role,
             ...names,
+            // The invitation reached this address, and accepting it followed that email's link.
+            email_verified: true,
         });
 
         await this.repo.markAccepted(found.id);

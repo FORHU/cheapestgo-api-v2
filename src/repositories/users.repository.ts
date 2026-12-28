@@ -66,7 +66,9 @@ export class UsersRepository {
                 select: { phone: true, nationality: true },
             }),
             // SHOPRO is the only partner that signs people in to AirangGo (`identity_links`).
-            prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM identity_links WHERE user_id = ${userId}::uuid`,
+            prisma.$queryRaw<{ n: number; verified: boolean }[]>`
+                SELECT (SELECT count(*)::int FROM identity_links WHERE user_id = ${userId}::uuid) AS n,
+                       (SELECT email_verified_at IS NOT NULL FROM users WHERE id = ${userId}::uuid) AS verified`,
         ]);
 
         if (!user) return null;
@@ -83,6 +85,8 @@ export class UsersRepository {
             hasPassword: user.password_hash !== null,
             // Whether account settings offers "Connect SHOPRO" or says it is connected.
             shoproLinked: (links[0]?.n ?? 0) > 0,
+            // Whether the address has been proved; the account page offers a code when it has not.
+            emailVerified: links[0]?.verified === true,
         };
     }
 

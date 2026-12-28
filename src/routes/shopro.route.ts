@@ -15,6 +15,7 @@
  * also being in the `oauth_events` row, so a customer reading out the ref finds the record.
  */
 
+import { isEmailVerified } from '@/services/emailConfirmation.service';
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { randomBytes } from 'crypto';
 import { config } from '@/config';
@@ -83,6 +84,12 @@ router.get('/start', optionalAuth, async (req: Request, res: Response) => {
     // it is strict; the account it names is the one SHOPRO will be attached to.
     const connect = req.query.connect === '1';
     if (connect && !req.user) return loginError(res, origin, 'shopro_connect_signed_out');
+    // Connecting lets SHOPRO open this account from then on, so only an account whose address
+    // has been proved may be connected: an unconfirmed one may have been made by somebody who
+    // typed another person's address (emailConfirmation.service).
+    if (connect && !await isEmailVerified(req.user!.sub)) {
+        return loginError(res, origin, 'shopro_unconfirmed', undefined, '/account');
+    }
     try {
         const flow: FlowCookie = {
             state:      random(24),
