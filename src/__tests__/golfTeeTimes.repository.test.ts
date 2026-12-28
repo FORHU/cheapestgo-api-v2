@@ -113,15 +113,17 @@ describe('listDayTeeTimes', () => {
     });
 });
 
-describe('firstOpenTeeTime', () => {
-    it('finds the earliest open tee time with a spot left, or nothing', async () => {
+describe('openTeeTimeDates', () => {
+    it('lists the days, on the course\'s clock, with an open tee time that has a spot left', async () => {
         const from = new Date('2026-11-05T03:00:00Z');
         const to = new Date('2027-01-04T03:00:00Z');
-        db.$queryRaw.mockResolvedValueOnce([{ starts_at: new Date('2026-11-05T22:00:00Z') }]).mockResolvedValueOnce([]);
-        expect(await repo.firstOpenTeeTime(COURSE, from, to)).toEqual(new Date('2026-11-05T22:00:00Z'));
-        expect(await repo.firstOpenTeeTime(COURSE, from, to)).toBeNull();
-        const text = sql(db.$queryRaw.mock.calls[0]);
+        db.$queryRaw.mockResolvedValueOnce([{ day: '2026-11-06' }, { day: '2026-11-08' }]);
+        expect(await repo.openTeeTimeDates(COURSE, from, to, 'Asia/Manila')).toEqual(['2026-11-06', '2026-11-08']);
+        const call = db.$queryRaw.mock.calls[0];
+        const text = sql(call);
         expect(text).toContain("status = 'open'");
-        expect(text).toContain('LIMIT 1');
+        expect(text).toContain('spots_left > 0');
+        expect(text).toContain('AT TIME ZONE');
+        expect(values(call)).toEqual(['Asia/Manila', COURSE, from, to]);
     });
 });

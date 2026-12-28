@@ -33,7 +33,7 @@ import {
 
 type TeeTimeStore = Pick<GolfTeeTimesRepository,
     'listSchedules' | 'createSchedule' | 'deleteSchedule' | 'generationSources' | 'insertTeeTimes'
-    | 'listDayTeeTimes' | 'firstOpenTeeTime'>;
+    | 'listDayTeeTimes' | 'openTeeTimeDates'>;
 type CourseLookup = Pick<GolfRepository, 'findById' | 'findBySlug'>;
 
 const UUID     = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -77,7 +77,10 @@ export interface Availability {
     firstDate: string;
     lastDate:  string;
     players:   number;
-    /** A partner course's days with tee times, when the partner said which; null for ours. */
+    /**
+     * The days with tee times: ours, the days with an open tee time with a spot left; a partner's,
+     * as it said. Null when a partner could not say, and then every day of the range can be picked.
+     */
     openDates: string[] | null;
     teeTimes:  TeeTimeOffer[];
 }
@@ -194,11 +197,21 @@ export class GolfTeeTimesService {
         const earliest = now.getTime() + MIN_LEAD_HOURS * HOUR;
         const latest   = now.getTime() + (course.bookingWindowDays + 1) * 24 * HOUR;
 
-        let wanted = date;
-        if (!wanted) {
-            const first = await this.repo.firstOpenTeeTime(course.id, new Date(earliest), new Date(latest));
-            wanted = first ? localDate(first, tz) : firstDate;
+        // The days with a tee time to offer. None at all, from a course that has schedules, means its tee
+        // times ran out: they are topped up by a daily job (cron golf-generate-tee-times), and an
+        // environment that does not run it — staging, until its scheduler is on — would otherwise show a
+        // bookable course with nothing to book. Generating adds only what is missing, so this is safe to
+        // repeat, and it runs only when the whole window is empty.
+        const range = [new Date(earliest), new Date(latest)] as const;
+        let openDates = await this.repo.openTeeTimeDates(course.id, ...range, tz);
+        if (openDates.length === 0 && course.scheduleCount > 0) {
+            const created = await this.generate({ courseId: course.id, now }).catch(() => 0);
+            if (created > 0) openDates = await this.repo.openTeeTimeDates(course.id, ...range, tz);
         }
+
+        // With no date asked, the first day with an open tee time (tomorrow's morning tee times are often
+        // inside the lead time, so the first date in range can be empty), or the first date in range.
+        const wanted = date ?? openDates[0] ?? firstDate;
         const day = wanted < firstDate ? firstDate : wanted > lastDate ? lastDate : wanted;
 
         const whole = await this.repo.listDayTeeTimes(course.id, zonedTimeToUtc(day, '00:00', tz), zonedTimeToUtc(addDays(day, 1), '00:00', tz));
@@ -245,7 +258,7 @@ export class GolfTeeTimesService {
             };
         });
 
-        return { timezone: tz, date: day, firstDate, lastDate, players, openDates: null, teeTimes };
+        return { timezone: tz, date: day, firstDate, lastDate, players, openDates, teeTimes };
     }
 
     /**
