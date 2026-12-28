@@ -7,14 +7,20 @@
  * a course is published only with a time zone and a schedule, and while it has schedules its clock
  * and its currency stay put, because its tee times were generated on that clock and its schedule
  * prices are in that currency.
+ *
+ * A partner's courses (CONTEXT.md, "Partner Course") are listed beside ours, unless one of ours is the
+ * same course (lib/golf/partner/merge.ts); a partner that fails never takes ours down with it.
  */
 
 import { AppError } from '@/middleware/error.middleware';
 import { makeStrictConverter } from '@/lib/payments/convertStrict';
 import { slugify, type GolfCourseInput, type GolfCourseStatus } from '@/lib/golf/courseInput';
 import type { ExtraOffer } from '@/lib/golf/extras';
+import { visiblePartnerCourses } from '@/lib/golf/partner/merge';
+import type { PartnerCourse, StorefrontCourse } from '@/lib/golf/partner/types';
 import { ExchangeRatesService, type RatesResult } from '@/services/exchange-rates.service';
 import { readPage, type AdminListQuery } from '@/services/adminContent.service';
+import { logClashes, partnerCourses } from '@/services/golfPartner.service';
 import { GolfRepository, type GolfCourse, type GolfCourseRecord } from '@/repositories/golf.repository';
 
 export type GolfStore = Pick<GolfRepository,
@@ -39,23 +45,48 @@ export class GolfService {
         private readonly repo: GolfStore = new GolfRepository(),
         private readonly rates: () => Promise<RatesResult | null> = () => new ExchangeRatesService().getLiveRates(),
         private readonly generate: (courseId: string) => Promise<number> = generateTeeTimes,
+        private readonly partner: () => Promise<PartnerCourse[]> = partnerCourses,
     ) {}
 
-    /** The storefront's list, and every country it can be narrowed to. */
-    async listPublished(opts: { country?: string; currency?: string } = {}) {
-        const [courses, countries] = await Promise.all([
+    /** The storefront's list, ours and a partner's by name, and every country it can be narrowed to. */
+    async listPublished(opts: { country?: string; currency?: string } = {}): Promise<{ courses: StorefrontCourse[]; countries: string[] }> {
+        const [ours, ourCountries, partner] = await Promise.all([
             this.repo.listPublished(opts.country),
             this.repo.listPublishedCountries(),
+            this.partnerList(),
         ]);
+        // Whether a partner course is one of ours is asked of all of ours, whatever the country asked for.
+        const everyOurs = partner.length > 0 && opts.country ? await this.repo.listPublished() : ours;
+        const { visible, hidden } = visiblePartnerCourses(partner, everyOurs);
+        logClashes(hidden);
+        const theirs = visible.filter((c) => !opts.country || c.country === opts.country).map(coverOnly);
+        const courses = [...ours.map(asStorefront), ...theirs].sort((a, b) => a.name.localeCompare(b.name, 'en'));
+        const countries = [...new Set([...ourCountries, ...visible.map((c) => c.country)])].sort((a, b) => a.localeCompare(b, 'en'));
         return { courses: await this.inCurrency(courses, opts.currency), countries };
     }
 
-    /** A course page, or null: a draft is as absent to a customer as a slug that never existed. */
-    async getPublished(slug: string, currency?: string): Promise<GolfCourse | null> {
+    /**
+     * A course page, or null: a draft is as absent to a customer as a slug that never existed. Ours
+     * first; then a partner's at that slug, unless one of ours is that course.
+     */
+    async getPublished(slug: string, currency?: string): Promise<StorefrontCourse | null> {
         const course = await this.repo.findBySlug(slug);
-        if (!course || course.status !== 'published') return null;
-        const [shown] = await this.inCurrency([course], currency);
+        if (course?.status === 'published') {
+            const [shown] = await this.inCurrency([asStorefront(course)], currency);
+            return shown;
+        }
+        const theirs = (await this.partnerList()).find((c) => c.slug === slug);
+        if (!theirs) return null;
+        const { visible, hidden } = visiblePartnerCourses([theirs], await this.repo.listPublished());
+        logClashes(hidden);
+        if (visible.length === 0) return null;
+        const [shown] = await this.inCurrency(visible, currency);
         return shown;
+    }
+
+    /** A partner that fails never takes our own courses down with it. */
+    private partnerList(): Promise<PartnerCourse[]> {
+        return this.partner().catch(() => []);
     }
 
     async listForAdmin(query: AdminListQuery) {
@@ -118,7 +149,7 @@ export class GolfService {
         return this.repo.setExtras(id, offers);
     }
 
-    private async inCurrency(courses: GolfCourse[], currency?: string): Promise<GolfCourse[]> {
+    private async inCurrency<T extends Pick<GolfCourse, 'greenFeeFrom' | 'currency'>>(courses: T[], currency?: string): Promise<T[]> {
         const to = currency?.trim().toUpperCase();
         if (!to || !CURRENCY.test(to)) return courses;
         if (!courses.some((c) => c.greenFeeFrom != null && c.currency !== to)) return courses;
@@ -134,6 +165,12 @@ export class GolfService {
         });
     }
 }
+
+/** One of ours as the storefront answers it. */
+const asStorefront = (c: GolfCourse): StorefrontCourse => ({ ...c, venue: 'course', partner: null });
+
+/** A partner course in a list: its cover photo only, to keep the list small. */
+const coverOnly = (c: PartnerCourse): PartnerCourse => ({ ...c, imageUrls: c.imageUrls.slice(0, 1) });
 
 /** The slug as given, or one made from the name and city. */
 function withSlug(input: GolfCourseInput): GolfCourseRecord {

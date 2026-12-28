@@ -50,6 +50,7 @@ import adminGolfRoutes from '@/routes/admin-golf.route';
 import { errorMiddleware } from '@/middleware/error.middleware';
 import { AppError } from '@/middleware/error.middleware';
 import { CourseHasBookingsError, SlugTakenError } from '@/repositories/golf.repository';
+import { PartnerUnavailableError } from '@/lib/golf/partner/types';
 
 let server: Server;
 let base = '';
@@ -192,6 +193,14 @@ describe('tee times', () => {
         expect((await call('GET', '/golf/courses/draft/tee-times')).status).toBe(404);
     });
 
+    it("answers 503 when a partner's tee times cannot be had, so the page offers Retry and Book", async () => {
+        teeTimes.availability.mockRejectedValue(new PartnerUnavailableError('Deemples answered 502'));
+        const res = await call('GET', '/golf/courses/palm-ridge-golf-club/tee-times?date=2026-12-24');
+        expect(res.status).toBe(503);
+        expect(res.body).toMatchObject({ error: 'PARTNER_UNAVAILABLE' });
+        expect(JSON.stringify(res.body)).not.toContain('502');
+    });
+
     it("lists, adds and deletes a course's schedules for an admin only", async () => {
         expect((await call('GET', `/admin/golf/courses/${ID}/schedules`, { role: 'user' })).status).toBe(403);
 
@@ -288,6 +297,15 @@ describe('golf bookings', () => {
         bookings.quote.mockClear();
         expect((await call('GET', '/golf/tee-times/not-an-id/quote')).status).toBe(404);
         expect(bookings.quote).not.toHaveBeenCalled();
+    });
+
+    it("refuses a partner's tee time: those are booked on the partner's site, never here", async () => {
+        expect((await call('GET', '/golf/tee-times/dm-205537/quote')).status).toBe(404);
+        expect(bookings.quote).not.toHaveBeenCalled();
+        const res = await call('POST', '/golf/bookings', { role: 'customer', body: { ...START, teeTimeId: 'dm-205537' } });
+        expect(res.status).toBe(422);
+        expect(res.body.details).toHaveProperty('teeTimeId');
+        expect(bookings.start).not.toHaveBeenCalled();
     });
 
     it('needs a session to start a booking', async () => {
