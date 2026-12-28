@@ -104,6 +104,29 @@ export function signIdToken(claims: IdTokenClaims, expiresInSeconds = 3600): str
 }
 
 /**
+ * Mint a Security Event Token (RFC 8417) for a partner, signed with the same key as our ID
+ * tokens, so a partner verifies it with the JWKS it already uses for sign-in.
+ *
+ * `typ` is `secevent+jwt` (RFC 8417 §2.3) so it can never be mistaken for an ID token, and it
+ * has no `exp`: an event states that something happened, and a late delivery is still true.
+ * The partner de-duplicates by `jti`.
+ */
+export function signSecurityEvent(input: {
+    audience: string;
+    jti:      string;
+    events:   Record<string, unknown>;
+}): string {
+    const { privatePem, kid } = keys();
+    return jwt.sign({ jti: input.jti, events: input.events }, privatePem, {
+        algorithm: 'RS256',
+        keyid:     kid,
+        issuer:    config.OIDC_ISSUER,
+        audience:  input.audience,
+        header:    { alg: 'RS256', kid, typ: 'secevent+jwt' },
+    });
+}
+
+/**
  * Verify one of our own ID tokens. Used by the tests and the bundled test client, not by the
  * request path — we never consume what we issue.
  */

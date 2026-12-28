@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import { queueEvents, type QueuedEvent } from '@/services/partnerEvents.service';
 
 /**
  * The account rows: the user's own name, password and preferences.
@@ -149,9 +150,12 @@ export class UsersRepository {
      * person, and not a booking, is deleted outright. One transaction: half-deleted would leave
      * an account that is neither usable nor gone.
      */
-    async deleteAccountData(userId: string): Promise<void> {
+    async deleteAccountData(userId: string, partnerEvents: QueuedEvent[] = []): Promise<void> {
         const now = new Date();
         await prisma.$transaction(async tx => {
+            // The notices to partners go with the deletion or not at all (partnerEvents.service).
+            await queueEvents(tx, partnerEvents);
+
             // Raw SQL for the two tables the OIDC migrations own outside the Prisma schema.
             await tx.$executeRaw`DELETE FROM identity_links WHERE user_id = ${userId}::uuid`;
             await tx.$executeRaw`DELETE FROM oauth_consents WHERE user_id = ${userId}::uuid`;

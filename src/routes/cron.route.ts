@@ -1751,6 +1751,18 @@ router.get('/golf-generate-tee-times', async (_req: Request, res: Response, next
 });
 
 /**
+ * Account-deletion notices to partners (every 5 minutes): signed events queued when a person
+ * deleted their account, sent to each partner's events address until it acknowledges. See
+ * src/services/partnerEvents.service.ts. Safe to run by hand: a partner ignores a repeat by `jti`.
+ */
+router.get('/partner-events', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+        const { deliverDue } = await import('@/services/partnerEvents.service');
+        res.json({ success: true, ...(await deliverDue()) });
+    } catch (err) { next(err); }
+});
+
+/**
  * Golf bookings nobody finished (every 5 minutes): holds whose 15 minutes ran out and requests the team
  * did not answer in time. Their cards are released, never charged, and their spots go back on sale.
  * Moves only bookings already past their deadline, so running it by hand is harmless.

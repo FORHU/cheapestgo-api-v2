@@ -4,6 +4,7 @@ import { clearSessionCookies } from '@/lib/auth/cookie';
 import { revokeSessions } from '@/lib/auth/sessionRevocation';
 import { recordOAuthEvent } from '@/lib/auth/oauthClients';
 import { closeSession, closeUserSessions } from '@/services/shopro.service';
+import { deliverDue } from '@/services/partnerEvents.service';
 
 /**
  * The account holder acting on their own account. Every handler here reads the caller from the
@@ -93,6 +94,8 @@ export class UsersController {
             clearSessionCookies(res);
             await recordOAuthEvent({ event: 'account_deleted', userId, ip: req.ip ?? null });
             res.json({ success: true, deleted: true });
+            // Partners hear straight away where they can; the cron retries the rest.
+            void deliverDue(10).catch(err => console.error('[partner-events] immediate delivery failed:', err));
         } catch (err) { next(err); }
     };
 }
