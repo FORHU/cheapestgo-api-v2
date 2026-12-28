@@ -14,6 +14,7 @@ import { logAdminAction } from '@/lib/admin/audit';
 import { isStaffRole } from '@/lib/auth/roles';
 import { sessionIsActive, sessionTokens } from '@/lib/auth/staffSessions';
 import { beginStaffMfa, countStaffAttempt } from './staffMfa.service';
+import { publicEmail } from '@/lib/users/accountEmail';
 
 export class AuthService {
     private repo = new AuthRepository();
@@ -178,6 +179,7 @@ export class AuthService {
 
     private sanitize(user: any) {
         const { password_hash: _passwordHash, ...safe } = user;
-        return safe;
+        // An account with no email holds a reserved placeholder; its owner sees no address.
+        return { ...safe, email: publicEmail(safe.email) };
     }
 }

@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { AppError } from '@/middleware/error.middleware';
 import { listAdminBookings } from '@/repositories/adminBookings.repository';
+import { publicEmail } from '@/lib/users/accountEmail';
 
 /**
  * One customer in one place: who they are, what they booked, what they asked support, and the
@@ -41,8 +42,8 @@ export async function customerProfile(userId: string) {
     const num = (d: { toString(): string } | null) => (d == null ? null : Number(d.toString()));
     return {
         customer: {
-            id: user.id, email: user.email,
-            name: [user.first_name, user.last_name].filter(Boolean).join(' ') || user.email.split('@')[0],
+            id: user.id, email: publicEmail(user.email),
+            name: [user.first_name, user.last_name].filter(Boolean).join(' ') || publicEmail(user.email)?.split('@')[0] || 'No email on file',
             role: user.role, joined: user.created_at, status: user.banned_at ? 'banned' : 'active', bannedAt: user.banned_at,
         },
         bookings: { total: bookings.total, recent: bookings.bookings },

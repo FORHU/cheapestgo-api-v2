@@ -5,6 +5,7 @@ import { logAdminAction, type AuditEvent } from '@/lib/admin/audit';
 import { AppError } from '@/middleware/error.middleware';
 import { canWriteIn, type SupportActor } from '@/services/support.service';
 import type { Department } from '@/lib/support/departments';
+import { publicEmail } from '@/lib/users/accountEmail';
 
 const person = { select: { first_name: true, last_name: true, email: true } } as const;
 const include = { requester: person, handler: person, conversation: { select: { reference: true } } } as const;
@@ -14,7 +15,7 @@ const newest = [{ created_at: 'desc' }, { id: 'desc' }] satisfies Prisma.support
 const pageSize = 25;
 
 function name(user: Escalation['requester']) {
-    return user && ([user.first_name, user.last_name].filter(Boolean).join(' ') || user.email);
+    return user && ([user.first_name, user.last_name].filter(Boolean).join(' ') || publicEmail(user.email) || 'No email on file');
 }
 function view(row: Escalation) {
     return { id: row.id, conversationId: row.conversation_id, reference: row.conversation.reference,

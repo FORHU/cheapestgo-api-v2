@@ -7,17 +7,16 @@
  * ## Who the person is
  *
  * SHOPRO tells us one thing: a subject, under its issuer. That pair is the key into
- * `identity_links`. Found, it names the account. Not found, the person is new to us, or an
- * AirangGo customer who has not linked yet, and SHOPRO sends no email to tell which. So a first
- * visit is held as a *pending* sign-in and the person chooses:
+ * `identity_links`. Found, it names the account. Not found, an account is made for the member
+ * and they are signed in at once: SHOPRO's Travel button opens AirangGo already signed in, with
+ * no email or form on the way (decided with the business on 2026-12-28, replacing the first-visit
+ * email step of 2026-12-21). SHOPRO shares no email, so that account holds none
+ * (`lib/users/accountEmail`); each booking asks for the address its confirmation goes to.
  *
- * - **Sign in to the AirangGo account they already have.** Proving they own it is proving they
- *   may attach SHOPRO to it (`linkSignedIn`).
- * - **Give an email and prove they receive mail there** (`startEmail`, `verifyEmail`). If an
- *   account already has that address it is theirs by the same proof a password reset accepts,
- *   and it is linked; otherwise an account is made.
- *
- * Never by a matching address alone: nothing SHOPRO sends proves anyone owns an address.
+ * A member who already had an AirangGo account keeps it by connecting SHOPRO to it: signed in to
+ * that account, they press "Connect SHOPRO" (`/auth/shopro/start?connect=1`), and an account
+ * SHOPRO sign-in made for them earlier is merged into it with its bookings (`mergeInto`). Owning
+ * both is proved by signing in to both, never by a matching address.
  *
  * ## Keeping in step with SHOPRO
  *
@@ -31,18 +30,21 @@
  * confirm is one SHOPRO may already have ended.
  */
 
-import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { redis } from '@/lib/redis';
 import { logger } from '@/lib/logger';
 import { config } from '@/config';
-import { fromNoReply } from '@/lib/brand';
-import { sendMail } from '@/lib/email/mailer';
 import { isStaffRole } from '@/lib/auth/roles';
 import { revokeSessions } from '@/lib/auth/sessionRevocation';
 import { seal, unseal } from '@/lib/auth/sealed';
 import { recordOAuthEvent } from '@/lib/auth/oauthClients';
-import { AuthRepository, normaliseEmail } from '@/repositories/auth.repository';
+import { AuthRepository } from '@/repositories/auth.repository';
+import { clearAccount } from '@/repositories/users.repository';
+import { accountDeletedEvents, deliverDue } from '@/services/partnerEvents.service';
+import { initialPreferences } from '@/lib/users/onboarding';
+import { isDeliverableEmail, noEmailAddress } from '@/lib/users/accountEmail';
 import {
     refresh, shoproEnabled, shoproSettings, verifyIdToken, ShoproError,
     type ShoproIdentity, type ShoproTokens, type ShoproEvent,
@@ -52,15 +54,9 @@ const authRepository = new AuthRepository();
 
 /** Five minutes after the last check, at the latest, per SHOPRO's guide. */
 export const REVALIDATE_AFTER_SECONDS = 5 * 60;
-/** How long a first-visit choice stays open. */
-export const PENDING_TTL_SECONDS = 15 * 60;
-const CODE_TTL_SECONDS = 10 * 60;
-const MAX_CODE_ATTEMPTS = 5;
-const MAX_CODE_SENDS = 5;
 
 const SEAL_REFRESH = 'shopro-refresh-token';
 
-const pendingKey = (id: string) => `shopro:pending:${id}`;
 const sessionKey = (id: string) => `shopro:session:${id}`;
 const lockKey    = (id: string) => `shopro:session-lock:${id}`;
 // Every open session record of one account, so all of them can be ended at once — by a
@@ -82,9 +78,8 @@ export function traceId(): string {
 /** Why a SHOPRO step was refused, in words the routes turn into an error code. */
 export class ShoproAccountError extends Error {
     constructor(readonly code:
-        | 'pending_missing' | 'email_invalid' | 'code_invalid' | 'code_expired' | 'too_many_attempts'
-        | 'too_many_codes' | 'staff_account' | 'account_banned' | 'already_linked' | 'linked_elsewhere'
-        | 'mail_failed', message: string) {
+        | 'account_missing' | 'staff_account' | 'account_banned' | 'already_linked' | 'linked_elsewhere',
+        message: string) {
         super(message);
         this.name = 'ShoproAccountError';
     }
@@ -284,160 +279,166 @@ export async function shoproSessionActive(payload: { sub: string; sso?: string }
 
 // ── After the callback ───────────────────────────────────────────────────────
 
-export type CallbackOutcome =
-    | { kind: 'signed_in'; userId: string; sso: string; user: { id: string; email: string; role: string } }
-    | { kind: 'pending'; pendingId: string };
+export interface SignedIn {
+    user:    { id: string; email: string; role: string };
+    /** The SHOPRO session record a new session names; null when connecting to a signed-in account. */
+    sso:     string | null;
+    /** An account was made for this person just now. */
+    created: boolean;
+    /** An account SHOPRO sign-in had made was folded into the account signed in to. */
+    merged:  boolean;
+}
 
-interface PendingRecord {
-    identity: ShoproIdentity;
-    /** Sealed: the token response, held only until the person chooses. */
-    tokens: string;
-    returnPath: string;
-    email?: string;
-    codeHash?: string;
-    codeExpires?: number;
-    attempts: number;
-    sends: number;
+/** Tables whose rows belong to the person and move with them when two accounts merge. */
+const MOVED_ON_MERGE = [
+    'bookings', 'flight_bookings', 'hotel_bookings', 'unified_bookings', 'golf_bookings',
+    'booking_sessions', 'refund_logs', 'voucher_usage', 'saved_trips', 'price_alerts',
+    'flight_searches', 'support_conversations', 'notifications',
+] as const;
+
+/**
+ * The callback has a verified SHOPRO identity.
+ *
+ * - Linked already: that account is signed in.
+ * - Not linked: an account is made for it and signed in. SHOPRO shares no email and its members
+ *   go straight in, so the account holds no address (`noEmailAddress`); a booking asks for one.
+ * - `linkTo`: the person started from "Connect SHOPRO" while signed in to an AirangGo account
+ *   they already had. SHOPRO is attached to that account, and an account SHOPRO sign-in made for
+ *   them earlier is merged into it, bookings and all.
+ */
+export async function completeCallback(
+    identity: ShoproIdentity,
+    tokens: ShoproTokens,
+    opts: { linkTo?: string | null } = {},
+): Promise<SignedIn> {
+    if (opts.linkTo) return connectToAccount(opts.linkTo, identity, tokens);
+
+    const linkedId = await findLinkedUser(identity);
+    const existing = linkedId ? await authRepository.findById(linkedId) : null;
+    const user = existing ?? await createForShopro(identity);
+    assertMayUseShopro(user);
+    const sso = await openSession(user.id, identity, tokens);
+    return { user, sso, created: !existing, merged: false };
 }
 
 /**
- * The callback has a verified SHOPRO identity. Sign in the linked account, or hold the sign-in
- * open for the person to say which account is theirs.
+ * A new account for a SHOPRO member, with its link, in one transaction: an account without its
+ * link could never be signed in to again.
+ *
+ * Two callbacks for the same new member can race (a double click on SHOPRO's Travel button). The
+ * link's unique key lets one of them win; the other finds the winner's account and uses it.
  */
-export async function completeCallback(identity: ShoproIdentity, tokens: ShoproTokens, returnPath: string): Promise<CallbackOutcome> {
-    const userId = await findLinkedUser(identity);
-    if (userId) {
-        const user = await authRepository.findById(userId);
-        if (user) {
-            assertMayUseShopro(user);
-            const sso = await openSession(user.id, identity, tokens);
-            return { kind: 'signed_in', userId: user.id, sso, user };
-        }
-    }
-
-    const pendingId = randomBytes(18).toString('base64url');
-    const record: PendingRecord = { identity, tokens: seal('shopro-pending-tokens', tokens), returnPath, attempts: 0, sends: 0 };
-    await redis.set(pendingKey(pendingId), JSON.stringify(record), 'EX', PENDING_TTL_SECONDS);
-    return { kind: 'pending', pendingId };
-}
-
-async function readPending(pendingId: string | undefined): Promise<PendingRecord> {
-    if (!pendingId) throw new ShoproAccountError('pending_missing', 'No SHOPRO sign-in is waiting.');
-    const raw = await redis.get(pendingKey(pendingId));
-    if (!raw) throw new ShoproAccountError('pending_missing', 'The SHOPRO sign-in has expired. Start again from SHOPRO.');
-    return JSON.parse(raw) as PendingRecord;
-}
-
-async function writePending(pendingId: string, record: PendingRecord) {
-    // KEEPTTL: the first-visit window is fifteen minutes from the callback, not from the last click.
-    await redis.set(pendingKey(pendingId), JSON.stringify(record), 'KEEPTTL');
-}
-
-/** What the first-visit page needs to show: whether anything is waiting, and where a code went. */
-export async function pendingSummary(pendingId: string | undefined): Promise<{ email: string | null } | null> {
+async function createForShopro(identity: Pick<ShoproIdentity, 'issuer' | 'subject'>) {
+    const id = randomUUID();
     try {
-        const record = await readPending(pendingId);
-        return { email: record.codeHash ? record.email ?? null : null };
-    } catch {
-        return null;
+        return await prisma.$transaction(async tx => {
+            const user = await tx.users.create({ data: { id, email: noEmailAddress(id), role: 'user' } });
+            // A trigger copies the email into the profile as the user row lands; a placeholder
+            // has no place there.
+            await tx.profiles.upsert({
+                where:  { id },
+                update: { email: null, preferences: initialPreferences() },
+                create: { id, email: null, preferences: initialPreferences() },
+            });
+            await tx.$executeRaw`
+                INSERT INTO identity_links (user_id, provider, external_subject, verified_at, created_user)
+                VALUES (${id}::uuid, ${identity.issuer}, ${identity.subject}, now(), ${true})
+            `;
+            return user;
+        });
+    } catch (err) {
+        const winner = await findLinkedUser(identity);
+        const user = winner ? await authRepository.findById(winner) : null;
+        if (user) return user;
+        throw err;
     }
 }
 
-const hashCode = (pendingId: string, code: string) =>
-    createHash('sha256').update(`${pendingId}:${code}`).digest('hex');
+/**
+ * An account SHOPRO sign-in made that the person has never given a way in of its own: no
+ * password and no email. Only such an account may be folded into another; anything else is a
+ * person's own account and moving SHOPRO off it is a support case.
+ */
+async function isShoproOnlyAccount(userId: string): Promise<boolean> {
+    const [row] = await prisma.$queryRaw<{ email: string; password_hash: string | null; role: string; created_user: boolean }[]>`
+        SELECT u.email, u.password_hash, u.role, l.created_user
+        FROM users u JOIN identity_links l ON l.user_id = u.id
+        WHERE u.id = ${userId}::uuid AND l.provider = ${shoproSettings()!.issuer}
+        LIMIT 1
+    `;
+    return Boolean(row && row.created_user && !row.password_hash && !isDeliverableEmail(row.email) && !isStaffRole(row.role));
+}
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** Attach SHOPRO to the account the person signed in to, merging an account SHOPRO made earlier. */
+async function connectToAccount(targetId: string, identity: ShoproIdentity, tokens: ShoproTokens): Promise<SignedIn> {
+    const target = await authRepository.findById(targetId);
+    if (!target) throw new ShoproAccountError('account_missing', 'Sign in to your AirangGo account again, then connect SHOPRO.');
+    assertMayUseShopro(target);
 
-/** Send a six-digit code to the address the person gave. */
-export async function startEmail(pendingId: string | undefined, rawEmail: unknown): Promise<{ email: string }> {
-    const record = await readPending(pendingId);
-    const email = typeof rawEmail === 'string' ? normaliseEmail(rawEmail) : '';
-    if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) {
-        throw new ShoproAccountError('email_invalid', 'Enter a valid email address.');
+    const current = await findLinkedUser(identity);
+    let merged = false;
+    if (!current) {
+        await link(target.id, identity, false);
+    } else if (current !== target.id) {
+        if (!await isShoproOnlyAccount(current)) {
+            throw new ShoproAccountError('linked_elsewhere', 'This SHOPRO account is already linked to another AirangGo account.');
+        }
+        await mergeInto(current, target.id, identity);
+        merged = true;
     }
-    if (record.sends >= MAX_CODE_SENDS) {
-        throw new ShoproAccountError('too_many_codes', 'Too many codes were sent. Start again from SHOPRO.');
-    }
 
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    const next: PendingRecord = {
-        ...record,
-        email,
-        codeHash:    hashCode(pendingId!, code),
-        codeExpires: now() + CODE_TTL_SECONDS,
-        attempts:    0,
-        sends:       record.sends + 1,
-    };
-    await writePending(pendingId!, next);
+    // The person keeps the session they signed in with: connecting SHOPRO to an account that has
+    // a way in of its own does not make that session hang on SHOPRO's.
+    void tokens;
+    return { user: target, sso: null, created: false, merged };
+}
 
-    const sent = await sendMail({
-        from:    fromNoReply(),
-        to:      email,
-        subject: 'AirangGo 이메일 인증 코드 / Your AirangGo verification code',
-        html: [
-            `<p>AirangGo 인증 코드: <strong style="font-size:20px;letter-spacing:4px">${code}</strong></p>`,
-            '<p>10분 동안 유효합니다. 요청하지 않으셨다면 이 메일을 무시하세요.</p>',
-            '<hr>',
-            `<p>Your AirangGo verification code is <strong>${code}</strong>. It expires in 10 minutes.</p>`,
-            '<p>If you did not ask for this, you can ignore this email.</p>',
-        ].join(''),
+/**
+ * Fold the account SHOPRO sign-in made (`fromId`) into the person's own account (`toId`).
+ *
+ * Every booking, payment trail, saved trip, alert and support case moves, in one transaction, so
+ * none can be left behind or lost. Details the person's own account lacks (name, birth date,
+ * phone, nationality) are filled from the other; nothing on their own account is overwritten.
+ * The other account is then closed exactly as a deletion closes one, which tells any partner it
+ * signed in to with AirangGo that the login is gone, and SHOPRO's link moves to `toId`.
+ */
+async function mergeInto(fromId: string, toId: string, identity: Pick<ShoproIdentity, 'issuer' | 'subject'>): Promise<void> {
+    const partnerEvents = await accountDeletedEvents(fromId);
+
+    await prisma.$transaction(async tx => {
+        const [other] = await tx.$queryRaw<{ external_subject: string }[]>`
+            SELECT external_subject FROM identity_links WHERE user_id = ${toId}::uuid AND provider = ${identity.issuer} LIMIT 1
+        `;
+        if (other) throw new ShoproAccountError('already_linked', 'This AirangGo account is already linked to a different SHOPRO account.');
+
+        for (const table of MOVED_ON_MERGE) {
+            await tx.$executeRaw`UPDATE ${Prisma.raw(table)} SET user_id = ${toId}::uuid WHERE user_id = ${fromId}::uuid`;
+        }
+        await tx.$executeRaw`
+            UPDATE users t SET first_name = COALESCE(t.first_name, f.first_name),
+                               last_name  = COALESCE(t.last_name, f.last_name),
+                               birth_date = COALESCE(t.birth_date, f.birth_date),
+                               updated_at = now()
+            FROM users f WHERE t.id = ${toId}::uuid AND f.id = ${fromId}::uuid
+        `;
+        await tx.$executeRaw`
+            UPDATE profiles t SET phone       = COALESCE(t.phone, f.phone),
+                                  nationality = COALESCE(t.nationality, f.nationality),
+                                  updated_at  = now()
+            FROM profiles f WHERE t.id = ${toId}::uuid AND f.id = ${fromId}::uuid
+        `;
+
+        await clearAccount(tx, fromId, partnerEvents);
+        await tx.$executeRaw`
+            INSERT INTO identity_links (user_id, provider, external_subject, verified_at, created_user)
+            VALUES (${toId}::uuid, ${identity.issuer}, ${identity.subject}, now(), ${false})
+        `;
     });
-    if (!sent.ok) {
-        logger.error('[shopro] verification email failed', { error: sent.error });
-        throw new ShoproAccountError('mail_failed', 'The code could not be sent. Try again shortly.');
-    }
-    return { email };
-}
 
-export interface FinishedSignIn {
-    user:       { id: string; email: string; role: string };
-    sso:        string;
-    returnPath: string;
-    linkedExisting: boolean;
-}
-
-async function finish(pendingId: string, record: PendingRecord, user: { id: string; email: string; role: string; banned_at: Date | null }, created: boolean): Promise<FinishedSignIn> {
-    assertMayUseShopro(user);
-    await link(user.id, record.identity, created);
-
-    const tokens = unseal<ShoproTokens>('shopro-pending-tokens', record.tokens) ?? {};
-    const sso = await openSession(user.id, record.identity, tokens);
-    await redis.del(pendingKey(pendingId)).catch(() => {});
-
-    await recordOAuthEvent({
-        event: 'shopro_linked', userId: user.id,
-        detail: { issuer: record.identity.issuer, created_user: created },
-    });
-    return { user, sso, returnPath: record.returnPath, linkedExisting: !created };
-}
-
-/** Check the code. On success, the account with that address — made if there is none — is linked and signed in. */
-export async function verifyEmail(pendingId: string | undefined, rawCode: unknown): Promise<FinishedSignIn> {
-    const record = await readPending(pendingId);
-    if (!record.codeHash || !record.email || !record.codeExpires) {
-        throw new ShoproAccountError('code_invalid', 'Ask for a code first.');
-    }
-    if (now() > record.codeExpires) throw new ShoproAccountError('code_expired', 'The code has expired. Ask for a new one.');
-    if (record.attempts >= MAX_CODE_ATTEMPTS) throw new ShoproAccountError('too_many_attempts', 'Too many wrong codes. Ask for a new one.');
-
-    const code = typeof rawCode === 'string' ? rawCode.trim() : '';
-    const given = Buffer.from(hashCode(pendingId!, code));
-    const wanted = Buffer.from(record.codeHash);
-    if (!/^\d{6}$/.test(code) || given.length !== wanted.length || !timingSafeEqual(given, wanted)) {
-        await writePending(pendingId!, { ...record, attempts: record.attempts + 1 });
-        throw new ShoproAccountError('code_invalid', 'That code is not right.');
-    }
-
-    const { user, created } = await authRepository.findOrCreateByVerifiedEmail(record.email);
-    return finish(pendingId!, record, user, created);
-}
-
-/** The person signed in to the AirangGo account they already had: attach SHOPRO to it. */
-export async function linkSignedIn(pendingId: string | undefined, userId: string): Promise<FinishedSignIn> {
-    const record = await readPending(pendingId);
-    const user = await authRepository.findById(userId);
-    if (!user) throw new ShoproAccountError('pending_missing', 'No such account.');
-    return finish(pendingId!, record, user, false);
+    await revokeSessions(fromId, { includeThisSecond: true });
+    await closeUserSessions(fromId);
+    await recordOAuthEvent({ event: 'shopro_merged', userId: toId, detail: { issuer: identity.issuer, merged_user: fromId } });
+    void deliverDue(10).catch(err => logger.warn('[shopro] partner notice after merge not sent yet', { error: (err as Error).message }));
 }
 
 // ── Leaving SHOPRO ───────────────────────────────────────────────────────────

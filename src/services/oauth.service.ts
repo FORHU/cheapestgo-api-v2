@@ -23,6 +23,7 @@
 import { randomBytes } from 'crypto';
 import { redis } from '@/lib/redis';
 import { prisma } from '@/lib/prisma';
+import { isDeliverableEmail } from '@/lib/users/accountEmail';
 
 /** Long enough that guessing is hopeless inside the sixty seconds it is alive. */
 const CODE_BYTES = 32;
@@ -137,15 +138,14 @@ export async function loadSubject(userId: string): Promise<SubjectProfile | null
 /**
  * The claims a partner receives, filtered to the scopes actually granted.
  *
- * `email_verified` is hardcoded true because `users.email` is unique and required and every
- * route to creating one proves the address. If a path ever appears that does not, this is
- * the line that has to stop lying — a partner is entitled to treat the flag as load-bearing
- * and skip its own verification on the strength of it.
+ * `email_verified` is hardcoded true because every route to an account with a real address
+ * proves that address. An account with no email (made by SHOPRO sign-in) gets no `email` claim
+ * at all: its placeholder is bookkeeping, and a partner must never receive it as an address.
  */
 export function claimsFor(user: SubjectProfile, scopes: string[]): Record<string, unknown> {
     const claims: Record<string, unknown> = { sub: user.id };
 
-    if (scopes.includes('email')) {
+    if (scopes.includes('email') && isDeliverableEmail(user.email)) {
         claims.email = user.email;
         claims.email_verified = true;
     }

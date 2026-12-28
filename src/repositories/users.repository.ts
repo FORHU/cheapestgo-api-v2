@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { queueEvents, type QueuedEvent } from '@/services/partnerEvents.service';
+import { publicEmail } from '@/lib/users/accountEmail';
+import type { Prisma } from '@prisma/client';
 
 /**
  * The account rows: the user's own name, password and preferences.
@@ -54,7 +56,7 @@ export class UsersRepository {
      * field of someone's profile happens to live in.
      */
     async findDetails(userId: string) {
-        const [user, profile] = await Promise.all([
+        const [user, profile, links] = await Promise.all([
             prisma.users.findUnique({
                 where:  { id: userId },
                 select: { first_name: true, last_name: true, email: true, birth_date: true, password_hash: true },
@@ -63,13 +65,15 @@ export class UsersRepository {
                 where:  { id: userId },
                 select: { phone: true, nationality: true },
             }),
+            // SHOPRO is the only partner that signs people in to AirangGo (`identity_links`).
+            prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM identity_links WHERE user_id = ${userId}::uuid`,
         ]);
 
         if (!user) return null;
         return {
             firstName:   user.first_name,
             lastName:    user.last_name,
-            email:       user.email,
+            email:       publicEmail(user.email),
             // The column is a date, and a date is what the client asked for: sending the
             // midnight instant invites a timezone behind UTC to render the day before.
             birthDate:   user.birth_date ? user.birth_date.toISOString().slice(0, 10) : null,
@@ -77,6 +81,8 @@ export class UsersRepository {
             nationality: profile?.nationality ?? null,
             // Whether deleting the account asks for the password. Never the hash itself.
             hasPassword: user.password_hash !== null,
+            // Whether account settings offers "Connect SHOPRO" or says it is connected.
+            shoproLinked: (links[0]?.n ?? 0) > 0,
         };
     }
 
@@ -151,45 +157,52 @@ export class UsersRepository {
      * an account that is neither usable nor gone.
      */
     async deleteAccountData(userId: string, partnerEvents: QueuedEvent[] = []): Promise<void> {
-        const now = new Date();
-        await prisma.$transaction(async tx => {
-            // The notices to partners go with the deletion or not at all (partnerEvents.service).
-            await queueEvents(tx, partnerEvents);
-
-            // Raw SQL for the two tables the OIDC migrations own outside the Prisma schema.
-            await tx.$executeRaw`DELETE FROM identity_links WHERE user_id = ${userId}::uuid`;
-            await tx.$executeRaw`DELETE FROM oauth_consents WHERE user_id = ${userId}::uuid`;
-
-            await tx.saved_trips.deleteMany({ where: { user_id: userId } });
-            await tx.price_alerts.deleteMany({ where: { user_id: userId } });
-            await tx.flight_searches.deleteMany({ where: { user_id: userId } });
-            await tx.notifications.deleteMany({ where: { user_id: userId } });
-            await tx.device_push_tokens.deleteMany({ where: { user_id: userId } });
-            await tx.password_reset_tokens.deleteMany({ where: { user_id: userId } });
-            await tx.api_keys.deleteMany({ where: { user_id: userId } });
-            await tx.sessions.deleteMany({ where: { user_id: userId } });
-
-            await tx.users.update({
-                where: { id: userId },
-                data: {
-                    email:         `deleted+${userId}@deleted.invalid`,
-                    password_hash: null,
-                    first_name:    null,
-                    last_name:     null,
-                    avatar_url:    null,
-                    birth_date:    null,
-                    updated_at:    now,
-                },
-            });
-            await tx.profiles.updateMany({
-                where: { id: userId },
-                data: {
-                    email: null, full_name: null, phone: null, avatar_url: null, nationality: null,
-                    preferences: {}, updated_at: now,
-                },
-            });
-        });
+        await prisma.$transaction(tx => clearAccount(tx, userId, partnerEvents));
     }
+}
+
+/**
+ * Everything `deleteAccountData` does, inside a transaction the caller owns: also how an account
+ * made by SHOPRO sign-in is closed once its bookings have moved to the account it merged into
+ * (shopro.service `mergeInto`).
+ */
+export async function clearAccount(tx: Prisma.TransactionClient, userId: string, partnerEvents: QueuedEvent[] = []): Promise<void> {
+    const now = new Date();
+    // The notices to partners go with the deletion or not at all (partnerEvents.service).
+    await queueEvents(tx, partnerEvents);
+
+    // Raw SQL for the two tables the OIDC migrations own outside the Prisma schema.
+    await tx.$executeRaw`DELETE FROM identity_links WHERE user_id = ${userId}::uuid`;
+    await tx.$executeRaw`DELETE FROM oauth_consents WHERE user_id = ${userId}::uuid`;
+
+    await tx.saved_trips.deleteMany({ where: { user_id: userId } });
+    await tx.price_alerts.deleteMany({ where: { user_id: userId } });
+    await tx.flight_searches.deleteMany({ where: { user_id: userId } });
+    await tx.notifications.deleteMany({ where: { user_id: userId } });
+    await tx.device_push_tokens.deleteMany({ where: { user_id: userId } });
+    await tx.password_reset_tokens.deleteMany({ where: { user_id: userId } });
+    await tx.api_keys.deleteMany({ where: { user_id: userId } });
+    await tx.sessions.deleteMany({ where: { user_id: userId } });
+
+    await tx.users.update({
+        where: { id: userId },
+        data: {
+            email:         `deleted+${userId}@deleted.invalid`,
+            password_hash: null,
+            first_name:    null,
+            last_name:     null,
+            avatar_url:    null,
+            birth_date:    null,
+            updated_at:    now,
+        },
+    });
+    await tx.profiles.updateMany({
+        where: { id: userId },
+        data: {
+            email: null, full_name: null, phone: null, avatar_url: null, nationality: null,
+            preferences: {}, updated_at: now,
+        },
+    });
 }
 
 export const usersRepository = new UsersRepository();

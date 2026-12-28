@@ -79,10 +79,18 @@ what the consent screen shows the customer.
    `iss` are checked; the code is redeemed server-side; the ID token's signature (SHOPRO's JWKS),
    issuer, audience/`azp`, expiry, nonce and subject are checked.
 3. **Account**: `identity_links(provider = issuer, external_subject = sub)`. Linked: signed in.
-   Not linked: the person goes to `/auth/shopro` on the storefront and either signs in to the
-   AirangGo account they have (`POST /auth/shopro/link`) or proves an email with a six-digit
-   code (`POST /auth/shopro/email`, `POST /auth/shopro/verify`). A proved email that already has
-   an account links that account; otherwise an account is made. Never linked by email alone.
+   Not linked: an account is made and signed in at once, and the browser lands on `returnTo`.
+   SHOPRO shares no email, so the account holds a reserved `.invalid` placeholder that is never
+   mailed or shown (`src/lib/users/accountEmail.ts`); every checkout asks for the address its
+   confirmation goes to. Decided with the business on 2026-12-28, replacing the first-visit email
+   step, so SHOPRO's Travel button opens AirangGo already signed in.
+   - **Connecting an account the person already had:** signed in to it, they press "Connect SHOPRO"
+     in account settings (`GET /auth/shopro/start?connect=1&returnTo=/account`). SHOPRO is attached
+     to that account; if SHOPRO sign-in had made an account for them earlier, its bookings, saved
+     trips, alerts and support cases move across and it is closed (`mergeInto`), and partners it
+     signed in to with AirangGo get our account-deleted event. Owning both accounts is proved by
+     signing in to both, never by a matching address. The browser returns to
+     `/account?shopro=connected` or `?shopro=merged`.
 4. **Session**: our usual session cookie, carrying an `sso` claim that names a Redis record with
    SHOPRO's refresh token (sealed). At the earlier of SHOPRO's token expiry and five minutes after
    the last check, the next request redeems the refresh token; if SHOPRO refuses, our session

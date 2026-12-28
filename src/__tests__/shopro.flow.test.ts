@@ -6,7 +6,8 @@
  * client secret, the registered callback and the PKCE verifier, and refresh. Our side finds all
  * of it through discovery, the way it will find SHOPRO's.
  *
- * Each row of the guide's verification table has a test here: first visit, repeat sign-in,
+ * Each row of the guide's verification table has a test here: first visit (an account is made and
+ * signed in, with no form on the way), connecting an account the person already had, repeat sign-in,
  * callback or environment mismatch, consent denied, code expired, revalidation failure, and the
  * withdrawal event. Postgres and Redis are in-memory stand-ins; `shopro.postgres.test.ts` runs
  * the account changes against a real database.
@@ -79,8 +80,8 @@ vi.mock('@/lib/prisma', () => {
         findUnique: async ({ where }: { where: { id?: string; email?: string } }) =>
             [...fx.users.values()].find(u => (where.id && u.id === where.id) || (where.email && u.email === where.email)) ?? null,
         findFirst: async () => null,
-        create: async ({ data }: { data: { email: string; role: string } }) => {
-            const user = { id: crypto.randomUUID(), email: data.email, role: data.role, banned_at: null, password_hash: null, first_name: null };
+        create: async ({ data }: { data: { id?: string; email: string; role: string } }) => {
+            const user = { id: data.id ?? crypto.randomUUID(), email: data.email, role: data.role, banned_at: null, password_hash: null, first_name: null };
             fx.users.set(user.id, user);
             return user;
         },
@@ -100,6 +101,11 @@ vi.mock('@/lib/prisma', () => {
             }
             if (q.includes('FROM identity_links WHERE user_id = ?::uuid AND provider = ?')) {
                 return fx.links.filter(l => l.user_id === v[0] && l.provider === v[1]);
+            }
+            if (q.includes('FROM users u JOIN identity_links l')) {
+                const user = fx.users.get(v[0] as string);
+                const link = fx.links.find(l => l.user_id === v[0] && l.provider === v[1]);
+                return user && link ? [{ email: user.email, password_hash: user.password_hash, role: user.role, created_user: link.created_user }] : [];
             }
             if (q.includes('FROM partner_identity_events')) {
                 const row = fx.events.get(`${v[0]}|${v[1]}`);
@@ -322,83 +328,92 @@ async function signedInUser(browser: Browser) {
     return { status: res.status, body: await res.json() as { user?: { sub: string; sso?: string } } };
 }
 
-async function firstVisitByEmail(browser: Browser, email: string) {
-    const back = await signInAtShopro(browser);
-    expect(back.headers.get('location')).toBe('https://airanggo.com/auth/shopro');
-    expect(await (await browser.get(`${api}/auth/shopro/pending`)).json()).toEqual({ pending: true, codeSentTo: null });
+/** A SHOPRO member's first visit: AirangGo opens signed in, at the page asked for, with nothing to fill in. */
+async function firstVisit(browser: Browser, returnTo = '/hotels') {
+    const back = await signInAtShopro(browser, returnTo);
+    expect(back.headers.get('location')).toBe(`https://airanggo.com${returnTo}`);
+    return back;
+}
 
-    expect((await browser.post(`${api}/auth/shopro/email`, { email })).status).toBe(200);
-    const code = /<strong[^>]*>(\d{6})<\/strong>/.exec(fx.mail.at(-1)!.html)![1];
-    const verified = await browser.post(`${api}/auth/shopro/verify`, { code });
-    expect(verified.status).toBe(200);
-    return verified.json() as Promise<{ returnTo: string; linkedExisting: boolean }>;
+/** "Connect SHOPRO" pressed in account settings, signed in to `userId`. */
+async function connect(browser: Browser, userId: string) {
+    const { token } = await (await browser.post(`${api}/test/password-session`, { userId })).json() as { token: string };
+    browser.cookies.set('access_token', token);
+    const start = await browser.get(`${api}/auth/shopro/start?connect=1&returnTo=${encodeURIComponent('/account')}`);
+    if (start.status !== 302 || !start.headers.get('location')!.startsWith(fx.shoproBase)) return start;
+    const atShopro = await fetch(new URL(start.headers.get('location')!), { redirect: 'manual' });
+    return browser.get(`${api}/auth/shopro/callback${new URL(atShopro.headers.get('location')!).search}`);
 }
 
 describe('SHOPRO sign-in', () => {
-    it('first visit: SHOPRO signs in, the person proves an email, and a new account is linked and signed in', async () => {
+    it('first visit: SHOPRO signs in, and AirangGo opens signed in to a new account with no email or form', async () => {
         const browser = new Browser();
-        const done = await firstVisitByEmail(browser, 'new.customer@example.com');
-        expect(done).toEqual({ success: true, returnTo: '/hotels', linkedExisting: false });
+        await firstVisit(browser, '/flights');
 
         const me = await signedInUser(browser);
         expect(me.status).toBe(200);
         expect(me.body.user?.sso).toBeTruthy();
-        expect(fx.links.find(l => l.external_subject === idp.sub)).toMatchObject({ created_user: true, provider: `${fx.shoproBase}/realms/shopro` });
-        expect(fx.store.has(`shopro:pending:${''}`)).toBe(false);
+        const userId = me.body.user!.sub;
+        expect(fx.links.find(l => l.external_subject === idp.sub)).toMatchObject({ user_id: userId, created_user: true, provider: `${fx.shoproBase}/realms/shopro` });
+        // The account holds a reserved placeholder, never an address anyone could receive.
+        expect(fx.users.get(userId)?.email).toBe(`partner+${userId}@no-email.invalid`);
+        expect(fx.mail).toEqual([]);
+        expect(fx.audit.some(a => a.event === 'shopro_linked' && a.detail.created_user === true)).toBe(true);
     });
 
-    it('repeat sign-in: a linked SHOPRO member goes straight back to the same account', async () => {
+    it('repeat sign-in: a SHOPRO member goes straight back to the same account', async () => {
         const first = new Browser();
-        await firstVisitByEmail(first, 'repeat@example.com');
+        await firstVisit(first);
         const accountId = (await signedInUser(first)).body.user!.sub;
 
         const again = new Browser();
-        const back = await signInAtShopro(again, '/trips');
-        expect(back.headers.get('location')).toBe('https://airanggo.com/trips');
+        await firstVisit(again, '/trips');
         expect((await signedInUser(again)).body.user!.sub).toBe(accountId);
+        expect(fx.links.filter(l => l.external_subject === idp.sub)).toHaveLength(1);
     });
 
-    it('links an existing AirangGo account when the person signs in to it, without making another', async () => {
+    it('connects SHOPRO to an AirangGo account the person signed in to, and keeps their own session', async () => {
         const existing = { id: crypto.randomUUID(), email: 'already@example.com', role: 'user', banned_at: null, password_hash: 'x', first_name: 'Ji' };
         fx.users.set(existing.id, existing);
         const browser = new Browser();
-        await signInAtShopro(browser);
-
-        const { token } = await (await browser.post(`${api}/test/password-session`, { userId: existing.id })).json() as { token: string };
-        const linked = await browser.post(`${api}/auth/shopro/link`, {}, token);
-        expect(linked.status).toBe(200);
-        expect((await linked.json() as { linkedExisting: boolean }).linkedExisting).toBe(true);
-        expect(fx.links.find(l => l.user_id === existing.id)).toMatchObject({ created_user: false });
+        const back = await connect(browser, existing.id);
+        expect(back.headers.get('location')).toBe('https://airanggo.com/account?shopro=connected');
+        expect(fx.links.find(l => l.external_subject === idp.sub)).toMatchObject({ user_id: existing.id, created_user: false });
+        // Still the password session they signed in with, not one that hangs on SHOPRO's.
         expect((await signedInUser(browser)).body.user).toMatchObject({ sub: existing.id });
+        expect((await signedInUser(browser)).body.user?.sso).toBeUndefined();
+
+        // The Travel button now opens that account.
+        const travel = new Browser();
+        await firstVisit(travel);
+        expect((await signedInUser(travel)).body.user!.sub).toBe(existing.id);
     });
 
-    it('a proved email that belongs to an existing account links that account', async () => {
-        const existing = { id: crypto.randomUUID(), email: 'owner@example.com', role: 'user', banned_at: null, password_hash: 'x', first_name: null };
-        fx.users.set(existing.id, existing);
-        const done = await firstVisitByEmail(new Browser(), 'owner@example.com');
-        expect(done.linkedExisting).toBe(true);
-        expect(fx.links.find(l => l.user_id === existing.id)?.created_user).toBe(false);
+    it('will not move SHOPRO off an account someone signs in to on their own, and says so in account settings', async () => {
+        const first = { id: crypto.randomUUID(), email: 'first@example.com', role: 'user', banned_at: null, password_hash: 'x', first_name: null };
+        const second = { id: crypto.randomUUID(), email: 'second@example.com', role: 'user', banned_at: null, password_hash: 'x', first_name: null };
+        fx.users.set(first.id, first);
+        fx.users.set(second.id, second);
+        await connect(new Browser(), first.id);
+        const back = new URL((await connect(new Browser(), second.id)).headers.get('location')!);
+        expect(back.pathname).toBe('/account');
+        expect(back.searchParams.get('error')).toBe('shopro_linked_elsewhere');
+        expect(fx.links.filter(l => l.external_subject === idp.sub)).toEqual([expect.objectContaining({ user_id: first.id })]);
     });
 
-    it('a wrong code is refused, and five wrong codes stop the attempt', async () => {
+    it('asks a signed-out person to sign in before connecting', async () => {
         const browser = new Browser();
-        await signInAtShopro(browser);
-        await browser.post(`${api}/auth/shopro/email`, { email: 'typo@example.com' });
-        const code = /<strong[^>]*>(\d{6})<\/strong>/.exec(fx.mail.at(-1)!.html)![1];
-        const wrong = code === '000000' ? '111111' : '000000';
-        for (let i = 0; i < 5; i++) expect((await browser.post(`${api}/auth/shopro/verify`, { code: wrong })).status).toBe(400);
-        expect((await browser.post(`${api}/auth/shopro/verify`, { code })).status).toBe(429);
-        expect(browser.session()).toBeUndefined();
+        const start = await browser.get(`${api}/auth/shopro/start?connect=1`);
+        expect(new URL(start.headers.get('location')!).searchParams.get('error')).toBe('shopro_connect_signed_out');
     });
 
     it('refuses staff accounts', async () => {
         const staff = { id: crypto.randomUUID(), email: 'agent@example.com', role: 'support_agent', banned_at: null, password_hash: 'x', first_name: null };
         fx.users.set(staff.id, staff);
-        const browser = new Browser();
-        await signInAtShopro(browser);
-        await browser.post(`${api}/auth/shopro/email`, { email: 'agent@example.com' });
-        const code = /<strong[^>]*>(\d{6})<\/strong>/.exec(fx.mail.at(-1)!.html)![1];
-        expect((await browser.post(`${api}/auth/shopro/verify`, { code })).status).toBe(403);
+        // A staff session cannot reach the connect button (it carries MFA), so the check is the service's.
+        const { completeCallback } = await import('@/services/shopro.service');
+        const identity = { issuer: `${fx.shoproBase}/realms/shopro`, subject: idp.sub, expires: Math.floor(Date.now() / 1000) + 300 };
+        await expect(completeCallback(identity, {}, { linkTo: staff.id })).rejects.toMatchObject({ code: 'staff_account' });
         expect(fx.links.some(l => l.user_id === staff.id)).toBe(false);
     });
 });
@@ -466,7 +481,7 @@ describe('revalidation with SHOPRO', () => {
 
     it('does not ask SHOPRO again within five minutes', async () => {
         const browser = new Browser();
-        await firstVisitByEmail(browser, 'fresh@example.com');
+        await firstVisit(browser);
         await ageSession(browser, 120);
         expect((await signedInUser(browser)).status).toBe(200);
         expect(idp.refreshCalls).toBe(0);
@@ -474,7 +489,7 @@ describe('revalidation with SHOPRO', () => {
 
     it('asks SHOPRO five minutes after the last check, and carries on when SHOPRO agrees', async () => {
         const browser = new Browser();
-        await firstVisitByEmail(browser, 'renew@example.com');
+        await firstVisit(browser);
         await ageSession(browser, 301);
         expect((await signedInUser(browser)).status).toBe(200);
         expect(idp.refreshCalls).toBe(1);
@@ -484,7 +499,7 @@ describe('revalidation with SHOPRO', () => {
 
     it('ends our session when SHOPRO refuses', async () => {
         const browser = new Browser();
-        await firstVisitByEmail(browser, 'ended@example.com');
+        await firstVisit(browser);
         await ageSession(browser, 301);
         idp.behaviour.refuseRefresh = true;
         expect((await signedInUser(browser)).status).toBe(401);
@@ -506,7 +521,7 @@ describe('withdrawal events', () => {
 
     it('clears an account SHOPRO made, ends its sessions, and keeps the account row for its bookings', async () => {
         const browser = new Browser();
-        await firstVisitByEmail(browser, 'leaving@example.com');
+        await firstVisit(browser);
         const userId = (await signedInUser(browser)).body.user!.sub;
         const records = [...(fx.sets.get(`shopro:user-sessions:${userId}`) ?? [])];
         expect(records.length).toBeGreaterThan(0);
@@ -531,7 +546,7 @@ describe('withdrawal events', () => {
     it('only unlinks an account the person had before linking', async () => {
         const existing = { id: crypto.randomUUID(), email: 'keeps@example.com', role: 'user', banned_at: null, password_hash: 'x', first_name: 'Min' };
         fx.users.set(existing.id, existing);
-        await firstVisitByEmail(new Browser(), 'keeps@example.com');
+        await connect(new Browser(), existing.id);
         const res = await send(event(idp.sub));
         expect(await res.json()).toEqual({ outcome: 'unlinked' });
         expect(fx.users.get(existing.id)).toMatchObject({ email: 'keeps@example.com', first_name: 'Min' });
@@ -549,7 +564,7 @@ describe('withdrawal events', () => {
 describe('AirangGo only', () => {
     it('answers 404 on every route when this process serves CheapestGo', async () => {
         process.env.BRAND_NAME = 'CheapestGo';
-        for (const path of ['start', 'callback', 'pending']) {
+        for (const path of ['start', 'callback']) {
             expect((await fetch(`${api}/auth/shopro/${path}`, { redirect: 'manual' })).status).toBe(404);
         }
         expect((await fetch(`${api}/auth/shopro/withdrawal`, { method: 'POST' })).status).toBe(404);
@@ -557,13 +572,13 @@ describe('AirangGo only', () => {
 
     it('does not honour a SHOPRO session on a CheapestGo process', async () => {
         const browser = new Browser();
-        await firstVisitByEmail(browser, 'brand@example.com');
+        await firstVisit(browser);
         process.env.BRAND_NAME = 'CheapestGo';
         expect((await signedInUser(browser)).status).toBe(401);
     });
 
     it('still serves AirangGo when the container was started under its old name', async () => {
         process.env.BRAND_NAME = 'GeomeeGo';
-        expect((await fetch(`${api}/auth/shopro/pending`)).status).toBe(200);
+        expect((await fetch(`${api}/auth/shopro/start`, { redirect: 'manual' })).status).toBe(302);
     });
 });
