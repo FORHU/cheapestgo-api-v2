@@ -16,7 +16,7 @@ import { logger } from '@/lib/logger';
 const DETAILS: PoiDetails = {
     name: 'Cafe Onion', nameEn: 'Cafe Onion', placeId: 'g-cafe', category: 'cafe', vicinity: null,
     rating: 4.6, userRatingsTotal: 10, reviews: [], phone: null, website: null, openingHours: null,
-    photoReference: 'ref-cafe', photoCredit: null, source: 'google',
+    photoReference: 'ref-cafe', photoCredit: { name: 'Ana', url: null, source: 'google', license: null }, source: 'google',
 };
 
 function fakeRes() {
@@ -66,6 +66,15 @@ describe('GET /photos/poi', () => {
         expect(err.message).not.toContain('OVER_QUERY_LIMIT');
         expect(logger.warn).toHaveBeenCalled();
         expect(res.body).toBeUndefined();
+    });
+
+    it('draws the placeholder rather than a photo Google gave no credit for', async () => {
+        vi.mocked(lookupPoiDetails).mockResolvedValue({ ...DETAILS, photoCredit: null });
+
+        const { res } = await call(PLACE);
+
+        expect(fetchPlacePhoto).not.toHaveBeenCalled();
+        expect(res.headers['Content-Type']).toBe('image/svg+xml');
     });
 
     it('streams the resolved photo', async () => {

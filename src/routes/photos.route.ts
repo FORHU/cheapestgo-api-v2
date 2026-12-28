@@ -117,7 +117,10 @@ export async function poiPhotoOrDetails(req: Request, res: Response, next: NextF
         // drawn because something failed must not be kept by the browser.
         let photoReferenceFound: string | null;
         try {
-            photoReferenceFound = (await lookupPoiDetails(lookup)).photoReference;
+            const details = await lookupPoiDetails(lookup);
+            // A photo is shown only with its author's credit (Google's terms), which the page reads
+            // from this same lookup with full=true.
+            photoReferenceFound = details.photoCredit ? details.photoReference : null;
         } catch (err) {
             logger.warn('[photos/poi] lookup failed', { err: errorMessage(err), name });
             return sendPlaceholder(res, name, lookup.category, 'no-store');
