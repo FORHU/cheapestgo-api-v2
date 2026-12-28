@@ -5,6 +5,7 @@ import { checkName } from '@/lib/users/names';
 import { assertPasswordAcceptable } from '@/lib/auth/password';
 import { checkBirthDate, checkNationality, checkPhone, FieldCheck } from '@/lib/users/travellerDetails';
 import { isStaffRole } from '@/lib/auth/roles';
+import { accountDeletedEvents } from '@/services/partnerEvents.service';
 
 /**
  * What an account holder may change about their own account: their name, their password, their
@@ -149,7 +150,9 @@ export class UsersService {
             }
         }
 
-        await this.repo.deleteAccountData(userId);
+        // Signed before the consents that name the partners are deleted with the account.
+        const partnerEvents = await accountDeletedEvents(userId);
+        await this.repo.deleteAccountData(userId, partnerEvents);
     }
 }
 

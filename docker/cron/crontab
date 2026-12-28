@@ -12,6 +12,8 @@
 * * * * * curl -sf -X GET  $APP_URL/api/v2/cron/resume-support-translations     -H @/run/cron-auth -o /dev/null
 */5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/poll-pending-tickets           -H @/run/cron-auth -o /dev/null
 */5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/golf-booking-sweep             -H @/run/cron-auth -o /dev/null
+# Account-deletion notices to partners (SHOPRO), retried until each partner acknowledges.
+*/5  * * * * curl -sf -X GET  $APP_URL/api/v2/cron/partner-events                -H @/run/cron-auth -o /dev/null
 */10 * * * * curl -sf -X POST $APP_URL/api/v2/internal/auto-recover               -H @/run/cron-auth -o /dev/null
 */10 * * * * curl -sf -X GET  $APP_URL/api/v2/cron/cleanup-orphaned-duffel-orders -H @/run/cron-auth -o /dev/null
 # Releases flight card holds nobody finished; reports attempts stuck with the airline. Never calls Duffel.
