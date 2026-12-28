@@ -54,6 +54,15 @@ export interface InvoicePdfProps {
         segments: { airline: string; route: string; date: string; logo?: Buffer }[];
         passengers: { name: string; type: string; ticketNumber: string }[];
     } | null;
+    /** A golf tee time. Hotel and flight leave it out. */
+    golfDetails?: {
+        photo?: Buffer;
+        courseName: string;
+        place: string;
+        /** Date and time on the course's clock, with the zone named. */
+        teeTime: string;
+        players: string;
+    } | null;
     bookingRef: string;
     bookingType: string;
     provider: string;
@@ -148,6 +157,7 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
     const logo = receiptLogo(props.brand);
     const showHotel  = !!hotelDetails;
     const showFlight = !!flightDetails;
+    const golfDetails = props.golfDetails ?? null;
 
     return (
         <Document title={`${logo.brand} Receipt ${invoiceNumber}`} author={logo.brand}>
@@ -185,6 +195,21 @@ export function InvoicePdfDocument(props: InvoicePdfProps) {
                                 {hotelDetails.roomName ? <Text style={s.hotelSub}>{hotelDetails.roomName}</Text> : null}
                                 <Text style={s.hotelSub}>{hotelDetails.dates} · {hotelDetails.nights} night{hotelDetails.nights !== 1 ? 's' : ''}</Text>
                                 <Text style={s.hotelSub}>{hotelDetails.guests}</Text>
+                            </View>
+                        </View>
+                    </View>
+                )}
+
+                {golfDetails && (
+                    <View style={s.section}>
+                        <Text style={s.sectionLabel}>{t('receipt.golfTeeTime')}</Text>
+                        <View wrap={false} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: colors.bgLight, padding: 10, borderRadius: 6 }}>
+                            {golfDetails.photo && <Image src={golfDetails.photo} style={s.propertyPhoto} />}
+                            <View style={{ flex: 1 }}>
+                                <Text style={s.hotelPropName}>{golfDetails.courseName}</Text>
+                                <Text style={s.hotelSub}>{golfDetails.place}</Text>
+                                <Text style={s.hotelSub}>{golfDetails.teeTime}</Text>
+                                <Text style={s.hotelSub}>{golfDetails.players}</Text>
                             </View>
                         </View>
                     </View>

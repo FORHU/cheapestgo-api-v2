@@ -10,7 +10,7 @@
  * - `sendMail` refuses them, so no caller can mail one by mistake.
  * - Everything that shows an account's email to its owner, to a partner or to staff goes through
  *   `publicEmail`, which answers `null` for them.
- * - In raw SQL, `public_email(u.email)` does the same (migration 20261228000002).
+ * - In raw SQL, `public_email(u.email)` does the same (migration 20261228000003).
  */
 
 /** The address an account made by a partner's sign-in holds until it has a real one. */

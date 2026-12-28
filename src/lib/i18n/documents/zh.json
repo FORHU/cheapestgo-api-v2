@@ -90,5 +90,8 @@
   "receipt.route": "航段",
   "receipt.flight": "航班",
   "receipt.flightItinerary": "航班行程",
-  "receipt.passengers": "乘客"
+  "receipt.passengers": "乘客",
+  "receipt.golfTeeTime": "高尔夫开球时间",
+  "receipt.greenFees": "果岭费",
+  "receipt.players": "球员"
 }

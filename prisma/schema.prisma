@@ -1595,6 +1595,8 @@ model golf_bookings {
   players             Int
   lead_name           String
   contact_email       String
+  contact_phone       String?
+  player_names        String[]              @default([])
   course_currency     String                @db.Char(3)
   price_per_player    Decimal               @db.Decimal(12, 2)
   currency            String                @db.Char(3)
