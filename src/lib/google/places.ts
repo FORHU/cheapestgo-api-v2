@@ -145,6 +145,7 @@ export async function discoverNearbyPlaces(params: {
                 userRatingsTotal: place.user_ratings_total,
                 vicinity:         place.vicinity,
                 photoReference:   place.photos?.[0]?.photo_reference || null,
+                photoAttributions: place.photos?.[0]?.html_attributions ?? [],
                 source:           'google',
             },
         }));

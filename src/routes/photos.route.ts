@@ -5,6 +5,7 @@
  * GET /api/v2/photos/poi?name=&lat=&lng=[&full=true]                  — nearby place photo / details
  * GET /api/v2/photos/destination?iata=SIN                       — destination photo by IATA
  *     (&fallback=404: answer 404 instead of the placeholder, so the page can show its own)
+ * GET /api/v2/photos/destination/credit?q=…|iata=…             — who took that photo, as JSON
  */
 
 import { Router, Request, Response, NextFunction } from 'express';
@@ -13,6 +14,7 @@ import { AppError } from '@/middleware/error.middleware';
 import { photosRateLimit } from '@/middleware/rate-limit.middleware';
 import { lookupPoiDetails, fetchPlacePhoto, placeholderSvg } from '@/lib/google/poi-details';
 import { logger } from '@/lib/logger';
+import { creditFromGoogle, creditFromWikimedia, type PhotoCredit } from '@/lib/photos/credit';
 
 const router: Router = Router();
 
@@ -200,10 +202,12 @@ const PLACE_QUERIES: Record<string, string> = {
     NBO: 'Nairobi Kenya skyline',
 };
 
-type DestCacheEntry = { url: string; expires: number };
+/** A found photo and who took it; `url: ''` caches a miss. */
+type DestCacheEntry = { url: string; credit: PhotoCredit | null; expires: number };
 const destCache = new Map<string, DestCacheEntry>();
+type Found = { url: string; credit: PhotoCredit | null };
 
-async function fetchGoogleDestPhoto(query: string): Promise<string | null> {
+async function fetchGoogleDestPhoto(query: string): Promise<Found | null> {
     const key = config.GOOGLE_PLACES_API_KEY;
     if (!key) return null;
     try {
@@ -214,17 +218,25 @@ async function fetchGoogleDestPhoto(query: string): Promise<string | null> {
         if (!searchRes.ok) return null;
         const data = await searchRes.json() as any;
         if (data.status !== 'OK') return null;
-        const photoRef: string | undefined = data.results?.[0]?.photos?.[0]?.photo_reference;
+        const photo = data.results?.[0]?.photos?.[0];
+        const photoRef: string | undefined = photo?.photo_reference;
         if (!photoRef) return null;
-        return `https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photoreference=${encodeURIComponent(photoRef)}&key=${key}`;
+        // Google's terms: a Places photo is shown with its author's attribution, so one that comes
+        // without any is not shown.
+        const credit = creditFromGoogle(photo?.html_attributions);
+        if (!credit) return null;
+        return {
+            url: `https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photoreference=${encodeURIComponent(photoRef)}&key=${key}`,
+            credit,
+        };
     } catch { return null; }
 }
 
-async function fetchWikimediaPhoto(query: string): Promise<string | null> {
+async function fetchWikimediaPhoto(query: string): Promise<Found | null> {
     try {
         const params = new URLSearchParams({
             action: 'query', generator: 'search', gsrsearch: query,
-            gsrlimit: '1', prop: 'pageimages', pithumbsize: '800',
+            gsrlimit: '1', prop: 'pageimages', piprop: 'thumbnail|name', pithumbsize: '800',
             format: 'json', origin: '*',
         });
         const res = await fetch(`https://en.wikipedia.org/w/api.php?${params}`, {
@@ -236,8 +248,56 @@ async function fetchWikimediaPhoto(query: string): Promise<string | null> {
         const pages = data.query?.pages;
         if (!pages) return null;
         const page = Object.values(pages as Record<string, any>)[0] as any;
-        return (page?.thumbnail?.source as string | undefined) ?? null;
+        const url = page?.thumbnail?.source as string | undefined;
+        const file = page?.pageimage as string | undefined;
+        if (!url || !file) return null;
+        // Commons photos are licensed on condition that the author and licence are named.
+        const credit = await fetchWikimediaCredit(file);
+        return credit ? { url, credit } : null;
     } catch { return null; }
+}
+
+/** The author and licence of a Commons file, from its extmetadata. */
+async function fetchWikimediaCredit(file: string): Promise<PhotoCredit | null> {
+    try {
+        const params = new URLSearchParams({
+            action: 'query', titles: `File:${file}`, prop: 'imageinfo',
+            iiprop: 'extmetadata|url', iiextmetadatafilter: 'Artist|LicenseShortName',
+            format: 'json', origin: '*',
+        });
+        const res = await fetch(`https://en.wikipedia.org/w/api.php?${params}`, {
+            headers: { 'User-Agent': 'cheapestgo-api/2.0 (travel booking)' },
+            signal: AbortSignal.timeout(6000),
+        });
+        if (!res.ok) return null;
+        const data = await res.json() as any;
+        const page = Object.values((data.query?.pages ?? {}) as Record<string, any>)[0] as any;
+        const info = page?.imageinfo?.[0];
+        return creditFromWikimedia(info?.extmetadata, info?.descriptionurl);
+    } catch { return null; }
+}
+
+/** The photo for a cache key, looked up once a day (a miss for five minutes). */
+async function resolveDestination(cacheKey: string, query: string): Promise<DestCacheEntry> {
+    const cached = destCache.get(cacheKey);
+    if (cached && cached.expires > Date.now()) return cached;
+    const found = (await fetchGoogleDestPhoto(query)) ?? (await fetchWikimediaPhoto(query));
+    const entry: DestCacheEntry = {
+        url:     found?.url ?? '',
+        credit:  found?.credit ?? null,
+        expires: Date.now() + (found ? 86_400_000 : 5 * 60_000),
+    };
+    destCache.set(cacheKey, entry);
+    return entry;
+}
+
+/** What a destination request is asking for: its cache key and search, or null when it names nothing we know. */
+function destinationTarget(req: Request): { cacheKey: string; query: string } | null {
+    const iata  = (req.query.iata as string)?.toUpperCase() ?? '';
+    const cityQ = (req.query.q as string)?.trim() ?? '';
+    if (cityQ && !iata) return { cacheKey: `q:${cityQ}`, query: cityQ };
+    const query = PLACE_QUERIES[iata];
+    return query ? { cacheKey: iata, query } : null;
 }
 
 async function proxyImageBytes(url: string): Promise<{ buf: Buffer; ct: string } | null> {
@@ -258,9 +318,16 @@ const PLACEHOLDER_SVG = Buffer.from(
 </svg>`,
 );
 
+// GET /api/v2/photos/destination/credit?q=…|iata=… — who took the photo the same query serves:
+// { credit: { name, url, source, license } | null }. A page shows it beside the photo.
+router.get('/destination/credit', async (req: Request, res: Response) => {
+    const target = destinationTarget(req);
+    const entry = target ? await resolveDestination(target.cacheKey, target.query) : null;
+    res.set('Cache-Control', entry?.url ? 'public, max-age=86400' : 'public, max-age=60');
+    return res.json({ credit: entry?.url ? entry.credit : null });
+});
+
 router.get('/destination', async (req: Request, res: Response) => {
-    const iata  = (req.query.iata as string)?.toUpperCase() ?? '';
-    const cityQ = (req.query.q as string)?.trim() ?? '';
     // With fallback=404 a miss is a 404, so an <img> can fall back to a photo of the page's own; the
     // grey placeholder would load as if it were the photo.
     const placeholder = () => {
@@ -269,63 +336,16 @@ router.get('/destination', async (req: Request, res: Response) => {
         return res.send(PLACEHOLDER_SVG);
     };
 
-    // City / freetext query — used by trending-destinations
-    if (cityQ && !iata) {
-        const cacheKey = `q:${cityQ}`;
-        const cached = destCache.get(cacheKey);
-        if (cached && cached.expires > Date.now()) {
-            if (cached.url) {
-                const fetched = await proxyImageBytes(cached.url);
-                if (fetched) {
-                    res.set({ 'Content-Type': fetched.ct, 'Cache-Control': 'public, max-age=86400' });
-                    return res.send(fetched.buf);
-                }
-            }
-            return placeholder();
-        }
-        let photoUrl = await fetchGoogleDestPhoto(cityQ);
-        if (!photoUrl) photoUrl = await fetchWikimediaPhoto(cityQ);
-        destCache.set(cacheKey, { url: photoUrl ?? '', expires: Date.now() + (photoUrl ? 86_400_000 : 5 * 60_000) });
-        if (photoUrl) {
-            const fetched = await proxyImageBytes(photoUrl);
-            if (fetched) {
-                res.set({ 'Content-Type': fetched.ct, 'Cache-Control': 'public, max-age=86400' });
-                return res.send(fetched.buf);
-            }
-        }
-        return placeholder();
-    }
-
-    const query = PLACE_QUERIES[iata];
-    if (!query) {
-        return placeholder();
-    }
-
-    const cached = destCache.get(iata);
-    if (cached && cached.expires > Date.now()) {
-        if (cached.url) {
-            const fetched = await proxyImageBytes(cached.url);
-            if (fetched) {
-                res.set({ 'Content-Type': fetched.ct, 'Cache-Control': 'public, max-age=86400' });
-                return res.send(fetched.buf);
-            }
-        }
-        return placeholder();
-    }
-
-    let photoUrl = await fetchGoogleDestPhoto(query);
-    if (!photoUrl) photoUrl = await fetchWikimediaPhoto(query);
-
-    destCache.set(iata, { url: photoUrl ?? '', expires: Date.now() + (photoUrl ? 86_400_000 : 5 * 60_000) });
-
-    if (photoUrl) {
-        const fetched = await proxyImageBytes(photoUrl);
+    const target = destinationTarget(req);
+    if (!target) return placeholder();
+    const entry = await resolveDestination(target.cacheKey, target.query);
+    if (entry.url) {
+        const fetched = await proxyImageBytes(entry.url);
         if (fetched) {
             res.set({ 'Content-Type': fetched.ct, 'Cache-Control': 'public, max-age=86400' });
             return res.send(fetched.buf);
         }
     }
-
     return placeholder();
 });
 

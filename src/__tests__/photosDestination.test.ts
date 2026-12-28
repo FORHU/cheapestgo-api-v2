@@ -62,3 +62,58 @@ describe('GET /photos/destination', () => {
         expect(again.status).toBe(404);
     });
 });
+
+describe('GET /photos/destination/credit', () => {
+    it("names Google's photographer for the photo the same query serves, and says so of nothing for a miss", async () => {
+        globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            if (url.startsWith(base)) return realFetch(input, init);
+            if (url.includes('textsearch')) {
+                return new Response(JSON.stringify({ status: 'OK', results: [{ photos: [{
+                    photo_reference: 'ref-1',
+                    html_attributions: ['<a href="https://maps.google.com/maps/contrib/9">Lea Santos</a>'],
+                }] }] }));
+            }
+            return new Response(JSON.stringify({}));
+        }) as typeof fetch;
+
+        const res = await fetch(`${base}/photos/destination/credit?q=${encodeURIComponent('Clark International Airport')}`);
+        expect(await res.json()).toEqual({
+            credit: { name: 'Lea Santos', url: 'https://maps.google.com/maps/contrib/9', source: 'google', license: null },
+        });
+
+        nothingFound();
+        const miss = await fetch(`${base}/photos/destination/credit?q=${encodeURIComponent('Nowhere Town four')}`);
+        expect(await miss.json()).toEqual({ credit: null });
+    });
+
+    it('does not use a Google photo that comes without an attribution', async () => {
+        globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            if (url.startsWith(base)) return realFetch(input, init);
+            if (url.includes('textsearch')) return new Response(JSON.stringify({ status: 'OK', results: [{ photos: [{ photo_reference: 'ref-2' }] }] }));
+            return new Response(JSON.stringify({}));
+        }) as typeof fetch;
+        const res = await fetch(`${base}/photos/destination?q=${encodeURIComponent('Uncredited place')}&fallback=404`);
+        expect(res.status).toBe(404);
+    });
+
+    it('credits a Wikimedia photo with its author and licence', async () => {
+        globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            if (url.startsWith(base)) return realFetch(input, init);
+            if (url.includes('maps.googleapis.com')) return new Response(JSON.stringify({ status: 'ZERO_RESULTS', results: [] }));
+            if (url.includes('generator=search')) {
+                return new Response(JSON.stringify({ query: { pages: { 1: { thumbnail: { source: 'https://upload.wikimedia.org/x.jpg' }, pageimage: 'X.jpg' } } } }));
+            }
+            return new Response(JSON.stringify({ query: { pages: { 2: { imageinfo: [{
+                descriptionurl: 'https://commons.wikimedia.org/wiki/File:X.jpg',
+                extmetadata: { Artist: { value: 'Jo Cruz' }, LicenseShortName: { value: 'CC BY-SA 4.0' } },
+            }] } } } }));
+        }) as typeof fetch;
+        const res = await fetch(`${base}/photos/destination/credit?q=${encodeURIComponent('Wiki only place')}`);
+        expect(await res.json()).toEqual({
+            credit: { name: 'Jo Cruz', url: 'https://commons.wikimedia.org/wiki/File:X.jpg', source: 'wikimedia', license: 'CC BY-SA 4.0' },
+        });
+    });
+});

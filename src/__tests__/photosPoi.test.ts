@@ -16,7 +16,7 @@ import { logger } from '@/lib/logger';
 const DETAILS: PoiDetails = {
     name: 'Cafe Onion', nameEn: 'Cafe Onion', placeId: 'g-cafe', category: 'cafe', vicinity: null,
     rating: 4.6, userRatingsTotal: 10, reviews: [], phone: null, website: null, openingHours: null,
-    photoReference: 'ref-cafe', source: 'google',
+    photoReference: 'ref-cafe', photoCredit: null, source: 'google',
 };
 
 function fakeRes() {
