@@ -39,7 +39,7 @@ const CAFE = {
     formatted_phone_number: '02-1234-5678',
     website: 'https://onion.example',
     opening_hours: { open_now: true, weekday_text: ['Monday: 8:00 AM – 10:00 PM'] },
-    photos: [{ photo_reference: 'ref-cafe' }],
+    photos: [{ photo_reference: 'ref-cafe', html_attributions: ['<a href="https://maps.google.com/maps/contrib/123">Ana Reyes</a>'] }],
     reviews: [{ author_name: 'Min', rating: 5, text: 'Great bread' }],
 };
 
@@ -58,6 +58,7 @@ describe('lookupPoiDetails', () => {
             placeId: 'g-cafe', nameEn: 'Cafe Onion', category: 'cafe', vicinity: '8 Achasan-ro',
             rating: 4.6, userRatingsTotal: 1200, phone: '02-1234-5678', website: 'https://onion.example',
             photoReference: 'ref-cafe', source: 'google',
+            photoCredit: { name: 'Ana Reyes', url: 'https://maps.google.com/maps/contrib/123', source: 'google', license: null },
         });
         expect(d.reviews).toHaveLength(1);
         expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -179,7 +180,7 @@ describe('lookupPoiDetails', () => {
     });
 
     it('answers from the cache without calling Google, applying the caller\'s own name', async () => {
-        const cached = { nameEn: 'Cafe Onion', placeId: 'g-cafe', types: ['cafe'], vicinity: null, rating: 4.6, userRatingsTotal: 3, reviews: [], phone: null, website: null, hours: null, photoReference: null, source: 'google' };
+        const cached = { nameEn: 'Cafe Onion', placeId: 'g-cafe', types: ['cafe'], vicinity: null, rating: 4.6, userRatingsTotal: 3, reviews: [], phone: null, website: null, hours: null, photoReference: null, photoCredit: null, source: 'google' };
         store.set(poiCacheKey({ ...AT, placeId: 'g-cafe' }), JSON.stringify(cached));
         const fetchMock = google([]);
 
@@ -187,6 +188,17 @@ describe('lookupPoiDetails', () => {
 
         expect(d).toMatchObject({ name: 'My label', nameEn: 'Cafe Onion', placeId: 'g-cafe', category: 'cafe', rating: 4.6, openingHours: null });
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('looks up afresh when the cached entry predates photo credits, so no photo goes uncredited', async () => {
+        const old = { nameEn: 'Cafe Onion', placeId: 'g-cafe', types: ['cafe'], vicinity: null, rating: 4.6, userRatingsTotal: 3, reviews: [], phone: null, website: null, hours: null, photoReference: 'ref-cafe', source: 'google' };
+        store.set(poiCacheKey({ ...AT, placeId: 'g-cafe' }), JSON.stringify(old));
+        const fetchMock = google([['place_id=g-cafe', { status: 'OK', result: CAFE }]]);
+
+        const d = await lookupPoiDetails({ ...AT, placeId: 'g-cafe' });
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(d.photoCredit?.name).toBe('Ana Reyes');
     });
 
     it('looks up afresh when the cached entry is corrupt', async () => {

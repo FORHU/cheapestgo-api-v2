@@ -13,6 +13,7 @@
  * handed out (`present`).
  */
 
+import { creditFromGoogle, type PhotoCredit } from '@/lib/photos/credit';
 import { config } from '@/config';
 import { redis } from '@/lib/redis';
 import { logger } from '@/lib/logger';
@@ -44,6 +45,8 @@ export interface PoiDetails {
     website: string | null;
     openingHours: PoiOpeningHours | null;
     photoReference: string | null;
+    /** Who took that photo: shown beside it, as Google's terms require. */
+    photoCredit: PhotoCredit | null;
     source: 'google' | 'none';
 }
 
@@ -74,7 +77,7 @@ interface GooglePlace {
     website?: string;
     utc_offset?: number;
     opening_hours?: { weekday_text?: string[]; periods?: Period[] };
-    photos?: { photo_reference?: string }[];
+    photos?: { photo_reference?: string; html_attributions?: string[] }[];
 }
 
 /** What goes into Redis: Google's answer, free of anything tied to the caller or the clock. */
@@ -90,6 +93,7 @@ interface CachedPoi {
     website: string | null;
     hours: { weekday_text?: string[]; periods?: Period[]; utcOffsetMinutes?: number } | null;
     photoReference: string | null;
+    photoCredit: PhotoCredit | null;
     source: 'google' | 'none';
 }
 
@@ -180,7 +184,7 @@ async function candidatesNear(q: PoiLookup, key: string, overall: AbortSignal): 
 function emptyCached(): CachedPoi {
     return {
         nameEn: null, placeId: null, types: [], vicinity: null, rating: null, userRatingsTotal: null,
-        reviews: [], phone: null, website: null, hours: null, photoReference: null, source: 'none',
+        reviews: [], phone: null, website: null, hours: null, photoReference: null, photoCredit: null, source: 'none',
     };
 }
 
@@ -210,6 +214,7 @@ function toCached(p: GooglePlace): CachedPoi {
             }
             : null,
         photoReference: p.photos?.[0]?.photo_reference ?? null,
+        photoCredit: creditFromGoogle(p.photos?.[0]?.html_attributions),
         source: 'google',
     };
 }
@@ -264,6 +269,7 @@ function present(c: CachedPoi, q: PoiLookup, now = Date.now()): PoiDetails {
         website: c.website,
         openingHours,
         photoReference: c.photoReference,
+        photoCredit: c.photoCredit ?? null,
         source: c.source,
     };
 }
@@ -273,7 +279,10 @@ async function readCache(cacheKey: string): Promise<CachedPoi | null> {
         const raw = await redis.get(cacheKey);
         if (!raw) return null;
         const parsed: unknown = JSON.parse(raw);
-        const valid = parsed !== null && typeof parsed === 'object' && Array.isArray((parsed as CachedPoi).types);
+        // An entry written before credits were kept has a photo but no credit: looked up again, so
+        // the photo is never shown without one.
+        const valid = parsed !== null && typeof parsed === 'object' && Array.isArray((parsed as CachedPoi).types)
+            && 'photoCredit' in parsed;
         return valid ? parsed as CachedPoi : null;
     } catch {
         return null; // Redis down or a corrupt entry: look it up again
