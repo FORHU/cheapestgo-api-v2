@@ -66,6 +66,7 @@ export class DeemplesProvider implements GolfPartnerProvider {
         const fetchedAt = new Date().toISOString();
         const courses: PartnerCourse[] = [];
         const dropped: DroppedItem[] = [];
+        const kept = new Set<string>();
         for (const entry of entries) {
             const parsed = DeemplesCourse.safeParse(entry);
             if (!parsed.success) {
@@ -73,8 +74,13 @@ export class DeemplesProvider implements GolfPartnerProvider {
                 continue;
             }
             const read = toPartnerCourse(parsed.data, this.settings.siteUrl, fetchedAt);
-            if (read.ok) courses.push(read.value);
-            else dropped.push(read.dropped);
+            if (!read.ok) dropped.push(read.dropped);
+            // The list can name one course twice; a second copy would be a second card with the same id.
+            else if (kept.has(read.value.id)) dropped.push({ id: parsed.data.id, name: parsed.data.name, reason: 'repeated' });
+            else {
+                kept.add(read.value.id);
+                courses.push(read.value);
+            }
         }
         return { courses: withUniqueSlugs(courses), dropped };
     }

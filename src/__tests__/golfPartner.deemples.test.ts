@@ -69,6 +69,13 @@ describe('asking Deemples', () => {
         ]);
     });
 
+    it('keeps one of a course it lists twice, and says it dropped the repeat', async () => {
+        fetchMock.mockResolvedValue(ok({ courses: [deemplesCourse(), deemplesCourse()] }));
+        const out = await provider.courses(signal);
+        expect(out.courses).toEqual([partnerCourse({ createdAt: '2026-12-23T10:00:00.000Z', updatedAt: '2026-12-23T10:00:00.000Z' })]);
+        expect(out.dropped).toEqual([{ id: 'c-1', name: 'Palm Ridge Golf Club', reason: 'repeated' }]);
+    });
+
     it("asks for a month's open days and keeps the readable ones", async () => {
         fetchMock.mockResolvedValue(ok({
             course: { course_id: 'c-1', course_name: 'Palm Ridge Golf Club' },
