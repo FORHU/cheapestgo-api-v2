@@ -64,7 +64,7 @@ describe.each([
     it('refuses the app before a payment is opened', async () => {
         const res = await post(path, APP);
         expect(res.status).toBe(403);
-        expect((await res.json()).error).toBe('APP_BOOKING_OFF');
+        expect(await res.json()).toMatchObject({ error: 'APP_BOOKING_OFF' });
         expect(opened).not.toHaveBeenCalled();
     });
 
