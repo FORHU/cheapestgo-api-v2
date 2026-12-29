@@ -130,7 +130,7 @@ describe('the made-up partner', () => {
         await expect(mock.day('mock-lotus-bay', '2026-12-29', signal)).rejects.toThrow('made to fail');
     });
 
-    it("lists each open day at the day's dearest price per player, as Deemples does", async () => {
+    it("lists each open day at the day's dearest price per player, as Deemples often does", async () => {
         const [first] = await mock.openDays('mock-river-hills', '2026-12', signal);
         expect(first.price).toBe(4450);
     });
