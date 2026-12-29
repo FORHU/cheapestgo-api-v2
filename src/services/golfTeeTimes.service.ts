@@ -359,15 +359,16 @@ function restated(price: PartnerPrice, from: string, to: string, convert: (amoun
 }
 
 /**
- * The partner's price for a day is the cheapest a player pays that day. Ours, worked out from its tee
- * times, should be the same; when it is not, we have read its prices wrong, and the log says so early.
- * Nothing on the page changes.
+ * The partner's price for a day is the dearest a player pays that day: Deemples' sandbox prices a day
+ * at its 18-hole times over cheaper 9-hole ones, and at its morning rate over a cheaper afternoon
+ * (checked 2026-12-29). Ours, worked out from its tee times, should be the same; when it is not, we
+ * have read its prices wrong, and the log says so early. Nothing on the page changes.
  */
 function checkDayPrice(course: string, date: string, sheet: PartnerDay, theirs: number | null | undefined): void {
     if (theirs == null || sheet.teeTimes.length === 0) return;
-    const ours = Math.min(...sheet.teeTimes.map((t) => {
+    const ours = Math.max(...sheet.teeTimes.map((t) => {
         const p = partnerPrice(t, 1, sheet.currency);
-        return p.priceGroups.length > 0 ? Math.min(...p.priceGroups.map((g) => g.perPlayer)) : p.perPlayer;
+        return p.priceGroups.length > 0 ? Math.max(...p.priceGroups.map((g) => g.perPlayer)) : p.perPlayer;
     }));
     if (Math.abs(ours - theirs) >= 0.01) logger.warn('[golf-partner] price differs', { course, date, ours, theirs });
 }

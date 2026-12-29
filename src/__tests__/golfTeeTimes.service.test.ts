@@ -379,12 +379,31 @@ describe('a partner course', () => {
         await expect(ask({ date: '2026-12-24' })).rejects.toBeInstanceOf(PartnerUnavailableError);
     });
 
-    it("logs a day whose cheapest price is not the partner's price for it", async () => {
+    it("logs a day whose dearest price is not the partner's price for it", async () => {
         f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price: 250 }] : []));
         await ask({ date: '2026-12-24' });
         expect(log.warn).toHaveBeenCalledWith('[golf-partner] price differs', { course: 'palm-ridge-golf-club', date: '2026-12-24', ours: 230, theirs: 250 });
         log.warn.mockClear();
         f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price: 230 }] : []));
+        await ask({ date: '2026-12-24' });
+        expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it("takes the partner's price for a day as the dearest a player pays that day", async () => {
+        // As Deemples' sandbox prices a day (2026-12-29): its 18-hole times, not the cheaper 9-hole
+        // ones in the afternoon, and a price group's dearest.
+        f.partner.day.mockResolvedValue({ currency: 'MYR', teeTimes: [
+            partnerTeeTime({ id: '101', time: '13:00' }),
+            partnerTeeTime({ id: '102', time: '15:30', holes: 9, tiers: [{ label: 'Green Fee', amount: 150 }] }),
+            partnerTeeTime({ id: '103', time: '16:00', holes: 9, tiers: [{ label: 'Resident', amount: 120 }, { label: 'Visitor', amount: 150 }] }),
+        ] });
+        f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price: 230 }] : []));
+        await ask({ date: '2026-12-24' });
+        expect(log.warn).not.toHaveBeenCalled();
+
+        f.partner.day.mockResolvedValue({ currency: 'MYR', teeTimes: [
+            partnerTeeTime({ tiers: [{ label: 'Resident', amount: 200 }, { label: 'Visitor', amount: 230 }] }),
+        ] });
         await ask({ date: '2026-12-24' });
         expect(log.warn).not.toHaveBeenCalled();
     });
