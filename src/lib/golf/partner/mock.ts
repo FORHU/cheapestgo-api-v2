@@ -50,7 +50,8 @@ const MADE: Made[] = [
         note: 'Green fee, buggy and insurance included.\nOne caddy per buggy, paid at the course.',
     },
     {
-        raw: course('mock-river-hills', 'River Hills Country Club', 'TH', 'Bangkok', 'THB', 4450),
+        // Listed from its cheapest player (a resident, cart and caddie included), as Deemples lists a course.
+        raw: course('mock-river-hills', 'River Hills Country Club', 'TH', 'Bangkok', 'THB', 4050),
         tiers: [{ label: 'Resident', amount: 3000 }, { label: 'Visitor', amount: 3400 }],
         addOns: [
             { label: 'Golf Cart', payment: 'online', required: true, amount: 700, sharedBy: 1 },

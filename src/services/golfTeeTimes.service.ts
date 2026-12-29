@@ -359,15 +359,22 @@ function restated(price: PartnerPrice, from: string, to: string, convert: (amoun
 }
 
 /**
- * The partner's price for a day is the cheapest a player pays that day. Ours, worked out from its tee
- * times, should be the same; when it is not, we have read its prices wrong, and the log says so early.
- * Nothing on the page changes.
+ * The partner's price for a day comes from its own rate card, not always from one of the day's tee
+ * times: Deemples' sandbox (2026-12-29) priced days at their 18-hole rate over 9-hole times (163 for
+ * 163 and 102), at an afternoon rate under the morning's (145 for 155, 145 and 100), and above every
+ * tee time listed (130 for 110 and 85). So only a day's price far from all its tee times' — over twice
+ * the dearest, or under half the cheapest — says we have read its prices wrong (a misread number or
+ * currency), and the log says so early. Nothing on the page changes.
  */
 function checkDayPrice(course: string, date: string, sheet: PartnerDay, theirs: number | null | undefined): void {
     if (theirs == null || sheet.teeTimes.length === 0) return;
-    const ours = Math.min(...sheet.teeTimes.map((t) => {
+    const prices = sheet.teeTimes.flatMap((t) => {
         const p = partnerPrice(t, 1, sheet.currency);
-        return p.priceGroups.length > 0 ? Math.min(...p.priceGroups.map((g) => g.perPlayer)) : p.perPlayer;
-    }));
-    if (Math.abs(ours - theirs) >= 0.01) logger.warn('[golf-partner] price differs', { course, date, ours, theirs });
+        return p.priceGroups.length > 0 ? p.priceGroups.map((g) => g.perPlayer) : [p.perPlayer];
+    });
+    const cheapest = Math.min(...prices);
+    const dearest = Math.max(...prices);
+    if (theirs > dearest * 2 || theirs < cheapest / 2) {
+        logger.warn('[golf-partner] price differs', { course, date, cheapest, dearest, theirs });
+    }
 }

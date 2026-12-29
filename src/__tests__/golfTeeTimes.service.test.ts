@@ -379,12 +379,38 @@ describe('a partner course', () => {
         await expect(ask({ date: '2026-12-24' })).rejects.toBeInstanceOf(PartnerUnavailableError);
     });
 
-    it("logs a day whose cheapest price is not the partner's price for it", async () => {
-        f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price: 250 }] : []));
+    const dayPrice = (price: number) => f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price }] : []));
+    const greenFees = (...amounts: number[]) => f.partner.day.mockResolvedValue({ currency: 'MYR', teeTimes: amounts.map((amount, i) =>
+        partnerTeeTime({ id: String(101 + i), time: `1${i}:00`, tiers: [{ label: 'Green Fee', amount }] })) });
+
+    it('logs a day priced far from all its tee times: a misread number or currency', async () => {
+        dayPrice(500);
         await ask({ date: '2026-12-24' });
-        expect(log.warn).toHaveBeenCalledWith('[golf-partner] price differs', { course: 'palm-ridge-golf-club', date: '2026-12-24', ours: 230, theirs: 250 });
+        expect(log.warn).toHaveBeenCalledWith('[golf-partner] price differs', { course: 'palm-ridge-golf-club', date: '2026-12-24', cheapest: 230, dearest: 230, theirs: 500 });
         log.warn.mockClear();
-        f.partner.openDays.mockImplementation(async (_id, month) => (month === '2026-12' ? [{ date: '2026-12-24', price: 230 }] : []));
+        dayPrice(100);
+        await ask({ date: '2026-12-24' });
+        expect(log.warn).toHaveBeenCalledTimes(1);
+        log.warn.mockClear();
+        dayPrice(230);
+        await ask({ date: '2026-12-24' });
+        expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it("lets a day's price be its own rate's, as Deemples prices days (sandbox, 2026-12-29)", async () => {
+        greenFees(100, 155, 145); // 9 holes, an 18-hole morning, an 18-hole afternoon: the day at the afternoon's
+        dayPrice(145);
+        await ask({ date: '2026-12-24' });
+        greenFees(85, 110); // the day above every tee time listed
+        dayPrice(130);
+        await ask({ date: '2026-12-24' });
+        greenFees(163, 102); // 18 holes over 9
+        dayPrice(163);
+        await ask({ date: '2026-12-24' });
+        f.partner.day.mockResolvedValue({ currency: 'MYR', teeTimes: [
+            partnerTeeTime({ tiers: [{ label: 'Resident', amount: 200 }, { label: 'Visitor', amount: 230 }] }),
+        ] });
+        dayPrice(230);
         await ask({ date: '2026-12-24' });
         expect(log.warn).not.toHaveBeenCalled();
     });

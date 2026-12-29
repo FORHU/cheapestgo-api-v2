@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import compression from 'compression';
 import { optionalAuth, requireAuth } from '@/middleware/auth.middleware';
 import { golfBookingRateLimit, invoiceRateLimit } from '@/middleware/rate-limit.middleware';
 import { GolfController } from '@/controllers/golf.controller';
@@ -13,7 +14,8 @@ const router: Router = Router();
 const golf = new GolfController();
 const bookings = new GolfBookingsController();
 
-router.get('/courses',                 golf.list);
+// Partner courses make the list some 200 KB of JSON, and nothing in front of api-v2 compresses it (app-v2 spec §15).
+router.get('/courses',                 compression(), golf.list);
 router.get('/courses/:slug',           golf.get);
 router.get('/courses/:slug/tee-times', golf.teeTimesOnDay);
 
