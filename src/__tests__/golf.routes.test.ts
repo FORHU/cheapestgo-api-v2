@@ -92,6 +92,14 @@ describe('storefront', () => {
         expect(svc.listPublished).toHaveBeenCalledWith({ country: 'Philippines', currency: 'KRW' });
     });
 
+    it('compresses the course list for a browser that takes gzip', async () => {
+        const courses = Array.from({ length: 50 }, (_, i) => ({ ...COURSE, id: `id-${i}`, slug: `course-${i}` }));
+        svc.listPublished.mockResolvedValue({ courses, countries: [] });
+        const res = await fetch(`${base}/golf/courses`, { headers: { 'accept-encoding': 'gzip' } });
+        expect(res.headers.get('content-encoding')).toBe('gzip');
+        expect(((await res.json()) as { data: { courses: unknown[] } }).data.courses).toHaveLength(50);
+    });
+
     it('answers 404 for a course a customer may not see', async () => {
         svc.getPublished.mockResolvedValue(null);
         const res = await call('GET', '/golf/courses/secret-draft');
