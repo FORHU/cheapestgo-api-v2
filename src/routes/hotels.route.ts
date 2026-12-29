@@ -2,6 +2,7 @@ import { supplierFetch, supplierJson } from '@/lib/observability/suppliers';
 import { Router, Request, Response } from 'express';
 import { HotelsController } from '@/controllers/hotels.controller';
 import { requireAuth } from '@/middleware/auth.middleware';
+import { refuseAppBooking } from '@/middleware/appBooking.middleware';
 import { searchRateLimit } from '@/middleware/rate-limit.middleware';
 import { prisma } from '@/lib/prisma';
 import { tgxGraphQL, getTgxConfig } from '@/lib/hotels/travelgatex';
@@ -323,7 +324,7 @@ router.post('/property/:id/reviews', async (req: Request, res: Response) => {
 });
 
 // Auth-protected
-router.post('/create-payment',  requireAuth, ctrl.createPayment);
+router.post('/create-payment',  refuseAppBooking('hotel'), requireAuth, ctrl.createPayment);
 router.post('/confirm',         requireAuth, ctrl.confirmBooking);
 router.post('/cancel',          requireAuth, ctrl.cancelBooking);
 

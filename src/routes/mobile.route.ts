@@ -13,6 +13,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { requireAuth, optionalAuth } from '@/middleware/auth.middleware';
+import { refuseAppBooking } from '@/middleware/appBooking.middleware';
 import { searchRateLimit as mobileSearchRateLimit } from '@/middleware/rate-limit.middleware';
 import { FlightsService } from '@/services/flights.service';
 import { prisma } from '@/lib/prisma';
@@ -208,7 +209,7 @@ function mobileUserId(req: Request): string | null {
     return req.user?.sub ?? process.env.MOBILE_GUEST_USER_ID ?? null;
 }
 
-router.post('/flights/book', optionalAuth, mobileSearchRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/flights/book', refuseAppBooking('flight'), optionalAuth, mobileSearchRateLimit, async (req: Request, res: Response, next: NextFunction) => {
     try {
         if (!(await mobileKeyValid(req))) {
             return res.status(401).json({ success: false, error: 'Unauthorized' });
