@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { FlightsController } from '@/controllers/flights.controller';
 import { requireAuth } from '@/middleware/auth.middleware';
+import { refuseAppBooking } from '@/middleware/appBooking.middleware';
 
 const router: Router = Router();
 const ctrl   = new FlightsController();
@@ -22,7 +23,7 @@ router.post('/booking-note',         ctrl.bookingNote);
 router.post('/booking-notes',        ctrl.bookingNote);
 
 // Auth-protected
-router.post('/book',                 requireAuth, ctrl.book);
+router.post('/book',                 refuseAppBooking('flight'), requireAuth, ctrl.book);
 router.post('/confirm',              requireAuth, ctrl.confirm);
 router.get( '/booking-status',       requireAuth, ctrl.bookingStatus);
 router.post('/cancel-quote',         requireAuth, ctrl.cancelQuote);

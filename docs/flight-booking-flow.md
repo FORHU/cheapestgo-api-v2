@@ -40,7 +40,9 @@ real ticket, and a traveller could be charged for one the airline then would not
 | Status | `GET /flights/booking-status?sessionId=` | ✔ | The booking, or — before there is one — where the attempt is. Owner only. |
 | Sweep | `GET /cron/flight-booking-sweep` | cron secret | Releases abandoned holds; reports attempts stuck with the airline. |
 
-Mobile reaches the same `book` and `confirm` through `/mobile/flights/*`.
+The mobile app calls the same `book` and `confirm`. In production `book` refuses it with
+`403 APP_BOOKING_OFF` before anything is held, unless `APP_FLIGHT_BOOKING_ENABLED=true`
+(`src/middleware/appBooking.middleware.ts`); hotels have `APP_HOTEL_BOOKING_ENABLED`.
 
 Stripe's `payment_intent.amount_capturable_updated` reaches the same completion routine as
 `confirm` (§3), so a traveller whose tab closes after paying is not left with a hold and no
