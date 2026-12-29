@@ -392,6 +392,10 @@ jobs:
           # Unset books for real against the live supplier.
           HOTEL_BOOKING_ENABLED: ${{ secrets.HOTEL_BOOKING_ENABLED || vars.HOTEL_BOOKING_ENABLED }}
           FLIGHT_BOOKING_ENABLED: ${{ secrets.FLIGHT_BOOKING_ENABLED || vars.FLIGHT_BOOKING_ENABLED }}
+          # The mobile app's own switches, on top of the two above. Unset is off in production and
+          # on elsewhere; `true` or `false` decides it. See middleware/appBooking.middleware.ts.
+          APP_FLIGHT_BOOKING_ENABLED: ${{ vars.APP_FLIGHT_BOOKING_ENABLED }}
+          APP_HOTEL_BOOKING_ENABLED: ${{ vars.APP_HOTEL_BOOKING_ENABLED }}
           # Which supplier this host talks to. Absent from this workflow until 2026-11-10, which
           # meant the dev container silently defaulted to `travelgatex` — the live one. Set it to
           # `mock` to make this host a test bed: a supplier that always answers, and that can be
@@ -563,6 +567,8 @@ jobs:
           add ALLOW_MOCK_HOTEL_PROVIDER        "${ALLOW_MOCK_HOTEL_PROVIDER:-}"
           add HOTEL_BOOKING_ENABLED            "${HOTEL_BOOKING_ENABLED:-}"
           add FLIGHT_BOOKING_ENABLED           "${FLIGHT_BOOKING_ENABLED:-}"
+          add APP_FLIGHT_BOOKING_ENABLED       "${APP_FLIGHT_BOOKING_ENABLED:-}"
+          add APP_HOTEL_BOOKING_ENABLED        "${APP_HOTEL_BOOKING_ENABLED:-}"
           add HOTEL_MARKUP_PERCENTAGE "${HOTEL_MARKUP_PERCENTAGE:-}"
           add HOTEL_MARKUP_FLAT_USD "${HOTEL_MARKUP_FLAT_USD:-}"
           add HOTEL_MARKUP_CAP "${HOTEL_MARKUP_CAP:-}"
