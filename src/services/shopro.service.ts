@@ -454,70 +454,86 @@ export type WithdrawalOutcome = 'duplicate' | 'no_account' | 'unlinked' | 'clear
  *   date of birth, nationality. Bookings, payments and their receipts are kept — they are records
  *   of sales the business must hold, and they keep their own copy of the traveller's details.
  * - An account the person had before linking stays theirs, unlinked.
+ * - A member with no AirangGo account here: nothing to remove, and the event is complete.
  *
- * Idempotent by the event's own id: a resend of a completed event changes nothing.
+ * Idempotent by the event's own id, also when SHOPRO sends the same event twice at once: the
+ * event's row is locked while it is handled, so the second send waits and then finds it
+ * complete. Everything is one transaction, marked complete only at its end; a failure part way
+ * leaves the event incomplete, and SHOPRO's retry handles it from the start. Resolves only once
+ * the deletion has really finished, which is when SHOPRO may be told it is complete.
  */
 export async function handleWithdrawal(event: ShoproEvent): Promise<WithdrawalOutcome> {
     const issuer = shoproSettings()!.issuer;
 
-    const [existing] = await prisma.$queryRaw<{ completed_at: Date | null; outcome: string | null }[]>`
-        SELECT completed_at, outcome FROM partner_identity_events WHERE provider = ${issuer} AND event_id = ${event.id}
-    `;
-    if (existing?.completed_at) return 'duplicate';
-    if (!existing) {
-        await prisma.$executeRaw`
-            INSERT INTO partner_identity_events (provider, event_id, subject, event_types)
-            VALUES (${issuer}, ${event.id}, ${event.subject}, ${event.types})
-            ON CONFLICT (provider, event_id) DO NOTHING
-        `;
-    }
-
-    const [linked] = await prisma.$queryRaw<LinkRow[]>`
-        SELECT user_id, created_user FROM identity_links WHERE provider = ${issuer} AND external_subject = ${event.subject} LIMIT 1
-    `;
-
-    let outcome: WithdrawalOutcome = 'no_account';
-    if (linked) {
-        await revokeSessions(linked.user_id, { includeThisSecond: true });
-        await closeUserSessions(linked.user_id);
-
-        await prisma.$transaction(async tx => {
-            await tx.$executeRaw`DELETE FROM identity_links WHERE provider = ${issuer} AND external_subject = ${event.subject}`;
-            if (!linked.created_user) return;
-
-            const user = await tx.users.findUnique({ where: { id: linked.user_id }, select: { role: true } });
-            // Never clears a back-office account, whatever a link says.
-            if (!user || isStaffRole(user.role)) return;
-
-            await tx.users.update({
-                where: { id: linked.user_id },
-                data: {
-                    // Unique and never deliverable: `.invalid` is reserved (RFC 2606), so nothing
-                    // is ever sent to it and it cannot collide with a real address.
-                    email:         `withdrawn+${linked.user_id}@withdrawn.invalid`,
-                    password_hash: null,
-                    first_name:    null,
-                    last_name:     null,
-                    avatar_url:    null,
-                    birth_date:    null,
-                    updated_at:    new Date(),
-                },
-            });
-            await tx.profiles.updateMany({
-                where: { id: linked.user_id },
-                data:  { email: null, full_name: null, phone: null, avatar_url: null, nationality: null, updated_at: new Date() },
-            });
-        });
-        outcome = linked.created_user ? 'cleared' : 'unlinked';
-    }
-
     await prisma.$executeRaw`
-        UPDATE partner_identity_events SET completed_at = now(), outcome = ${outcome}
-        WHERE provider = ${issuer} AND event_id = ${event.id}
+        INSERT INTO partner_identity_events (provider, event_id, subject, event_types)
+        VALUES (${issuer}, ${event.id}, ${event.subject}, ${event.types})
+        ON CONFLICT (provider, event_id) DO NOTHING
     `;
-    await recordOAuthEvent({
-        event: 'shopro_withdrawal', userId: linked?.user_id ?? null,
-        detail: { issuer, event_id: event.id, outcome },
-    });
+
+    let userId: string | null = null;
+    const outcome = await prisma.$transaction(async (tx): Promise<WithdrawalOutcome> => {
+        const [row] = await tx.$queryRaw<{ completed_at: Date | null; subject: string }[]>`
+            SELECT completed_at, subject FROM partner_identity_events
+            WHERE provider = ${issuer} AND event_id = ${event.id}
+            FOR UPDATE
+        `;
+        if (row?.completed_at) return 'duplicate';
+
+        const [linked] = await tx.$queryRaw<LinkRow[]>`
+            SELECT user_id, created_user FROM identity_links WHERE provider = ${issuer} AND external_subject = ${event.subject} LIMIT 1
+        `;
+
+        let result: WithdrawalOutcome = 'no_account';
+        if (linked) {
+            userId = linked.user_id;
+            // Sessions first: if anything after this fails, the event stays incomplete and the
+            // retry ends them again, which costs nothing.
+            await revokeSessions(linked.user_id, { includeThisSecond: true });
+            await closeUserSessions(linked.user_id);
+
+            await tx.$executeRaw`DELETE FROM identity_links WHERE provider = ${issuer} AND external_subject = ${event.subject}`;
+            result = 'unlinked';
+
+            if (linked.created_user) {
+                const user = await tx.users.findUnique({ where: { id: linked.user_id }, select: { role: true } });
+                // Never clears a back-office account, whatever a link says.
+                if (user && !isStaffRole(user.role)) {
+                    await tx.users.update({
+                        where: { id: linked.user_id },
+                        data: {
+                            // Unique and never deliverable: `.invalid` is reserved (RFC 2606), so
+                            // nothing is ever sent to it and it cannot collide with a real address.
+                            email:         `withdrawn+${linked.user_id}@withdrawn.invalid`,
+                            password_hash: null,
+                            first_name:    null,
+                            last_name:     null,
+                            avatar_url:    null,
+                            birth_date:    null,
+                            updated_at:    new Date(),
+                        },
+                    });
+                    await tx.profiles.updateMany({
+                        where: { id: linked.user_id },
+                        data:  { email: null, full_name: null, phone: null, avatar_url: null, nationality: null, updated_at: new Date() },
+                    });
+                    result = 'cleared';
+                }
+            }
+        }
+
+        await tx.$executeRaw`
+            UPDATE partner_identity_events SET completed_at = now(), outcome = ${result}
+            WHERE provider = ${issuer} AND event_id = ${event.id}
+        `;
+        return result;
+    }, { timeout: 20_000 });
+
+    if (outcome !== 'duplicate') {
+        await recordOAuthEvent({
+            event: 'shopro_withdrawal', userId,
+            detail: { issuer, event_id: event.id, outcome },
+        }).catch(err => logger.warn('[shopro] withdrawal done but not recorded', { error: (err as Error).message }));
+    }
     return outcome;
 }

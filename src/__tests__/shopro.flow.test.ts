@@ -534,8 +534,9 @@ describe('withdrawal events', () => {
 
         const jti = 'withdraw-1';
         const res = await send(event(idp.sub, jti));
-        expect(res.status).toBe(202);
-        expect(await res.json()).toEqual({ outcome: 'cleared' });
+        // SHOPRO marks the request completed only on this answer.
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ eventId: jti, status: 'completed' });
         expect(fx.users.get(userId)?.email).toBe(`withdrawn+${userId}@withdrawn.invalid`);
         expect(fx.links.some(l => l.user_id === userId)).toBe(false);
         expect((await signedInUser(browser)).status).toBe(401);
@@ -543,18 +544,20 @@ describe('withdrawal events', () => {
         for (const id of records) expect(fx.store.has(`shopro:session:${id}`)).toBe(false);
         expect(fx.sets.has(`shopro:user-sessions:${userId}`)).toBe(false);
 
-        // A resend is acknowledged and changes nothing.
+        // A resend gets the same answer and changes nothing.
         const again = await send(event(idp.sub, jti));
-        expect(again.status).toBe(202);
-        expect(await again.json()).toEqual({ outcome: 'duplicate' });
+        expect(again.status).toBe(200);
+        expect(await again.json()).toEqual({ eventId: jti, status: 'completed' });
+        expect(fx.audit.filter(a => a.event === 'shopro_withdrawal')).toHaveLength(1);
     });
 
     it('only unlinks an account the person had before linking', async () => {
         const existing = { id: crypto.randomUUID(), email: 'keeps@example.com', role: 'user', banned_at: null, password_hash: 'x', first_name: 'Min' };
         fx.users.set(existing.id, existing);
         await connect(new Browser(), existing.id);
-        const res = await send(event(idp.sub));
-        expect(await res.json()).toEqual({ outcome: 'unlinked' });
+        const res = await send(event(idp.sub, 'withdraw-2'));
+        expect(await res.json()).toEqual({ eventId: 'withdraw-2', status: 'completed' });
+        expect(fx.audit.find(a => a.event === 'shopro_withdrawal' && a.detail.event_id === 'withdraw-2')?.detail.outcome).toBe('unlinked');
         expect(fx.users.get(existing.id)).toMatchObject({ email: 'keeps@example.com', first_name: 'Min' });
     });
 

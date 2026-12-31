@@ -96,8 +96,13 @@ what the consent screen shows the customer.
    the last check, the next request redeems the refresh token; if SHOPRO refuses, our session
    ends. Fails closed if SHOPRO or Redis cannot answer when a check is due.
 5. **Withdrawal** (`POST /auth/shopro/withdrawal`): a JWT signed with SHOPRO's keys, `aud` our
-   client id, unique `jti`, subject in `sub` or in `events`. Answered 202 when handled (and on a
-   resend), 400 when it cannot be verified, 500 when handling failed so SHOPRO retries. All
+   client id, unique `jti`, subject in `sub` or in `events`. SHOPRO marks its deletion request
+   completed only on HTTP 200 with `{"eventId": "<jti>", "status": "completed"}` (SHOPRO,
+   2026-12-31). That is the answer once the deletion has finished, again on a resend of a
+   finished event, and for a member with no account here (nothing to delete). 400 when it cannot
+   be verified, 503 when SHOPRO's keys could not be fetched, 500 when handling failed part way
+   (nothing is kept half done) so SHOPRO retries. Two sends of one event at once are handled
+   once: the event's row is locked while it is handled. All
    sessions end and the link is removed. An account SHOPRO sign-in made has its name, email,
    phone, photo, date of birth and nationality removed; bookings and payments are kept. An
    account the person had before linking is only unlinked.
