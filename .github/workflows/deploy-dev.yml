@@ -396,6 +396,9 @@ jobs:
           # on elsewhere; `true` or `false` decides it. See middleware/appBooking.middleware.ts.
           APP_FLIGHT_BOOKING_ENABLED: ${{ vars.APP_FLIGHT_BOOKING_ENABLED }}
           APP_HOTEL_BOOKING_ENABLED: ${{ vars.APP_HOTEL_BOOKING_ENABLED }}
+          # Our own golf courses. Unset is off in production and on elsewhere.
+          # See middleware/golfBooking.middleware.ts.
+          GOLF_BOOKING_ENABLED: ${{ vars.GOLF_BOOKING_ENABLED }}
           # Which supplier this host talks to. Absent from this workflow until 2026-11-10, which
           # meant the dev container silently defaulted to `travelgatex` — the live one. Set it to
           # `mock` to make this host a test bed: a supplier that always answers, and that can be
@@ -569,6 +572,7 @@ jobs:
           add FLIGHT_BOOKING_ENABLED           "${FLIGHT_BOOKING_ENABLED:-}"
           add APP_FLIGHT_BOOKING_ENABLED       "${APP_FLIGHT_BOOKING_ENABLED:-}"
           add APP_HOTEL_BOOKING_ENABLED        "${APP_HOTEL_BOOKING_ENABLED:-}"
+          add GOLF_BOOKING_ENABLED             "${GOLF_BOOKING_ENABLED:-}"
           add HOTEL_MARKUP_PERCENTAGE "${HOTEL_MARKUP_PERCENTAGE:-}"
           add HOTEL_MARKUP_FLAT_USD "${HOTEL_MARKUP_FLAT_USD:-}"
           add HOTEL_MARKUP_CAP "${HOTEL_MARKUP_CAP:-}"
