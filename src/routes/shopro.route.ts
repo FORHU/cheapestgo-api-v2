@@ -185,9 +185,15 @@ router.get('/callback', async (req: Request, res: Response) => {
 /**
  * SHOPRO's signed account-withdrawal event.
  *
- * Answered as RFC 8935 push delivery: 202 once the event is handled — including a resend of one
- * already handled — and 400 with `err` when it is refused. A failure on our side is a 500, so
- * SHOPRO retries rather than counting it delivered.
+ * SHOPRO marks a deletion request completed only on HTTP 200 with
+ * `{ "eventId": "<the token's jti>", "status": "completed" }` (SHOPRO, 2026-12-31). That is sent
+ * once the deletion has really finished, and again for a resend of an event already finished, so
+ * a retry of a request SHOPRO still shows as pending completes it. A member with no account here
+ * has nothing to delete, so that is complete too.
+ *
+ * Anything else means "not done": 400 with `err` when the event cannot be verified (signature,
+ * issuer, audience, shape), 503 when SHOPRO's keys could not be fetched, and 500 when handling
+ * failed part way, so SHOPRO sends it again.
  *
  * The event may arrive as the bare signed token (`application/secevent+jwt`) or wrapped in JSON
  * or a form under one of the names partners commonly use.
@@ -221,8 +227,8 @@ router.post(
         }
 
         try {
-            const outcome = await handleWithdrawal(event);
-            return res.status(202).json({ outcome });
+            await handleWithdrawal(event);
+            return res.status(200).json({ eventId: event.id, status: 'completed' });
         } catch (err) {
             await recordOAuthEvent({ event: 'shopro_refuse', ip: req.ip, detail: { step: 'withdrawal', category: 'failed', message: (err as Error).message } });
             return res.status(500).json({ err: 'internal_error', description: 'The event was not handled; send it again.' });
